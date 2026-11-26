@@ -94,6 +94,9 @@ func Alive(pid int, start string) bool {
 	return start == "" || st.start == start
 }
 
+// Supported reports whether this platform can resolve agent ancestry via /proc.
+func Supported() bool { return true }
+
 func agentbusWrapper(cmdline string) bool {
 	for _, arg := range strings.Fields(cmdline) {
 		arg = strings.Trim(arg, "\"'")

@@ -182,10 +182,30 @@ func errResp(id json.RawMessage, code int, msg string) map[string]any {
 }
 
 // sessionID resolves (and lazily registers) this MCP server's agent session.
+// Identity resolution: $AGENTBUS_SESSION_ID wins (hookless harnesses set it),
+// then the Linux /proc ancestor walk; on macOS (no /proc) fall back to the
+// owning process pid+start so every tool call from one agent CLI session maps
+// to the same mailbox.
 func sessionID(home string) (string, error) {
+	if sid := os.Getenv("AGENTBUS_SESSION_ID"); sid != "" {
+		if !strings.HasPrefix(sid, "sid:") {
+			sid = "sid:" + sid
+		}
+		label := os.Getenv("AGENTBUS_AGENT")
+		if label == "" {
+			label = "unknown"
+		}
+		if err := mcpRegister(home, sid, label); err != nil {
+			return "", err
+		}
+		return sid, nil
+	}
 	a := procinfo.Detect()
+	if a.Pid <= 0 && !procinfo.Supported() {
+		a = procinfo.FallbackAgent(os.Getppid())
+	}
 	if a.Pid <= 0 {
-		return "", fmt.Errorf("no owning agent process detected (run agentbus MCP server as a child of your agent CLI)")
+		return "", fmt.Errorf("no owning agent process detected (run agentbus MCP server as a child of your agent CLI, or set AGENTBUS_SESSION_ID/AGENTBUS_AGENT)")
 	}
 	key := fmt.Sprintf("pid:%d:%s", a.Pid, a.Start)
 	label := a.Label
@@ -202,6 +222,23 @@ func sessionID(home string) (string, error) {
 		return "", fmt.Errorf("%s", resp.Error)
 	}
 	return key, nil
+}
+
+// mcpRegister ensures an sid-keyed session exists so MCP tool calls can
+// address it even when no hook ever registered it. cwd is the MCP server's
+// working directory (the workspace the harness spawned it in).
+func mcpRegister(home, key, label string) error {
+	cwd, _ := os.Getwd()
+	resp, err := client.Call(home, true, proto.Request{
+		Op: "register", ID: key, Agent: label, Cwd: cwd,
+	})
+	if err != nil {
+		return err
+	}
+	if !resp.Ok {
+		return fmt.Errorf("%s", resp.Error)
+	}
+	return nil
 }
 
 func callTool(home string, params json.RawMessage) (string, bool) {
