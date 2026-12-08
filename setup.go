@@ -87,9 +87,9 @@ func discoverAgents(home string) []agentSpec {
 		},
 		{
 			ID: "antigravity", Name: "Antigravity", Method: "native plugin",
-			Dir:  join(".gemini", "antigravity-cli"),
-			Dirs: []string{join(".gemini", "antigravity"), join(".gemini", "antigravity-ide")},
-			Bins: []string{"agy"},
+			Dir:    join(".gemini", "antigravity-cli"),
+			Dirs:   []string{join(".gemini", "antigravity"), join(".gemini", "antigravity-ide")},
+			Bins:   []string{"agy"},
 			Config: join(".gemini", "config", "plugins", "agentbus", "hooks.json"),
 		},
 	}
