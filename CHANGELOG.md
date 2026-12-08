@@ -20,6 +20,11 @@ All notable user-visible changes are documented here. The format follows
 
 ### Fixed
 
+- `agentbus setup` duplicated Kimi hooks that had been wired by hand or by an
+  older setup that left no markers: Kimi showed as already wired, and a
+  managed copy of every hook was appended anyway, so each hook ran twice.
+  Unmarked agentbus hook tables are now adopted into the managed block; the
+  user's own hooks and comments are kept.
 - A session registered by a hook outside `SessionStart` (late, as above, or
   after the bus state was wiped) now gets its worktree and branch, so
   `agentbus peers` groups it correctly, and is handed the join summary a
