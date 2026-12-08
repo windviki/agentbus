@@ -10,6 +10,7 @@ package procinfo
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -38,6 +39,7 @@ var markers = []struct{ needle, label string }{
 	{"dsh", "dsh"},
 	{"opencode", "opencode"},
 	{"codex", "codex"},
+	{"antigravity", "antigravity"},
 	{"gemini", "gemini"},
 	{"qoder", "qoder"},
 	{"aider", "aider"},
@@ -71,7 +73,11 @@ func Detect() Agent {
 			}
 			label := envLabel
 			if label == "" {
-				label = matchLabel(cmdline)
+				if strings.EqualFold(st.comm, "agy") {
+					label = "antigravity"
+				} else {
+					label = matchLabel(cmdline)
+				}
 			}
 			if label != "" {
 				return Agent{Pid: pid, Start: st.start, Label: label}
@@ -109,6 +115,12 @@ func matchLabel(cmdline string) string {
 	for _, m := range markers {
 		if strings.Contains(cl, m.needle) {
 			return m.label
+		}
+	}
+	if fields := strings.Fields(cl); len(fields) > 0 {
+		bin := filepath.Base(strings.Trim(fields[0], "\"'"))
+		if bin == "agy" {
+			return "antigravity"
 		}
 	}
 	return ""

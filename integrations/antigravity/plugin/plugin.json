@@ -1,0 +1,9 @@
+{
+  "name": "agentbus",
+  "version": "0.3.0",
+  "description": "Coordinate concurrent AI agent sessions with lifecycle hooks, presence and peer messaging — zero token cost while idle.",
+  "author": {
+    "name": "windviki"
+  },
+  "repository": "https://github.com/windviki/agentbus"
+}

@@ -5,6 +5,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$ROOT/agentbus"
+unset AGENTBUS_SESSION_ID CLAUDE_SESSION_ID CLAUDE_CODE_SESSION_ID ANTIGRAVITY_CONVERSATION_ID
 export AGENTBUS_HOME="$(mktemp -d /tmp/agentbus-e2e.XXXXXX)"
 export AGENTBUS_WEB_PORT="${AGENTBUS_WEB_PORT:-18787}"
 trap '$BIN stop >/dev/null 2>&1 || true' EXIT
@@ -351,6 +352,38 @@ pass "human message delivered and framed as human"
 out="$("$BIN" log -n 8)"
 grep -q "$nameB→user: ack: human message received" <<<"$out"
 pass "agent can reply to the human pseudo-recipient"
+
+say "Antigravity (agy) camelCase hooks: SessionStart, PreInvocation, Stop, and ANTIGRAVITY_CONVERSATION_ID"
+agy_hook() {
+  local ev="$1" cid="$2" extra="${3:-}"
+  printf '{"hookEventName":"%s","conversationId":"%s","cwd":"/tmp/agentbus-e2e/proj-wt-agy"%s}' "$ev" "$cid" "$extra" \
+    | AGENTBUS_AGENT=antigravity AGENTBUS_NAME=agy-e2e "$BIN" hook
+}
+out="$(agy_hook SessionStart e2e-agy-1)"
+grep -q '"injectSteps"' <<<"$out"
+grep -q '"systemMessage":{"systemMessage":' <<<"$out"
+grep -q "You are 'agy-e2e'" <<<"$out"
+# ANTIGRAVITY_CONVERSATION_ID matches the hook session key for CLI calls
+agyName="$(ANTIGRAVITY_CONVERSATION_ID=e2e-agy-1 "$BIN" register --print-name)"
+[ "$agyName" = "agy-e2e" ]
+# Idle PreInvocation returns valid empty JSON object
+out="$(agy_hook PreInvocation e2e-agy-1)"
+[ "$out" = "{}" ]
+# Deliver message at PreInvocation via injectSteps
+"$BIN" send --session sid:e2e-b agy-e2e "ping for agy mid-turn" >/dev/null
+out="$(agy_hook PreInvocation e2e-agy-1)"
+grep -q '"injectSteps"' <<<"$out"
+grep -q 'ping for agy mid-turn' <<<"$out"
+# Direct request at Stop returns decision=continue
+"$BIN" send --session sid:e2e-b --kind request agy-e2e "please answer before stopping" >/dev/null
+out="$(agy_hook Stop e2e-agy-1 ',"terminationReason":"NO_TOOL_CALL"')"
+grep -q '"decision":"continue"' <<<"$out"
+grep -q 'please answer before stopping' <<<"$out"
+# USER_CANCELED Stop does not force continuation
+"$BIN" send --session sid:e2e-b --kind urgent agy-e2e "cancel check" >/dev/null
+out="$(agy_hook Stop e2e-agy-1 ',"terminationReason":"USER_CANCELED"')"
+[ "$out" = "{}" ]
+pass "Antigravity hook protocol (SessionStart, PreInvocation, Stop) works"
 
 say "native Claude/Kimi push and Codex async delivery (separate daemon)"
 AGENTBUS_BIN="$BIN" node "$ROOT/test/native-push.mjs"

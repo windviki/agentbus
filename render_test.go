@@ -50,3 +50,14 @@ func TestRosterActivityLabel(t *testing.T) {
 		}
 	}
 }
+
+func TestAgyHookJSON(t *testing.T) {
+	inj := agyInjectJSON("hello <peer>")
+	if !strings.Contains(inj, `"injectSteps"`) || !strings.Contains(inj, `"systemMessage":{"systemMessage":"hello <peer>"}`) {
+		t.Fatalf("unexpected agyInjectJSON: %s", inj)
+	}
+	cont := agyStopContinueJSON("reply to bob")
+	if !strings.Contains(cont, `"decision":"continue"`) || !strings.Contains(cont, `"reason":"reply to bob"`) {
+		t.Fatalf("unexpected agyStopContinueJSON: %s", cont)
+	}
+}

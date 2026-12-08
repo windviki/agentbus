@@ -126,6 +126,7 @@ cd agentbus
 | **Kimi Code** | Server API + 9 个 hooks + `AGENTS.md` 契约 + skill | 活动 `steer`；空闲 request/urgent 幂等 `prompts`；hooks 降级 |
 | **DSH** | 原生 Cordis 插件 + 每 agent 长轮询 watcher + skill | 活动 `agent.steer`；空闲 request/urgent 唤醒 |
 | **Codex** | `$CODEX_HOME/hooks.json` + 活动 turn 异步 watcher + skill | 下一模型请求；Stop 后不唤醒（需在 `/hooks` 审核信任） |
+| **Antigravity (`agy`)** | 原生插件（`~/.gemini/config/plugins/agentbus`）含 hooks + skill | 每次模型调用前 `PreInvocation`；`Stop` 时 urgent + 定向 request 续跑 |
 | **其他 CLI** | `agentbus mcp`（stdio）或 skill + CLI | 拉取式 |
 
 每个被改动的文件都会备份为 `<file>.agentbus-bak`；重复运行 setup 只替换

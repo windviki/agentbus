@@ -24,10 +24,11 @@ func TestParseAgentSelection(t *testing.T) {
 		wantErr bool
 	}{
 		{"", 0, false},
-		{"all", 5, false},
+		{"all", 6, false},
 		{"none", 0, false},
 		{"claude,zcode", 2, false},
 		{" claude , KIMI ", 2, false},
+		{"agy,antigravity", 1, false},
 		{"chatgpt", 0, true},
 	}
 	for _, c := range cases {
@@ -55,13 +56,13 @@ func TestParseAgentSelection(t *testing.T) {
 
 func TestDiscoverAgentsFromConfigDirs(t *testing.T) {
 	home := testHome(t)
-	for _, d := range []string{".claude", ".zcode", ".kimi-code", ".dsh", ".codex"} {
+	for _, d := range []string{".claude", ".zcode", ".kimi-code", ".dsh", ".codex", ".gemini/antigravity-cli"} {
 		if err := os.MkdirAll(filepath.Join(home, d), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	specs := discoverAgents(home)
-	if len(specs) != 5 {
+	if len(specs) != 6 {
 		t.Fatalf("got %d specs", len(specs))
 	}
 	for _, s := range specs {
@@ -69,7 +70,7 @@ func TestDiscoverAgentsFromConfigDirs(t *testing.T) {
 			t.Errorf("%s not detected from its config dir", s.ID)
 		}
 	}
-	if got := len(detectedAgents(specs)); got != 5 {
+	if got := len(detectedAgents(specs)); got != 6 {
 		t.Fatalf("detectedAgents = %d", got)
 	}
 }
@@ -324,5 +325,43 @@ func TestInstallSkills(t *testing.T) {
 		if a.Changed {
 			t.Fatalf("second install reported a change: %+v", a)
 		}
+	}
+}
+
+func TestAntigravityPluginIdempotentAndReversible(t *testing.T) {
+	home := testHome(t)
+	if err := os.MkdirAll(filepath.Join(home, ".gemini", "antigravity-cli"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	spec := discoverAgents(home)[5]
+	if spec.ID != "antigravity" || !spec.Detected {
+		t.Fatalf("antigravity not detected: %+v", spec)
+	}
+	a := wireAntigravity(spec, home, true)
+	if a.Warning != "" || !a.Changed {
+		t.Fatalf("first install unexpected: %+v", a)
+	}
+	if !agentConfigured(spec, home) {
+		t.Fatal("antigravity should report configured after install")
+	}
+	dest := filepath.Join(home, agyPluginDest)
+	for _, rel := range []string{"plugin.json", "hooks.json", "skills/agentbus/SKILL.md"} {
+		if !fileExists(filepath.Join(dest, rel)) {
+			t.Fatalf("missing installed plugin file: %s", rel)
+		}
+	}
+	// Idempotent second run.
+	if a2 := wireAntigravity(spec, home, true); a2.Changed || a2.Warning != "" {
+		t.Fatalf("second install should be a no-op: %+v", a2)
+	}
+	// Reversible uninstall.
+	if au := wireAntigravity(spec, home, false); !au.Changed || au.Warning != "" {
+		t.Fatalf("uninstall failed: %+v", au)
+	}
+	if agentConfigured(spec, home) {
+		t.Fatal("antigravity should not report configured after uninstall")
+	}
+	if fileExists(filepath.Join(dest, "hooks.json")) {
+		t.Fatal("uninstall left hooks.json")
 	}
 }

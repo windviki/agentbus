@@ -120,7 +120,7 @@ Usage:
                                              # harnesses without lifecycle hooks)
   agentbus setup [--yes] [--dry-run]          # detect installed agents, then wire the
                                              # ones you pick (hooks/plugin/skill).
-                                             # --agents claude,zcode,kimi,dsh,codex
+                                             # --agents claude,zcode,kimi,dsh,codex,antigravity
                                              # --uninstall removes agentbus wiring
   agentbus status | doctor                   # daemon state / installation checks
   agentbus serve [--detach] | stop           # daemon lifecycle (auto-spawns anyway)
@@ -185,6 +185,9 @@ func hookSessionKey(stdinSid string) string {
 	if v := os.Getenv("AGENTBUS_SESSION_ID"); v != "" {
 		return sidKey(v)
 	}
+	if stdinSid != "" {
+		return sidKey(stdinSid)
+	}
 	if v := os.Getenv("CLAUDE_SESSION_ID"); v != "" {
 		return sidKey(v)
 	}
@@ -195,8 +198,10 @@ func hookSessionKey(stdinSid string) string {
 	if v := os.Getenv("CLAUDE_CODE_SESSION_ID"); v != "" {
 		return sidKey(v)
 	}
-	if stdinSid != "" {
-		return sidKey(stdinSid)
+	// Antigravity CLI exports ANTIGRAVITY_CONVERSATION_ID to run_command
+	// subprocesses (matching conversationId in its hook JSON payloads).
+	if v := os.Getenv("ANTIGRAVITY_CONVERSATION_ID"); v != "" {
+		return sidKey(v)
 	}
 	if a := procinfo.Detect(); a.Pid > 0 {
 		// The agent process may be known to the hooks (sid) even when this CLI
@@ -482,12 +487,17 @@ func kimiFirstRoster(home, key, cwd string) {
 }
 
 type hookInput struct {
-	EventName  string `json:"hook_event_name"`
-	SessionID  string `json:"session_id"`
-	Cwd        string `json:"cwd"`
-	ClientType string `json:"client_type"`
-	AgentState string `json:"agentbus_state"`
-	WaitMs     int    `json:"wait_ms"`
+	EventName          string   `json:"hook_event_name"`
+	SessionID          string   `json:"session_id"`
+	Cwd                string   `json:"cwd"`
+	ClientType         string   `json:"client_type"`
+	AgentState         string   `json:"agentbus_state"`
+	WaitMs             int      `json:"wait_ms"`
+	AgyEventName       string   `json:"hookEventName"`
+	ConversationID     string   `json:"conversationId"`
+	WorkspacePaths     []string `json:"workspacePaths"`
+	TerminationReason  string   `json:"terminationReason"`
+	ContinuationActive bool     `json:"continuationActive"`
 }
 
 func nativeDeliveryForHook(h hookInput) *proto.Delivery {
@@ -513,10 +523,31 @@ func cmdHook(args []string) int {
 	in, _ := io.ReadAll(os.Stdin)
 	var h hookInput
 	_ = json.Unmarshal(in, &h)
+	// Antigravity (agy) hooks send camelCase protojson fields (hookEventName,
+	// conversationId, workspacePaths) and expect injectSteps / decision=continue.
+	agy := h.EventName == "" && (h.AgyEventName != "" || h.ConversationID != "")
+	eventName := h.EventName
+	if eventName == "" {
+		eventName = h.AgyEventName
+	}
+	stdinSid := h.SessionID
+	if stdinSid == "" {
+		stdinSid = h.ConversationID
+	}
+	cwd := h.Cwd
+	if cwd == "" && len(h.WorkspacePaths) > 0 {
+		cwd = h.WorkspacePaths[0]
+	}
+	agyEmpty := func() int {
+		if agy {
+			fmt.Println("{}")
+		}
+		return 0
+	}
 	home := busHome()
-	key := hookSessionKey(h.SessionID)
+	key := hookSessionKey(stdinSid)
 	if key == "" {
-		return 0 // not called from inside an agent session
+		return agyEmpty() // not called from inside an agent session
 	}
 	recordPidMap(home, key)
 	// Kimi's hook contract differs from Claude Code / ZCode: plain stdout is
@@ -526,19 +557,21 @@ func cmdHook(args []string) int {
 	native := nativeDeliveryForHook(h)
 	asyncWatch := len(args) == 1 && args[0] == "--async-watch"
 	if asyncWatch {
-		if h.EventName != "UserPromptSubmit" {
+		if eventName != "UserPromptSubmit" {
 			return 0
 		}
 		msgs := pollForHook(home, key, bus.StateWorking, hookPollOptions{waitMs: 540000, activeOnly: true})
 		if len(msgs) > 0 {
-			fmt.Print(hookContextJSON(h.EventName, incomingText(msgs)))
+			fmt.Print(hookContextJSON(eventName, incomingText(msgs)))
 		}
 		return 0
 	}
-	switch h.EventName {
+	switch eventName {
 	case "SessionStart":
 		pid, pidStart, label := detectAgent()
-		cwd := h.Cwd
+		if agy && label == "unknown" {
+			label = "antigravity"
+		}
 		if cwd == "" {
 			cwd, _ = os.Getwd()
 		}
@@ -551,21 +584,33 @@ func cmdHook(args []string) int {
 		})
 		if err != nil || !resp.Ok {
 			hookFail(home, err, resp)
-			return 0
+			return agyEmpty()
 		}
-		if !kimi {
+		if agy {
+			fmt.Print(agyInjectJSON(joinSummary(resp, cwd, gitRepo(cwd))))
+		} else if !kimi {
 			fmt.Print(hookContextJSON("SessionStart", joinSummary(resp, cwd, gitRepo(cwd))))
 		}
 	case "UserPromptSubmit":
 		if kimi {
-			kimiFirstRoster(home, key, h.Cwd)
+			kimiFirstRoster(home, key, cwd)
 		}
 		if msgs := pollForHook(home, key, bus.StateWorking, hookPollOptions{delivery: native}); len(msgs) > 0 {
 			if kimi {
 				fmt.Print(incomingText(msgs))
 			} else {
-				fmt.Print(hookContextJSON(h.EventName, incomingText(msgs)))
+				fmt.Print(hookContextJSON(eventName, incomingText(msgs)))
 			}
+		}
+	case "PreInvocation", "PostInvocation":
+		if msgs := pollForHook(home, key, bus.StateWorking, hookPollOptions{delivery: native}); len(msgs) > 0 {
+			if agy {
+				fmt.Print(agyInjectJSON(incomingText(msgs)))
+			} else {
+				fmt.Print(hookContextJSON(eventName, incomingText(msgs)))
+			}
+		} else {
+			return agyEmpty()
 		}
 	case "PreToolUse", "PostToolUse", "PostToolUseFailure", "PostToolBatch":
 		// Kimi treats tool events as observation-only: refresh presence and the
@@ -575,8 +620,15 @@ func cmdHook(args []string) int {
 			_, _ = client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &peek, State: bus.StateWorking, Delivery: native})
 			return 0
 		}
+		if agy {
+			// Antigravity tool hooks cannot inject context; PreInvocation handles
+			// mid-turn delivery before every model call.
+			peek := false
+			_, _ = client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &peek, State: bus.StateWorking, Delivery: native})
+			return agyEmpty()
+		}
 		if msgs := pollForHook(home, key, bus.StateWorking, hookPollOptions{delivery: native}); len(msgs) > 0 {
-			fmt.Print(hookContextJSON(h.EventName, incomingText(msgs)))
+			fmt.Print(hookContextJSON(eventName, incomingText(msgs)))
 		}
 	case "TurnStarted":
 		peek := false
@@ -619,19 +671,26 @@ func cmdHook(args []string) int {
 		peek := false
 		resp, err := client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &peek, State: bus.StateIdle, Delivery: native})
 		if err != nil || !resp.Ok || len(resp.Messages) == 0 {
-			return 0
+			return agyEmpty()
+		}
+		if agy && isAgyNonContinuableStop(h.TerminationReason) {
+			return agyEmpty()
 		}
 		if !shouldWakeIdle(resp.Messages, resp.Name) {
-			return 0
+			return agyEmpty()
 		}
 		take := true
 		resp, err = client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &take, Delivery: native})
 		if err != nil || !resp.Ok || len(resp.Messages) == 0 {
-			return 0
+			return agyEmpty()
 		}
 		if kimi {
 			fmt.Fprint(os.Stderr, stopReason(resp.Messages))
 			return 2
+		}
+		if agy {
+			fmt.Print(agyStopContinueJSON(stopReason(resp.Messages)))
+			return 0
 		}
 		fmt.Print(stopBlockJSON(stopReason(resp.Messages)))
 	case "SessionEnd":
@@ -639,8 +698,19 @@ func cmdHook(args []string) int {
 			_ = os.Remove(kimiRosterMarker(home, key))
 		}
 		_, _ = client.Call(home, true, proto.Request{Op: "leave", ID: key})
+	default:
+		return agyEmpty()
 	}
 	return 0
+}
+
+func isAgyNonContinuableStop(reason string) bool {
+	switch reason {
+	case "USER_CANCELED", "ERROR", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED":
+		return true
+	default:
+		return false
+	}
 }
 
 // wakeMode interprets AGENTBUS_WAKE. Default ("request") wakes an idle session

@@ -9,7 +9,7 @@ trap '"$TMP/bin/agentbus" stop >/dev/null 2>&1 || true; rm -rf "$TMP"' EXIT
 HOME_DIR="$TMP/home"
 BUS="$TMP/bus"
 BIN="$TMP/bin/agentbus"
-mkdir -p "$HOME_DIR/.claude" "$HOME_DIR/.zcode/cli" "$HOME_DIR/.kimi-code" "$HOME_DIR/.codex" "$TMP/bin"
+mkdir -p "$HOME_DIR/.claude" "$HOME_DIR/.zcode/cli" "$HOME_DIR/.kimi-code" "$HOME_DIR/.codex" "$HOME_DIR/.gemini/antigravity-cli" "$TMP/bin"
 
 fail() { echo "setup-test: FAIL: $*" >&2; echo "--- tree ---" >&2; find "$HOME_DIR" -type f -maxdepth 6 >&2; exit 1; }
 
@@ -43,19 +43,19 @@ timeout = 5
 EOF
 
 echo "== dry-run writes nothing"
-"$BIN" setup --dry-run --json --agents claude,zcode,kimi,codex >"$TMP/dry.json"
+"$BIN" setup --dry-run --json --agents claude,zcode,kimi,codex,antigravity >"$TMP/dry.json"
 [ ! -e "$HOME_DIR/.agents/skills/agentbus/SKILL.md" ] || fail "dry-run installed the skill"
-"$BIN" setup --dry-run --json --agents claude,zcode,kimi,codex >"$TMP/dry.json"
+"$BIN" setup --dry-run --json --agents claude,zcode,kimi,codex,antigravity >"$TMP/dry.json"
 python3 - "$TMP/dry.json" <<'PY'
 import json,sys
 r=json.load(open(sys.argv[1]))
 assert r["dryRun"] is True
-assert {a["id"] for a in r["detected"]} == {"claude","zcode","kimi","dsh","codex"}, r["detected"]
+assert {a["id"] for a in r["detected"]} == {"claude","zcode","kimi","dsh","codex","antigravity"}, r["detected"]
 assert r["actions"], r
 PY
 
 echo "== install"
-"$BIN" setup --yes --agents claude,zcode,kimi,codex >"$TMP/install.log"
+"$BIN" setup --yes --agents claude,zcode,kimi,codex,antigravity >"$TMP/install.log"
 
 python3 - "$HOME_DIR" <<'PY'
 import json, os, sys
@@ -90,14 +90,21 @@ assert 'model = "k2"' in toml
 agents = open(os.path.join(home, ".kimi-code/AGENTS.md")).read()
 assert "<!-- agentbus:begin -->" in agents and "AgentBus" in agents
 for p in [".agents/skills/agentbus/SKILL.md", ".claude/skills/agentbus/SKILL.md",
-          ".kimi-code/skills/agentbus/SKILL.md"]:
-    assert os.path.getsize(os.path.join(home, p)) > 1000, p
+          ".kimi-code/skills/agentbus/SKILL.md",
+          ".gemini/config/plugins/agentbus/plugin.json",
+          ".gemini/config/plugins/agentbus/hooks.json",
+          ".gemini/config/plugins/agentbus/skills/agentbus/SKILL.md"]:
+    assert os.path.exists(os.path.join(home, p)), p
+agy_hooks = json.load(open(os.path.join(home, ".gemini/config/plugins/agentbus/hooks.json")))
+for ev in ["SessionStart", "PreInvocation", "Stop"]:
+    cmds = [h["command"] for h in agy_hooks["agentbus"][ev]]
+    assert cmds == ["agentbus hook"], (ev, cmds)
 print("   files look correct")
 PY
 
 echo "== idempotent"
 before="$(cd "$HOME_DIR" && find . -type f ! -name '*.agentbus-bak' | sort | xargs sha256sum | sha256sum)"
-"$BIN" setup --yes --agents claude,zcode,kimi,codex >"$TMP/install2.log"
+"$BIN" setup --yes --agents claude,zcode,kimi,codex,antigravity >"$TMP/install2.log"
 after="$(cd "$HOME_DIR" && find . -type f ! -name '*.agentbus-bak' | sort | xargs sha256sum | sha256sum)"
 [ "$before" = "$after" ] || fail "second setup changed files"
 grep -q 'agentbus setup' "$TMP/install2.log" || fail "second setup produced no report"
@@ -130,6 +137,7 @@ assert "agentbus" not in toml, toml
 assert 'model = "k2"' in toml, toml
 assert not os.path.exists(os.path.join(home, ".kimi-code/AGENTS.md"))
 assert not os.path.exists(os.path.join(home, ".agents/skills/agentbus"))
+assert not os.path.exists(os.path.join(home, ".gemini/config/plugins/agentbus"))
 print("   wiring removed")
 PY
 

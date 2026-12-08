@@ -31,11 +31,16 @@ var skillFS embed.FS
 //go:embed integrations/dsh/plugin
 var dshPluginFS embed.FS
 
+//go:embed integrations/antigravity/plugin
+var agyPluginFS embed.FS
+
 const (
 	skillRelPath   = "skills/agentbus/SKILL.md"
 	dshPluginRel   = "integrations/dsh/plugin"
 	dshPluginID    = "agentbus"
 	dshPluginDest  = ".agentbus/integrations/dsh-plugin"
+	agyPluginRel   = "integrations/antigravity/plugin"
+	agyPluginDest  = ".gemini/config/plugins/agentbus"
 	agentbusMarker = "agentbus hook"
 )
 
@@ -79,6 +84,13 @@ func discoverAgents(home string) []agentSpec {
 			ID: "codex", Name: "Codex", Method: "hooks + async delivery",
 			Dir: codexHomeDir(home), Bins: []string{"codex"},
 			Config: filepath.Join(codexHomeDir(home), "hooks.json"),
+		},
+		{
+			ID: "antigravity", Name: "Antigravity", Method: "native plugin",
+			Dir:  join(".gemini", "antigravity-cli"),
+			Dirs: []string{join(".gemini", "antigravity"), join(".gemini", "antigravity-ide")},
+			Bins: []string{"agy"},
+			Config: join(".gemini", "config", "plugins", "agentbus", "hooks.json"),
 		},
 	}
 	for i := range specs {
@@ -128,7 +140,7 @@ func tildeDir(home, path string) string {
 
 func agentConfigured(s agentSpec, home string) bool {
 	switch s.ID {
-	case "claude", "zcode", "codex":
+	case "claude", "zcode", "codex", "antigravity":
 		data, err := os.ReadFile(s.Config)
 		return err == nil && strings.Contains(string(data), agentbusMarker)
 	case "kimi":
@@ -204,7 +216,7 @@ func cmdSetup(args []string) int {
 	fs.BoolVar(&opts.JSON, "json", false, "machine-readable report")
 	fs.BoolVar(&opts.Uninstall, "uninstall", false, "remove the wiring agentbus added")
 	fs.BoolVar(&opts.NoSkill, "no-skill", false, "do not install the agentbus skill")
-	fs.StringVar(&opts.Agents, "agents", "", "comma-separated: claude,zcode,kimi,dsh,codex,all,none")
+	fs.StringVar(&opts.Agents, "agents", "", "comma-separated: claude,zcode,kimi,dsh,codex,antigravity,all,none")
 	if err := fs.Parse(args); err != nil {
 		return fail("bad flags: %v", err)
 	}
@@ -365,7 +377,7 @@ func parseAgentSelection(csv string) (map[string]bool, error) {
 	if csv == "" {
 		return nil, nil
 	}
-	known := map[string]bool{"claude": true, "zcode": true, "kimi": true, "dsh": true, "codex": true}
+	known := map[string]bool{"claude": true, "zcode": true, "kimi": true, "dsh": true, "codex": true, "antigravity": true}
 	switch strings.ToLower(csv) {
 	case "all":
 		return known, nil
@@ -375,8 +387,11 @@ func parseAgentSelection(csv string) (map[string]bool, error) {
 	out := map[string]bool{}
 	for _, field := range strings.Split(csv, ",") {
 		id := strings.ToLower(strings.TrimSpace(field))
+		if id == "agy" {
+			id = "antigravity"
+		}
 		if !known[id] {
-			return nil, fmt.Errorf("unknown agent %q (want claude, zcode, kimi, dsh, codex, all or none)", field)
+			return nil, fmt.Errorf("unknown agent %q (want claude, zcode, kimi, dsh, codex, antigravity, all or none)", field)
 		}
 		out[id] = true
 	}
@@ -540,6 +555,8 @@ func installAgent(s agentSpec, home string) setupAction {
 		return wireDSH(s, true)
 	case "codex":
 		return wireCodex(s, true)
+	case "antigravity":
+		return wireAntigravity(s, home, true)
 	}
 	return setupAction{Agent: s.ID, Action: "unknown"}
 }
@@ -552,6 +569,8 @@ func planAgent(s agentSpec, home string) setupAction {
 		return setupAction{Agent: s.ID, Action: "would merge hooks + AGENTS.md", Target: s.Config, Changed: !s.Configured}
 	case "dsh":
 		return setupAction{Agent: s.ID, Action: "would install native plugin", Target: filepath.Join(home, dshPluginDest), Changed: !s.Configured}
+	case "antigravity":
+		return setupAction{Agent: s.ID, Action: "would install native plugin", Target: filepath.Join(home, agyPluginDest), Changed: !s.Configured}
 	}
 	return setupAction{Agent: s.ID, Action: "unknown"}
 }
@@ -573,6 +592,8 @@ func planUninstallAgent(s agentSpec, home string) setupAction {
 		return setupAction{Agent: s.ID, Action: "would remove hooks + AGENTS.md", Target: s.Config, Changed: s.Configured}
 	case "dsh":
 		return setupAction{Agent: s.ID, Action: "would remove plugin", Target: filepath.Join(home, dshPluginDest), Changed: s.Configured}
+	case "antigravity":
+		return setupAction{Agent: s.ID, Action: "would remove plugin", Target: filepath.Join(home, agyPluginDest), Changed: s.Configured}
 	}
 	return setupAction{Agent: s.ID, Action: "unknown"}
 }
@@ -589,6 +610,8 @@ func uninstallAgent(s agentSpec, home string) setupAction {
 		return wireDSH(s, false)
 	case "codex":
 		return wireCodex(s, false)
+	case "antigravity":
+		return wireAntigravity(s, home, false)
 	}
 	return setupAction{Agent: s.ID, Action: "unknown"}
 }
@@ -1084,6 +1107,64 @@ func stripMarkerBlock(text, begin, end string) (string, bool) {
 	}
 	next := text[:i] + text[i+j+len(end):]
 	return strings.TrimRight(next, "\n") + "\n", true
+}
+
+// --- Antigravity native plugin ----------------------------------------------
+
+func wireAntigravity(s agentSpec, home string, install bool) setupAction {
+	dest := filepath.Join(home, agyPluginDest)
+	a := setupAction{Agent: "antigravity", Action: map[bool]string{true: "install plugin", false: "remove plugin"}[install], Target: dest}
+	if !install {
+		if _, err := os.Stat(dest); os.IsNotExist(err) {
+			a.Action, a.Changed = "no plugin dir", false
+			return a
+		}
+		if err := os.RemoveAll(dest); err != nil {
+			a.Warning = err.Error()
+			return a
+		}
+		a.Changed = true
+		return a
+	}
+	changed, err := syncFS(agyPluginFS, agyPluginRel, dest)
+	if err != nil {
+		a.Warning = fmt.Sprintf("install plugin: %v", err)
+		return a
+	}
+	a.Changed = changed
+	return a
+}
+
+// syncFS writes an embedded directory tree idempotently, reporting whether any
+// file was created or updated.
+func syncFS(fsys fs.FS, root, dest string) (bool, error) {
+	anyChanged := false
+	err := fs.WalkDir(fsys, root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dest, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		data, err := fs.ReadFile(fsys, path)
+		if err != nil {
+			return err
+		}
+		changed, err := writeIfDifferent(target, data, 0o644)
+		if err != nil {
+			return err
+		}
+		if changed {
+			anyChanged = true
+		}
+		return nil
+	})
+	return anyChanged, err
 }
 
 // --- DSH native plugin ------------------------------------------------------

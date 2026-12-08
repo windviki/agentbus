@@ -4,7 +4,22 @@ All notable user-visible changes are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [semantic versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-08
+
+### Added
+
+- Antigravity (`agy`) native integration:
+  - Native plugin bundle under `integrations/antigravity/plugin/` (`plugin.json`,
+    `hooks.json` for `SessionStart`/`PreInvocation`/`Stop`, and bundled skill),
+    passing `agy plugin validate --strict`.
+  - CamelCase protojson hook support in `agentbus hook` (`hookEventName`,
+    `conversationId`, `workspacePaths`, `terminationReason`), emitting
+    `injectSteps` (`systemMessage`) for `SessionStart`/`PreInvocation` and
+    `{"decision":"continue","reason":"..."}` for `Stop` wake-ups.
+  - Session identity via `ANTIGRAVITY_CONVERSATION_ID` and Linux ancestor
+    detection for `agy` / `antigravity`.
+  - `agentbus setup --agents antigravity` (alias `agy`) detection, idempotent
+    plugin installation into `~/.gemini/config/plugins/agentbus/`, and uninstall.
 
 ### Fixed
 
