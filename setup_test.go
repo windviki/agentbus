@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -387,6 +389,7 @@ func TestInstallSkills(t *testing.T) {
 	if len(data) < 1000 || !strings.Contains(string(data), "agentbus") {
 		t.Fatalf("embedded skill looks wrong (%d bytes)", len(data))
 	}
+	skillFrontmatter(t, shared, data)
 	for _, a := range installSkills(home) {
 		if a.Changed {
 			t.Fatalf("second install reported a change: %+v", a)
@@ -416,6 +419,10 @@ func TestAntigravityPluginIdempotentAndReversible(t *testing.T) {
 			t.Fatalf("missing installed plugin file: %s", rel)
 		}
 	}
+	// agy drops a skill whose frontmatter does not parse, hooks or not
+	installedSkill := filepath.Join(dest, "skills/agentbus/SKILL.md")
+	installed, _ := os.ReadFile(installedSkill)
+	skillFrontmatter(t, installedSkill, installed)
 	// Idempotent second run.
 	if a2 := wireAntigravity(spec, home, true); a2.Changed || a2.Warning != "" {
 		t.Fatalf("second install should be a no-op: %+v", a2)
@@ -429,5 +436,93 @@ func TestAntigravityPluginIdempotentAndReversible(t *testing.T) {
 	}
 	if fileExists(filepath.Join(dest, "hooks.json")) {
 		t.Fatal("uninstall left hooks.json")
+	}
+}
+
+// parseSkillFrontmatter reads the frontmatter of a SKILL.md as the harnesses'
+// simpler loaders do: every line between the dashes is one `key: value`. A
+// plain scalar continued on an unindented line is invalid YAML — agy skips the
+// whole skill, zcode keeps only that first line — and the description is where
+// the triggers live, so block scalars are refused here too and the value is
+// always read as one string.
+func parseSkillFrontmatter(data []byte) (map[string]string, error) {
+	lines := strings.Split(string(data), "\n")
+	if len(lines) == 0 || lines[0] != "---" {
+		return nil, fmt.Errorf("does not start with ---")
+	}
+	out := map[string]string{}
+	for i, line := range lines[1:] {
+		if line == "---" {
+			if out["name"] == "" || out["description"] == "" {
+				return nil, fmt.Errorf("line %d: name or description is missing", i+2)
+			}
+			return out, nil
+		}
+		key, value, ok := strings.Cut(line, ":")
+		key = strings.TrimSpace(key)
+		if !ok || key == "" || strings.ContainsAny(key, " \t") {
+			return nil, fmt.Errorf("line %d: not a `key: value` line (a wrapped value?): %q", i+2, line)
+		}
+		value = strings.TrimSpace(value)
+		if strings.HasPrefix(value, ">") || strings.HasPrefix(value, "|") {
+			return nil, fmt.Errorf("line %d: %s must stay on one line", i+2, key)
+		}
+		out[key] = value
+	}
+	return nil, fmt.Errorf("never closed with ---")
+}
+
+func skillFrontmatter(t *testing.T, path string, data []byte) map[string]string {
+	t.Helper()
+	fm, err := parseSkillFrontmatter(data)
+	if err != nil {
+		t.Fatalf("%s: invalid frontmatter: %v", path, err)
+	}
+	return fm
+}
+
+func TestSkillFrontmatterIsReadableLineByLine(t *testing.T) {
+	skill, err := skillFS.ReadFile(skillRelPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fm := skillFrontmatter(t, skillRelPath+" (embedded)", skill)
+	if fm["name"] != "agentbus" {
+		t.Fatalf("name = %q", fm["name"])
+	}
+	// harnesses pick the skill by its description: all of it has to survive
+	for _, want := range []string{"claude-code", "zcode", "kimi", "dsh", "codex", "antigravity", "Use when", "[agentbus] message"} {
+		if !strings.Contains(fm["description"], want) {
+			t.Fatalf("description lost %q: %q", want, fm["description"])
+		}
+	}
+	// the plugin bundles shipped outside `setup` carry the same file
+	for _, copy := range []string{
+		"integrations/antigravity/plugin/skills/agentbus/SKILL.md",
+		"integrations/zcode/plugin/skills/agentbus/SKILL.md",
+		"integrations/claude-code/plugin/skills/agentbus/SKILL.md",
+	} {
+		data, err := os.ReadFile(copy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(data, skill) {
+			t.Fatalf("%s differs from %s", copy, skillRelPath)
+		}
+	}
+}
+
+func TestSkillFrontmatterRejectsWrappedDescription(t *testing.T) {
+	for name, text := range map[string]string{
+		// what v0.3.1 shipped: a plain scalar continued without indentation
+		"unindented continuation": "---\nname: agentbus\ndescription: one / two /\nthree / ...). Use when x\n---\n# body\n",
+		"indented continuation":   "---\nname: agentbus\ndescription: one / two\n  three\n---\n",
+		"folded scalar":           "---\nname: agentbus\ndescription: >-\n  one\n  two\n---\n",
+		"no description":          "---\nname: agentbus\n---\n",
+		"unclosed":                "---\nname: agentbus\ndescription: x\n",
+	} {
+		if _, err := parseSkillFrontmatter([]byte(text)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }

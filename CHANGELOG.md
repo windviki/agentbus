@@ -4,6 +4,20 @@ All notable user-visible changes are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [semantic versioning](https://semver.org/).
 
+## [0.3.2] - 2026-12-08
+
+### Fixed
+
+- The bundled agentbus skill has valid frontmatter again. 0.3.1 wrapped the
+  `description` onto an unindented second line, which is not valid YAML:
+  Antigravity rejected the whole skill ("failed to parse frontmatter: yaml:
+  line 3"), and ZCode kept only the first line of the description — the half
+  without the part that says when to use the skill. `agentbus setup` wrote
+  that file into every agent's skill directory, so re-run it after upgrading.
+- The tests read the skill's frontmatter as `key: value` lines — for the
+  embedded skill, the three plugin bundles and the files `setup` installs —
+  so a wrapped description cannot ship again.
+
 ## [0.3.1] - 2026-12-08
 
 ### Added
