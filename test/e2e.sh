@@ -259,10 +259,13 @@ grep -q 'web human request' <<<"$out"
 grep -q 'human user' <<<"$out"
 pass "POST /api/send kind=request wakes an idle session"
 
-say "web page is served and proxy-safe (relative api paths)"
+say "web page is served and proxy-safe (relative api paths + trailing-slash guard)"
 page="$(curl -fsS "http://127.0.0.1:$AGENTBUS_WEB_PORT/")"
 grep -q 'agentbus' <<<"$page"
 grep -q '"\./api/"' <<<"$page"
+# Opened at code-server's /proxy/<port> (no slash) the ./api/ calls would land on
+# /proxy/api/…; the page must move itself to the slashed address first.
+grep -qF 'if(/^(.*\/proxy\/)\d+$/.test(location.pathname))location.replace(location.pathname+"/"+location.search+location.hash)' <<<"$page"
 grep -q 'data-filter="broadcast"' <<<"$page"
 grep -q '消息流' <<<"$page"
 grep -q '最新消息在最下方' <<<"$page"
@@ -272,7 +275,7 @@ grep -q 'deleteMessage' <<<"$page"
 grep -q 'deliveryState' <<<"$page"
 grep -q 'Harness 已接收' <<<"$page"
 if grep -q 'trafPanel' <<<"$page"; then fail "the duplicate traffic log is still in the page"; fi
-pass "index.html embedded, relative URLs, chat feed + roster + avatars, no duplicate log"
+pass "index.html embedded, relative URLs, trailing-slash guard, chat feed + roster + avatars, no duplicate log"
 
 say "A2A boundary: agent card + message/send"
 card="$(curl -fsS "http://127.0.0.1:$AGENTBUS_WEB_PORT/a2a/bob/.well-known/agent-card.json")"

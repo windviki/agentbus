@@ -177,6 +177,12 @@ to all endpoints.
 | `GET /a2a/<name>/.well-known/agent-card.json` | session card |
 | `POST /a2a/<name>` | A2A JSON-RPC `message/send`, text parts only |
 
+The dashboard calls its API relative to its own address (`./api/…`), so it
+works behind code-server's `/proxy/<port>/`. code-server serves `/proxy/<port>`
+and `/proxy/<port>/` as the same page and the server cannot tell them apart;
+opened without the trailing slash, the page moves itself to `/proxy/<port>/`
+before its first request (a one-line script in the page, not a redirect).
+
 `receipts` has shape `{messageId: {recipient: {state, driver, error,
 updated_at}}}`. A2A returns synchronously after queueing; it does not claim the
 model processed the message. Streaming/tasks/artifacts/push notifications are

@@ -225,7 +225,8 @@ Flags go before positional arguments (Go `flag` convention):
   receipts make delivery degradation visible without claiming model processing.
   An earlier separate traffic log was
   removed because it duplicated the same messages. Behind code-server it is
-  available at `/proxy/8787/`.
+  available at `/proxy/8787/`; `/proxy/8787` without the trailing slash opens
+  the same page.
 - **A2A subset** — `GET /a2a/<name>/.well-known/agent-card.json` and
   `POST /a2a/<name>` with JSON-RPC `message/send`.
 - **MCP** — `agentbus mcp` exposes `who`, `announce`, `send`, `ask`, `inbox`

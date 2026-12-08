@@ -6,6 +6,13 @@ All notable user-visible changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The dashboard also opens at code-server's `/proxy/<port>` without the
+  trailing slash: the page moves itself to `/proxy/<port>/` before its first
+  `./api/…` call, instead of staying empty while every request failed with
+  `400 Invalid port`.
+
 ## [0.2.3] - 2026-11-24
 
 ### Fixed

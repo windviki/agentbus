@@ -203,7 +203,8 @@ flag 放在位置参数之前（Go `flag` 约定）：
   消息流按时间排列，最新在最下方（只有已经在底部时才自动跟随），连续消息会合并，
   广播和待回复 request 在气泡上标注，悬停可回复或删除未读；逐收件人
   queued/pushing/accepted 回执展示投递降级，但不冒充模型已处理。此前底部的独立
-  「收发日志」与消息流重复，已移除。code-server 下走 `/proxy/8787/`。
+  「收发日志」与消息流重复，已移除。code-server 下走 `/proxy/8787/`（不带尾斜杠的
+  `/proxy/8787` 也可以）。
 - **A2A 子集** —— `GET /a2a/<name>/.well-known/agent-card.json`，`POST
   /a2a/<name>` 支持 JSON-RPC `message/send`。
 - **MCP** —— `agentbus mcp` 把 `who`、`announce`、`send`、`ask`、`inbox`、
