@@ -252,6 +252,72 @@ func TestKimiLegacyBlockReplaced(t *testing.T) {
 	}
 }
 
+// Hooks wired by hand carry no marker: setup reports the agent as wired, so
+// it must adopt them instead of adding a second copy of every hook.
+func TestKimiLooseHooksAreNotDuplicated(t *testing.T) {
+	home := testHome(t)
+	dir := filepath.Join(home, ".kimi-code")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(dir, "config.toml")
+	loose := `model = "x"
+
+[[hooks]]
+event = "Stop"
+command = "agentbus hook"
+timeout = 5
+
+[[hooks]]
+event = "Stop"
+command = "echo custom"
+timeout = 5
+
+# a note of the user's own
+[[hooks]]
+event = "PreToolUse"
+command = '/opt/agentbus hook'
+timeout = 3
+
+[[other]]
+k = "v"
+`
+	if err := os.WriteFile(cfg, []byte(loose), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec := discoverAgents(home)[2]
+	if a := wireKimi(spec, home, true); a.Warning != "" || !a.Changed {
+		t.Fatalf("wire: %+v", a)
+	}
+	data, _ := os.ReadFile(cfg)
+	got := string(data)
+	if n := strings.Count(got, "[[hooks]]"); n != 10 { // 9 managed + the user's own
+		t.Fatalf("hook tables = %d:\n%s", n, got)
+	}
+	if n := strings.Count(got, "# >>> agentbus"); n != 1 {
+		t.Fatalf("managed blocks = %d:\n%s", n, got)
+	}
+	for _, keep := range []string{`command = "echo custom"`, "# a note of the user's own", "[[other]]", `k = "v"`, `model = "x"`} {
+		if !strings.Contains(got, keep) {
+			t.Fatalf("lost %q:\n%s", keep, got)
+		}
+	}
+	// Still idempotent, and the uninstall leaves only what the user owns.
+	if a := wireKimi(spec, home, true); a.Changed {
+		t.Fatal("second run rewrote the config")
+	}
+	if a := wireKimi(spec, home, false); a.Warning != "" {
+		t.Fatal(a.Warning)
+	}
+	data, _ = os.ReadFile(cfg)
+	if strings.Contains(string(data), agentbusMarker) {
+		t.Fatalf("uninstall left agentbus hooks:\n%s", data)
+	}
+	if !strings.Contains(string(data), `command = "echo custom"`) {
+		t.Fatalf("uninstall removed the user's hook:\n%s", data)
+	}
+}
+
 func TestKimiUninstallRemovesCreatedFiles(t *testing.T) {
 	home := testHome(t)
 	if err := os.MkdirAll(filepath.Join(home, ".kimi-code"), 0o755); err != nil {

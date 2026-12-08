@@ -937,6 +937,10 @@ func wireKimi(s agentSpec, home string, install bool) setupAction {
 	}
 	text, hadBlock := stripKimiBlock(string(data))
 	if install {
+		// Hooks wired by hand or by a setup that left no markers count as
+		// "already wired" but are invisible to stripKimiBlock; adopted into
+		// the managed block here, they would otherwise run a second time.
+		text = stripLooseKimiHooks(text)
 		next := text
 		if next != "" && !strings.HasSuffix(next, "\n") {
 			next += "\n"
@@ -1081,6 +1085,59 @@ func stripKimiBlock(text string) (string, bool) {
 		out = append(out, lines[i])
 	}
 	return strings.TrimRight(strings.Join(out, "\n"), "\n") + "\n", found
+}
+
+// stripLooseKimiHooks removes [[hooks]] tables that run the agentbus hook but
+// sit outside the managed block, so the block written right after is the only
+// copy. Other hook tables, and the comments between tables, are kept.
+func stripLooseKimiHooks(text string) string {
+	lines := strings.Split(text, "\n")
+	var out []string
+	for i := 0; i < len(lines); {
+		if strings.TrimSpace(lines[i]) != "[[hooks]]" {
+			out = append(out, lines[i])
+			i++
+			continue
+		}
+		// the table body ends at its first blank line, comment or table header
+		j := i + 1
+		for j < len(lines) {
+			t := strings.TrimSpace(lines[j])
+			if t == "" || strings.HasPrefix(t, "[") || strings.HasPrefix(t, "#") {
+				break
+			}
+			j++
+		}
+		ours := false
+		for _, line := range lines[i+1 : j] {
+			if key, value, ok := tomlString(line); ok && key == "command" && strings.HasSuffix(value, agentbusMarker) {
+				ours = true
+			}
+		}
+		if !ours {
+			out = append(out, lines[i:j]...)
+			i = j
+			continue
+		}
+		i = j
+		for i < len(lines) && strings.TrimSpace(lines[i]) == "" { // drop the gap it left
+			i++
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// tomlString reads a `key = "value"` line (double or single quoted).
+func tomlString(line string) (key, value string, ok bool) {
+	left, right, found := strings.Cut(line, "=")
+	if !found {
+		return "", "", false
+	}
+	value = strings.TrimSpace(right)
+	if len(value) < 2 || (value[0] != '"' && value[0] != '\'') || value[len(value)-1] != value[0] {
+		return "", "", false
+	}
+	return strings.TrimSpace(left), value[1 : len(value)-1], true
 }
 
 func upsertMarkerBlock(text, begin, end, body string) string {
