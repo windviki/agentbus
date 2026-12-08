@@ -284,9 +284,12 @@ func cmdSetup(args []string) int {
 		}
 	}
 	if !opts.Uninstall && !opts.DryRun {
-		if _, err := exec.LookPath("agentbus"); err != nil {
-			exe, _ := os.Executable()
-			rep.Warnings = append(rep.Warnings, fmt.Sprintf("`agentbus` is not on PATH (binary: %s); hooks invoke it by name — add that directory to PATH", filepath.Dir(exe)))
+		self, _ := os.Executable()
+		if p, err := exec.LookPath("agentbus"); err != nil {
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("`agentbus` is not on PATH (binary: %s); hooks invoke it by name — add that directory to PATH", filepath.Dir(self)))
+		} else {
+			// the wiring just written is only as new as the build each shell resolves
+			rep.Warnings = append(rep.Warnings, staleBuilds(p, self)...)
 		}
 	}
 	return finishSetup(&opts, &rep)

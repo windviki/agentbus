@@ -1,6 +1,7 @@
 ---
 name: agentbus
-description: Coordinate with other live AI agent sessions on this machine (claude-code / zcode / kimi / dsh / codex / ...). Use when starting non-trivial work, before editing shared files or branches, when picking up a parallel/worktree task, and whenever an [agentbus] message appears in context — to avoid duplicated or conflicting parallel work.
+description: Coordinate with other live AI agent sessions on this machine (claude-code / zcode / kimi / dsh / codex /
+antigravity / ...). Use when starting non-trivial work, before editing shared files or branches, when picking up a parallel/worktree task, and whenever an [agentbus] message appears in context — to avoid duplicated or conflicting parallel work.
 ---
 
 # AgentBus — coordinate with parallel agent sessions

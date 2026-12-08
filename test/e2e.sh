@@ -9,6 +9,7 @@ unset AGENTBUS_SESSION_ID CLAUDE_SESSION_ID CLAUDE_CODE_SESSION_ID ANTIGRAVITY_C
 export AGENTBUS_HOME="$(mktemp -d /tmp/agentbus-e2e.XXXXXX)"
 export AGENTBUS_WEB_PORT="${AGENTBUS_WEB_PORT:-18787}"
 trap '$BIN stop >/dev/null 2>&1 || true' EXIT
+trap 'echo "   FAILED at line $LINENO: $BASH_COMMAND" >&2' ERR
 
 say()  { printf '\n== %s\n' "$*"; }
 pass() { printf '   PASS %s\n' "$*"; }
@@ -384,6 +385,60 @@ grep -q 'please answer before stopping' <<<"$out"
 out="$(agy_hook Stop e2e-agy-1 ',"terminationReason":"USER_CANCELED"')"
 [ "$out" = "{}" ]
 pass "Antigravity hook protocol (SessionStart, PreInvocation, Stop) works"
+
+say "agy session that missed its SessionStart recovers from inside the session"
+# No SessionStart ever ran for these conversations: the plugin was installed
+# mid-session, or a stale agentbus build earlier on PATH answered their hooks.
+# CLI calls register the session themselves, with the worktree they run in.
+out="$(cd "$ROOT" && ANTIGRAVITY_CONVERSATION_ID=e2e-agy-late AGENTBUS_NAME=agy-late "$BIN" announce "late joiner at work")"
+grep -q "status of 'agy-late' set to: late joiner at work" <<<"$out"
+out="$("$BIN" peers --cwd "$ROOT" --all)"
+grep -q "^agy-late .*antigravity" <<<"$out"
+pass "announce registers the unknown session and it shows under its worktree"
+# its sends carry the session's name, not the human's
+ANTIGRAVITY_CONVERSATION_ID=e2e-agy-late "$BIN" send "$nameB" "sent by a session that never did SessionStart" >/dev/null
+out="$("$BIN" log -n 3)"
+grep -q "agy-late→$nameB: sent by a session that never did SessionStart" <<<"$out"
+pass "send from the recovered session is attributed to the session"
+# its hooks then run as if SessionStart had registered it: mail, no repeat
+# of the join summary
+"$BIN" send --session sid:e2e-b agy-late "mail for the late joiner" >/dev/null
+out="$(agy_hook PreInvocation e2e-agy-late)"
+grep -q "mail for the late joiner" <<<"$out"
+! grep -q "You are 'agy-" <<<"$out"
+pass "PreInvocation on the recovered session delivers its mail"
+# a conversation whose very first hook is a PreInvocation
+out="$(printf '{"hookEventName":"PreInvocation","conversationId":"e2e-agy-first","workspacePaths":["/tmp/agentbus-e2e/proj-wt-agy"]}' \
+  | AGENTBUS_AGENT=antigravity AGENTBUS_NAME=agy-first "$BIN" hook)"
+grep -q '"injectSteps"' <<<"$out"
+grep -q "You are 'agy-first'" <<<"$out"
+grep -q "on a local bus shared with other AI agent sessions" <<<"$out"
+# (`who`, not `peers`: the hook above mapped this test's own process tree to
+# the session, and peers hides the caller's own session)
+out="$("$BIN" who --all)"
+grep -q "^agy-first .*antigravity .*proj-wt-agy" <<<"$out"
+"$BIN" send --session sid:e2e-b agy-first "mail after a late join" >/dev/null
+out="$(printf '{"hookEventName":"PreInvocation","conversationId":"e2e-agy-first"}' \
+  | AGENTBUS_AGENT=antigravity "$BIN" hook)"
+grep -q "mail after a late join" <<<"$out"
+pass "a session whose first hook is PreInvocation registers, gets the join summary and its mail"
+
+say "doctor warns about a stale agentbus build on PATH"
+mkdir -p "$AGENTBUS_HOME/fakebin"
+printf '#!/bin/sh\ncase "$1" in version) echo 0.0.1;; *) exec "%s" "$@";; esac\n' "$BIN" \
+  > "$AGENTBUS_HOME/fakebin/agentbus"
+chmod +x "$AGENTBUS_HOME/fakebin/agentbus"
+# beside the current build
+out="$(PATH="$ROOT:$AGENTBUS_HOME/fakebin:$PATH" "$BIN" doctor)"
+grep -q "agentbus resolves to $ROOT/agentbus" <<<"$out"
+grep -q "\[warn\] PATH: agentbus v0.0.1 at .*fakebin/agentbus (also on PATH)" <<<"$out"
+# ahead of it: this shell's own hooks would run the old build
+out="$(PATH="$AGENTBUS_HOME/fakebin" "$BIN" doctor)"
+grep -q "agentbus resolves to $AGENTBUS_HOME/fakebin/agentbus" <<<"$out"
+grep -q "\[warn\] PATH: agentbus v0.0.1 at .*fakebin/agentbus (first on PATH here)" <<<"$out"
+out="$("$BIN" doctor)"
+! grep -q "\[warn\] PATH: agentbus v" <<<"$out"
+pass "stale build reported when it shadows or sits beside the current one; silent otherwise"
 
 say "native Claude/Kimi push and Codex async delivery (separate daemon)"
 AGENTBUS_BIN="$BIN" node "$ROOT/test/native-push.mjs"

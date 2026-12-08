@@ -4,6 +4,27 @@ All notable user-visible changes are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [semantic versioning](https://semver.org/).
 
+## [0.3.1] - 2026-12-08
+
+### Added
+
+- Antigravity sessions that missed their `SessionStart` hook recover from
+  inside the session: `agentbus announce` / `send` / `reply` / `ask` /
+  `state` / `inbox` and the next `PreInvocation` hook register the session
+  themselves. A conversation started before the plugin was installed — or one
+  whose hooks were answered by an older agentbus build — joins the bus without
+  being restarted.
+- `agentbus doctor` — and `agentbus setup`, right after wiring hooks —
+  report other agentbus builds on `PATH` whose version differs from the
+  running one, and mark the one the current shell resolves to.
+
+### Fixed
+
+- A session registered by a hook outside `SessionStart` (late, as above, or
+  after the bus state was wiped) now gets its worktree and branch, so
+  `agentbus peers` groups it correctly, and is handed the join summary a
+  `SessionStart` would have delivered.
+
 ## [0.3.0] - 2026-12-08
 
 ### Added
