@@ -11,6 +11,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -24,6 +25,7 @@ var markers = []struct{ needle, label string }{
 	{"dsh", "dsh"},
 	{"opencode", "opencode"},
 	{"codex", "codex"},
+	{"antigravity", "antigravity"},
 	{"gemini", "gemini"},
 	{"qoder", "qoder"},
 	{"aider", "aider"},
@@ -133,6 +135,13 @@ func matchLabel(cmdline string) string {
 			return m.label
 		}
 	}
+	// The Antigravity CLI is invoked as `agy` on Linux; match the binary
+	// name the same way the /proc implementation does.
+	if fields := strings.Fields(cl); len(fields) > 0 {
+		bin := filepath.Base(strings.Trim(fields[0], "\"'"))
+		if bin == "agy" {
+			return "antigravity"
+		}
+	}
 	return "unknown"
 }
-
