@@ -5,9 +5,11 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$ROOT/agentbus"
+unset AGENTBUS_SESSION_ID CLAUDE_SESSION_ID CLAUDE_CODE_SESSION_ID ANTIGRAVITY_CONVERSATION_ID
 export AGENTBUS_HOME="$(mktemp -d /tmp/agentbus-e2e.XXXXXX)"
 export AGENTBUS_WEB_PORT="${AGENTBUS_WEB_PORT:-18787}"
 trap '$BIN stop >/dev/null 2>&1 || true' EXIT
+trap 'echo "   FAILED at line $LINENO: $BASH_COMMAND" >&2' ERR
 
 say()  { printf '\n== %s\n' "$*"; }
 pass() { printf '   PASS %s\n' "$*"; }
@@ -259,10 +261,13 @@ grep -q 'web human request' <<<"$out"
 grep -q 'human user' <<<"$out"
 pass "POST /api/send kind=request wakes an idle session"
 
-say "web page is served and proxy-safe (relative api paths)"
+say "web page is served and proxy-safe (relative api paths + trailing-slash guard)"
 page="$(curl -fsS "http://127.0.0.1:$AGENTBUS_WEB_PORT/")"
 grep -q 'agentbus' <<<"$page"
 grep -q '"\./api/"' <<<"$page"
+# Opened at code-server's /proxy/<port> (no slash) the ./api/ calls would land on
+# /proxy/api/…; the page must move itself to the slashed address first.
+grep -qF 'if(/^(.*\/proxy\/)\d+$/.test(location.pathname))location.replace(location.pathname+"/"+location.search+location.hash)' <<<"$page"
 grep -q 'data-filter="broadcast"' <<<"$page"
 grep -q '消息流' <<<"$page"
 grep -q '最新消息在最下方' <<<"$page"
@@ -272,7 +277,7 @@ grep -q 'deleteMessage' <<<"$page"
 grep -q 'deliveryState' <<<"$page"
 grep -q 'Harness 已接收' <<<"$page"
 if grep -q 'trafPanel' <<<"$page"; then fail "the duplicate traffic log is still in the page"; fi
-pass "index.html embedded, relative URLs, chat feed + roster + avatars, no duplicate log"
+pass "index.html embedded, relative URLs, trailing-slash guard, chat feed + roster + avatars, no duplicate log"
 
 say "A2A boundary: agent card + message/send"
 card="$(curl -fsS "http://127.0.0.1:$AGENTBUS_WEB_PORT/a2a/bob/.well-known/agent-card.json")"
@@ -348,6 +353,92 @@ pass "human message delivered and framed as human"
 out="$("$BIN" log -n 8)"
 grep -q "$nameB→user: ack: human message received" <<<"$out"
 pass "agent can reply to the human pseudo-recipient"
+
+say "Antigravity (agy) camelCase hooks: SessionStart, PreInvocation, Stop, and ANTIGRAVITY_CONVERSATION_ID"
+agy_hook() {
+  local ev="$1" cid="$2" extra="${3:-}"
+  printf '{"hookEventName":"%s","conversationId":"%s","cwd":"/tmp/agentbus-e2e/proj-wt-agy"%s}' "$ev" "$cid" "$extra" \
+    | AGENTBUS_AGENT=antigravity AGENTBUS_NAME=agy-e2e "$BIN" hook
+}
+out="$(agy_hook SessionStart e2e-agy-1)"
+grep -q '"injectSteps"' <<<"$out"
+grep -q '"systemMessage":{"systemMessage":' <<<"$out"
+grep -q "You are 'agy-e2e'" <<<"$out"
+# ANTIGRAVITY_CONVERSATION_ID matches the hook session key for CLI calls
+agyName="$(ANTIGRAVITY_CONVERSATION_ID=e2e-agy-1 "$BIN" register --print-name)"
+[ "$agyName" = "agy-e2e" ]
+# Idle PreInvocation returns valid empty JSON object
+out="$(agy_hook PreInvocation e2e-agy-1)"
+[ "$out" = "{}" ]
+# Deliver message at PreInvocation via injectSteps
+"$BIN" send --session sid:e2e-b agy-e2e "ping for agy mid-turn" >/dev/null
+out="$(agy_hook PreInvocation e2e-agy-1)"
+grep -q '"injectSteps"' <<<"$out"
+grep -q 'ping for agy mid-turn' <<<"$out"
+# Direct request at Stop returns decision=continue
+"$BIN" send --session sid:e2e-b --kind request agy-e2e "please answer before stopping" >/dev/null
+out="$(agy_hook Stop e2e-agy-1 ',"terminationReason":"NO_TOOL_CALL"')"
+grep -q '"decision":"continue"' <<<"$out"
+grep -q 'please answer before stopping' <<<"$out"
+# USER_CANCELED Stop does not force continuation
+"$BIN" send --session sid:e2e-b --kind urgent agy-e2e "cancel check" >/dev/null
+out="$(agy_hook Stop e2e-agy-1 ',"terminationReason":"USER_CANCELED"')"
+[ "$out" = "{}" ]
+pass "Antigravity hook protocol (SessionStart, PreInvocation, Stop) works"
+
+say "agy session that missed its SessionStart recovers from inside the session"
+# No SessionStart ever ran for these conversations: the plugin was installed
+# mid-session, or a stale agentbus build earlier on PATH answered their hooks.
+# CLI calls register the session themselves, with the worktree they run in.
+out="$(cd "$ROOT" && ANTIGRAVITY_CONVERSATION_ID=e2e-agy-late AGENTBUS_NAME=agy-late "$BIN" announce "late joiner at work")"
+grep -q "status of 'agy-late' set to: late joiner at work" <<<"$out"
+out="$("$BIN" peers --cwd "$ROOT" --all)"
+grep -q "^agy-late .*antigravity" <<<"$out"
+pass "announce registers the unknown session and it shows under its worktree"
+# its sends carry the session's name, not the human's
+ANTIGRAVITY_CONVERSATION_ID=e2e-agy-late "$BIN" send "$nameB" "sent by a session that never did SessionStart" >/dev/null
+out="$("$BIN" log -n 3)"
+grep -q "agy-late→$nameB: sent by a session that never did SessionStart" <<<"$out"
+pass "send from the recovered session is attributed to the session"
+# its hooks then run as if SessionStart had registered it: mail, no repeat
+# of the join summary
+"$BIN" send --session sid:e2e-b agy-late "mail for the late joiner" >/dev/null
+out="$(agy_hook PreInvocation e2e-agy-late)"
+grep -q "mail for the late joiner" <<<"$out"
+! grep -q "You are 'agy-" <<<"$out"
+pass "PreInvocation on the recovered session delivers its mail"
+# a conversation whose very first hook is a PreInvocation
+out="$(printf '{"hookEventName":"PreInvocation","conversationId":"e2e-agy-first","workspacePaths":["/tmp/agentbus-e2e/proj-wt-agy"]}' \
+  | AGENTBUS_AGENT=antigravity AGENTBUS_NAME=agy-first "$BIN" hook)"
+grep -q '"injectSteps"' <<<"$out"
+grep -q "You are 'agy-first'" <<<"$out"
+grep -q "on a local bus shared with other AI agent sessions" <<<"$out"
+# (`who`, not `peers`: the hook above mapped this test's own process tree to
+# the session, and peers hides the caller's own session)
+out="$("$BIN" who --all)"
+grep -q "^agy-first .*antigravity .*proj-wt-agy" <<<"$out"
+"$BIN" send --session sid:e2e-b agy-first "mail after a late join" >/dev/null
+out="$(printf '{"hookEventName":"PreInvocation","conversationId":"e2e-agy-first"}' \
+  | AGENTBUS_AGENT=antigravity "$BIN" hook)"
+grep -q "mail after a late join" <<<"$out"
+pass "a session whose first hook is PreInvocation registers, gets the join summary and its mail"
+
+say "doctor warns about a stale agentbus build on PATH"
+mkdir -p "$AGENTBUS_HOME/fakebin"
+printf '#!/bin/sh\ncase "$1" in version) echo 0.0.1;; *) exec "%s" "$@";; esac\n' "$BIN" \
+  > "$AGENTBUS_HOME/fakebin/agentbus"
+chmod +x "$AGENTBUS_HOME/fakebin/agentbus"
+# beside the current build
+out="$(PATH="$ROOT:$AGENTBUS_HOME/fakebin:$PATH" "$BIN" doctor)"
+grep -q "agentbus resolves to $ROOT/agentbus" <<<"$out"
+grep -q "\[warn\] PATH: agentbus v0.0.1 at .*fakebin/agentbus (also on PATH)" <<<"$out"
+# ahead of it: this shell's own hooks would run the old build
+out="$(PATH="$AGENTBUS_HOME/fakebin" "$BIN" doctor)"
+grep -q "agentbus resolves to $AGENTBUS_HOME/fakebin/agentbus" <<<"$out"
+grep -q "\[warn\] PATH: agentbus v0.0.1 at .*fakebin/agentbus (first on PATH here)" <<<"$out"
+out="$("$BIN" doctor)"
+! grep -q "\[warn\] PATH: agentbus v" <<<"$out"
+pass "stale build reported when it shadows or sits beside the current one; silent otherwise"
 
 say "native Claude/Kimi push and Codex async delivery (separate daemon)"
 AGENTBUS_BIN="$BIN" node "$ROOT/test/native-push.mjs"

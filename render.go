@@ -352,3 +352,31 @@ func stopBlockJSON(reason string) string {
 	_ = enc.Encode(map[string]string{"decision": "block", "reason": reason})
 	return b.String()
 }
+
+// agyInjectJSON wraps text as an Antigravity (agy) SessionStart / PreInvocation
+// / PostInvocation hook response injecting a systemMessage step.
+func agyInjectJSON(text string) string {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(map[string]any{
+		"injectSteps": []any{
+			map[string]any{
+				"systemMessage": map[string]any{
+					"systemMessage": text,
+				},
+			},
+		},
+	})
+	return b.String()
+}
+
+// agyStopContinueJSON is the Antigravity (agy) Stop-hook continuation request:
+// decision="continue" blocks the stop and injects reason as a system message.
+func agyStopContinueJSON(reason string) string {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(map[string]string{"decision": "continue", "reason": reason})
+	return b.String()
+}

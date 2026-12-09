@@ -5,6 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0f14'/%3E%3Cpath d='M8 11h16M8 16h10M8 21h13' stroke='%235aa2ff' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
 <title>agentbus</title>
+<script>
+// code-server answers /proxy/<port> and /proxy/<port>/ with the same page, but
+// everything below fetches ./api/… relative to the page address: opened without
+// the trailing slash those calls land on /proxy/api/…. Move to the slashed
+// address first (query and hash kept).
+if(/^(.*\/proxy\/)\d+$/.test(location.pathname))location.replace(location.pathname+"/"+location.search+location.hash)
+</script>
 <style>
   :root {
     --bg: #0b1016; --bg2: #0e151d; --panel: #121a23; --panel2: #17212c;

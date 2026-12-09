@@ -4,7 +4,69 @@ All notable user-visible changes are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [semantic versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.3.2] - 2026-12-08
+
+### Fixed
+
+- The bundled agentbus skill has valid frontmatter again. 0.3.1 wrapped the
+  `description` onto an unindented second line, which is not valid YAML:
+  Antigravity rejected the whole skill ("failed to parse frontmatter: yaml:
+  line 3"), and ZCode kept only the first line of the description — the half
+  without the part that says when to use the skill. `agentbus setup` wrote
+  that file into every agent's skill directory, so re-run it after upgrading.
+- The tests read the skill's frontmatter as `key: value` lines — for the
+  embedded skill, the three plugin bundles and the files `setup` installs —
+  so a wrapped description cannot ship again.
+
+## [0.3.1] - 2026-12-08
+
+### Added
+
+- Antigravity sessions that missed their `SessionStart` hook recover from
+  inside the session: `agentbus announce` / `send` / `reply` / `ask` /
+  `state` / `inbox` and the next `PreInvocation` hook register the session
+  themselves. A conversation started before the plugin was installed — or one
+  whose hooks were answered by an older agentbus build — joins the bus without
+  being restarted.
+- `agentbus doctor` — and `agentbus setup`, right after wiring hooks —
+  report other agentbus builds on `PATH` whose version differs from the
+  running one, and mark the one the current shell resolves to.
+
+### Fixed
+
+- `agentbus setup` duplicated Kimi hooks that had been wired by hand or by an
+  older setup that left no markers: Kimi showed as already wired, and a
+  managed copy of every hook was appended anyway, so each hook ran twice.
+  Unmarked agentbus hook tables are now adopted into the managed block; the
+  user's own hooks and comments are kept.
+- A session registered by a hook outside `SessionStart` (late, as above, or
+  after the bus state was wiped) now gets its worktree and branch, so
+  `agentbus peers` groups it correctly, and is handed the join summary a
+  `SessionStart` would have delivered.
+
+## [0.3.0] - 2026-12-08
+
+### Added
+
+- Antigravity (`agy`) native integration:
+  - Native plugin bundle under `integrations/antigravity/plugin/` (`plugin.json`,
+    `hooks.json` for `SessionStart`/`PreInvocation`/`Stop`, and bundled skill),
+    passing `agy plugin validate --strict`.
+  - CamelCase protojson hook support in `agentbus hook` (`hookEventName`,
+    `conversationId`, `workspacePaths`, `terminationReason`), emitting
+    `injectSteps` (`systemMessage`) for `SessionStart`/`PreInvocation` and
+    `{"decision":"continue","reason":"..."}` for `Stop` wake-ups.
+  - Session identity via `ANTIGRAVITY_CONVERSATION_ID` and Linux ancestor
+    detection for `agy` / `antigravity`.
+  - `agentbus setup --agents antigravity` (alias `agy`) detection, idempotent
+    plugin installation into `~/.gemini/config/plugins/agentbus/`, and uninstall.
+
+### Fixed
+
+- The dashboard also opens at code-server's `/proxy/<port>` without the
+  trailing slash: the page moves itself to `/proxy/<port>/` before its first
+  `./api/…` call, instead of staying empty while every request failed with
+  `400 Invalid port`.
 
 ## [0.2.3] - 2026-11-24
 

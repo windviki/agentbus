@@ -1,0 +1,25 @@
+{
+  "agentbus": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "agentbus hook",
+        "timeout": 15
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "agentbus hook",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "agentbus hook",
+        "timeout": 5
+      }
+    ]
+  }
+}

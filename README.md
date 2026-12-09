@@ -142,6 +142,7 @@ also works if you only want the binary; run `agentbus setup` afterwards.
 | **Kimi Code** | Server API + nine hooks + `AGENTS.md` contract + skill | active `steer`; idle request/urgent idempotent `prompts`; hooks fallback |
 | **DSH** | native Cordis plugin + per-agent long-poll watcher + skill | active `agent.steer`; idle request/urgent wake |
 | **Codex** | `$CODEX_HOME/hooks.json` + active-turn async watcher + skill | next model request; no wake after Stop (review/trust in `/hooks`) |
+| **Antigravity (`agy`)** | native plugin (`~/.gemini/config/plugins/agentbus`) with hooks + skill | `PreInvocation` before every model call; `Stop` continuation for urgent + direct request |
 | **Anything else** | `agentbus mcp` (stdio) or the skill + CLI | pull-based |
 
 Every touched file is backed up once as `<file>.agentbus-bak`; re-running
@@ -225,7 +226,8 @@ Flags go before positional arguments (Go `flag` convention):
   receipts make delivery degradation visible without claiming model processing.
   An earlier separate traffic log was
   removed because it duplicated the same messages. Behind code-server it is
-  available at `/proxy/8787/`.
+  available at `/proxy/8787/`; `/proxy/8787` without the trailing slash opens
+  the same page.
 - **A2A subset** — `GET /a2a/<name>/.well-known/agent-card.json` and
   `POST /a2a/<name>` with JSON-RPC `message/send`.
 - **MCP** — `agentbus mcp` exposes `who`, `announce`, `send`, `ask`, `inbox`

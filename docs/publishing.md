@@ -36,6 +36,7 @@ go test -race ./...
 ./test/setup.sh
 ./test/e2e.sh
 ./scripts/test-npm.sh
+agy plugin validate integrations/antigravity/plugin --strict   # when agy is installed
 
 VERSION=0.2.0 ./scripts/build-release.sh
 ls -lh dist/

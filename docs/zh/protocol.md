@@ -168,6 +168,11 @@ DSH 使用插件长轮询 + `agent.steer`。Codex 使用异步 hooks，不再向
 | `GET /a2a/<name>/.well-known/agent-card.json` | 会话 Agent Card |
 | `POST /a2a/<name>` | A2A JSON-RPC `message/send`，仅 text parts |
 
+看板的接口都相对页面自身地址（`./api/…`）调用，因此在 code-server 的
+`/proxy/<port>/` 下直接可用。code-server 把 `/proxy/<port>` 与 `/proxy/<port>/`
+当作同一页面，服务端无法区分；不带尾斜杠打开时，页面会在发出第一个请求前
+自行归位到 `/proxy/<port>/`（页面内的一行脚本，不是服务端重定向）。
+
 `receipts` 形状为 `{messageId: {recipient: {state, driver, error, updated_at}}}`。
 A2A 排队后同步返回，不代表模型已处理。streaming/tasks/artifacts/push notification
 不实现。

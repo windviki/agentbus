@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,10 +26,11 @@ func TestParseAgentSelection(t *testing.T) {
 		wantErr bool
 	}{
 		{"", 0, false},
-		{"all", 5, false},
+		{"all", 6, false},
 		{"none", 0, false},
 		{"claude,zcode", 2, false},
 		{" claude , KIMI ", 2, false},
+		{"agy,antigravity", 1, false},
 		{"chatgpt", 0, true},
 	}
 	for _, c := range cases {
@@ -55,13 +58,13 @@ func TestParseAgentSelection(t *testing.T) {
 
 func TestDiscoverAgentsFromConfigDirs(t *testing.T) {
 	home := testHome(t)
-	for _, d := range []string{".claude", ".zcode", ".kimi-code", ".dsh", ".codex"} {
+	for _, d := range []string{".claude", ".zcode", ".kimi-code", ".dsh", ".codex", ".gemini/antigravity-cli"} {
 		if err := os.MkdirAll(filepath.Join(home, d), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	specs := discoverAgents(home)
-	if len(specs) != 5 {
+	if len(specs) != 6 {
 		t.Fatalf("got %d specs", len(specs))
 	}
 	for _, s := range specs {
@@ -69,7 +72,7 @@ func TestDiscoverAgentsFromConfigDirs(t *testing.T) {
 			t.Errorf("%s not detected from its config dir", s.ID)
 		}
 	}
-	if got := len(detectedAgents(specs)); got != 5 {
+	if got := len(detectedAgents(specs)); got != 6 {
 		t.Fatalf("detectedAgents = %d", got)
 	}
 }
@@ -251,6 +254,72 @@ func TestKimiLegacyBlockReplaced(t *testing.T) {
 	}
 }
 
+// Hooks wired by hand carry no marker: setup reports the agent as wired, so
+// it must adopt them instead of adding a second copy of every hook.
+func TestKimiLooseHooksAreNotDuplicated(t *testing.T) {
+	home := testHome(t)
+	dir := filepath.Join(home, ".kimi-code")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(dir, "config.toml")
+	loose := `model = "x"
+
+[[hooks]]
+event = "Stop"
+command = "agentbus hook"
+timeout = 5
+
+[[hooks]]
+event = "Stop"
+command = "echo custom"
+timeout = 5
+
+# a note of the user's own
+[[hooks]]
+event = "PreToolUse"
+command = '/opt/agentbus hook'
+timeout = 3
+
+[[other]]
+k = "v"
+`
+	if err := os.WriteFile(cfg, []byte(loose), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec := discoverAgents(home)[2]
+	if a := wireKimi(spec, home, true); a.Warning != "" || !a.Changed {
+		t.Fatalf("wire: %+v", a)
+	}
+	data, _ := os.ReadFile(cfg)
+	got := string(data)
+	if n := strings.Count(got, "[[hooks]]"); n != 10 { // 9 managed + the user's own
+		t.Fatalf("hook tables = %d:\n%s", n, got)
+	}
+	if n := strings.Count(got, "# >>> agentbus"); n != 1 {
+		t.Fatalf("managed blocks = %d:\n%s", n, got)
+	}
+	for _, keep := range []string{`command = "echo custom"`, "# a note of the user's own", "[[other]]", `k = "v"`, `model = "x"`} {
+		if !strings.Contains(got, keep) {
+			t.Fatalf("lost %q:\n%s", keep, got)
+		}
+	}
+	// Still idempotent, and the uninstall leaves only what the user owns.
+	if a := wireKimi(spec, home, true); a.Changed {
+		t.Fatal("second run rewrote the config")
+	}
+	if a := wireKimi(spec, home, false); a.Warning != "" {
+		t.Fatal(a.Warning)
+	}
+	data, _ = os.ReadFile(cfg)
+	if strings.Contains(string(data), agentbusMarker) {
+		t.Fatalf("uninstall left agentbus hooks:\n%s", data)
+	}
+	if !strings.Contains(string(data), `command = "echo custom"`) {
+		t.Fatalf("uninstall removed the user's hook:\n%s", data)
+	}
+}
+
 func TestKimiUninstallRemovesCreatedFiles(t *testing.T) {
 	home := testHome(t)
 	if err := os.MkdirAll(filepath.Join(home, ".kimi-code"), 0o755); err != nil {
@@ -320,9 +389,140 @@ func TestInstallSkills(t *testing.T) {
 	if len(data) < 1000 || !strings.Contains(string(data), "agentbus") {
 		t.Fatalf("embedded skill looks wrong (%d bytes)", len(data))
 	}
+	skillFrontmatter(t, shared, data)
 	for _, a := range installSkills(home) {
 		if a.Changed {
 			t.Fatalf("second install reported a change: %+v", a)
+		}
+	}
+}
+
+func TestAntigravityPluginIdempotentAndReversible(t *testing.T) {
+	home := testHome(t)
+	if err := os.MkdirAll(filepath.Join(home, ".gemini", "antigravity-cli"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	spec := discoverAgents(home)[5]
+	if spec.ID != "antigravity" || !spec.Detected {
+		t.Fatalf("antigravity not detected: %+v", spec)
+	}
+	a := wireAntigravity(spec, home, true)
+	if a.Warning != "" || !a.Changed {
+		t.Fatalf("first install unexpected: %+v", a)
+	}
+	if !agentConfigured(spec, home) {
+		t.Fatal("antigravity should report configured after install")
+	}
+	dest := filepath.Join(home, agyPluginDest)
+	for _, rel := range []string{"plugin.json", "hooks.json", "skills/agentbus/SKILL.md"} {
+		if !fileExists(filepath.Join(dest, rel)) {
+			t.Fatalf("missing installed plugin file: %s", rel)
+		}
+	}
+	// agy drops a skill whose frontmatter does not parse, hooks or not
+	installedSkill := filepath.Join(dest, "skills/agentbus/SKILL.md")
+	installed, _ := os.ReadFile(installedSkill)
+	skillFrontmatter(t, installedSkill, installed)
+	// Idempotent second run.
+	if a2 := wireAntigravity(spec, home, true); a2.Changed || a2.Warning != "" {
+		t.Fatalf("second install should be a no-op: %+v", a2)
+	}
+	// Reversible uninstall.
+	if au := wireAntigravity(spec, home, false); !au.Changed || au.Warning != "" {
+		t.Fatalf("uninstall failed: %+v", au)
+	}
+	if agentConfigured(spec, home) {
+		t.Fatal("antigravity should not report configured after uninstall")
+	}
+	if fileExists(filepath.Join(dest, "hooks.json")) {
+		t.Fatal("uninstall left hooks.json")
+	}
+}
+
+// parseSkillFrontmatter reads the frontmatter of a SKILL.md as the harnesses'
+// simpler loaders do: every line between the dashes is one `key: value`. A
+// plain scalar continued on an unindented line is invalid YAML — agy skips the
+// whole skill, zcode keeps only that first line — and the description is where
+// the triggers live, so block scalars are refused here too and the value is
+// always read as one string.
+func parseSkillFrontmatter(data []byte) (map[string]string, error) {
+	lines := strings.Split(string(data), "\n")
+	if len(lines) == 0 || lines[0] != "---" {
+		return nil, fmt.Errorf("does not start with ---")
+	}
+	out := map[string]string{}
+	for i, line := range lines[1:] {
+		if line == "---" {
+			if out["name"] == "" || out["description"] == "" {
+				return nil, fmt.Errorf("line %d: name or description is missing", i+2)
+			}
+			return out, nil
+		}
+		key, value, ok := strings.Cut(line, ":")
+		key = strings.TrimSpace(key)
+		if !ok || key == "" || strings.ContainsAny(key, " \t") {
+			return nil, fmt.Errorf("line %d: not a `key: value` line (a wrapped value?): %q", i+2, line)
+		}
+		value = strings.TrimSpace(value)
+		if strings.HasPrefix(value, ">") || strings.HasPrefix(value, "|") {
+			return nil, fmt.Errorf("line %d: %s must stay on one line", i+2, key)
+		}
+		out[key] = value
+	}
+	return nil, fmt.Errorf("never closed with ---")
+}
+
+func skillFrontmatter(t *testing.T, path string, data []byte) map[string]string {
+	t.Helper()
+	fm, err := parseSkillFrontmatter(data)
+	if err != nil {
+		t.Fatalf("%s: invalid frontmatter: %v", path, err)
+	}
+	return fm
+}
+
+func TestSkillFrontmatterIsReadableLineByLine(t *testing.T) {
+	skill, err := skillFS.ReadFile(skillRelPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fm := skillFrontmatter(t, skillRelPath+" (embedded)", skill)
+	if fm["name"] != "agentbus" {
+		t.Fatalf("name = %q", fm["name"])
+	}
+	// harnesses pick the skill by its description: all of it has to survive
+	for _, want := range []string{"claude-code", "zcode", "kimi", "dsh", "codex", "antigravity", "Use when", "[agentbus] message"} {
+		if !strings.Contains(fm["description"], want) {
+			t.Fatalf("description lost %q: %q", want, fm["description"])
+		}
+	}
+	// the plugin bundles shipped outside `setup` carry the same file
+	for _, copy := range []string{
+		"integrations/antigravity/plugin/skills/agentbus/SKILL.md",
+		"integrations/zcode/plugin/skills/agentbus/SKILL.md",
+		"integrations/claude-code/plugin/skills/agentbus/SKILL.md",
+	} {
+		data, err := os.ReadFile(copy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(data, skill) {
+			t.Fatalf("%s differs from %s", copy, skillRelPath)
+		}
+	}
+}
+
+func TestSkillFrontmatterRejectsWrappedDescription(t *testing.T) {
+	for name, text := range map[string]string{
+		// what v0.3.1 shipped: a plain scalar continued without indentation
+		"unindented continuation": "---\nname: agentbus\ndescription: one / two /\nthree / ...). Use when x\n---\n# body\n",
+		"indented continuation":   "---\nname: agentbus\ndescription: one / two\n  three\n---\n",
+		"folded scalar":           "---\nname: agentbus\ndescription: >-\n  one\n  two\n---\n",
+		"no description":          "---\nname: agentbus\n---\n",
+		"unclosed":                "---\nname: agentbus\ndescription: x\n",
+	} {
+		if _, err := parseSkillFrontmatter([]byte(text)); err == nil {
+			t.Errorf("%s: accepted", name)
 		}
 	}
 }

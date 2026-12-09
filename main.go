@@ -120,7 +120,7 @@ Usage:
                                              # harnesses without lifecycle hooks)
   agentbus setup [--yes] [--dry-run]          # detect installed agents, then wire the
                                              # ones you pick (hooks/plugin/skill).
-                                             # --agents claude,zcode,kimi,dsh,codex
+                                             # --agents claude,zcode,kimi,dsh,codex,antigravity
                                              # --uninstall removes agentbus wiring
   agentbus status | doctor                   # daemon state / installation checks
   agentbus serve [--detach] | stop           # daemon lifecycle (auto-spawns anyway)
@@ -185,6 +185,9 @@ func hookSessionKey(stdinSid string) string {
 	if v := os.Getenv("AGENTBUS_SESSION_ID"); v != "" {
 		return sidKey(v)
 	}
+	if stdinSid != "" {
+		return sidKey(stdinSid)
+	}
 	if v := os.Getenv("CLAUDE_SESSION_ID"); v != "" {
 		return sidKey(v)
 	}
@@ -195,8 +198,10 @@ func hookSessionKey(stdinSid string) string {
 	if v := os.Getenv("CLAUDE_CODE_SESSION_ID"); v != "" {
 		return sidKey(v)
 	}
-	if stdinSid != "" {
-		return sidKey(stdinSid)
+	// Antigravity CLI exports ANTIGRAVITY_CONVERSATION_ID to run_command
+	// subprocesses (matching conversationId in its hook JSON payloads).
+	if v := os.Getenv("ANTIGRAVITY_CONVERSATION_ID"); v != "" {
+		return sidKey(v)
 	}
 	if a := procinfo.Detect(); a.Pid > 0 {
 		// The agent process may be known to the hooks (sid) even when this CLI
@@ -482,12 +487,17 @@ func kimiFirstRoster(home, key, cwd string) {
 }
 
 type hookInput struct {
-	EventName  string `json:"hook_event_name"`
-	SessionID  string `json:"session_id"`
-	Cwd        string `json:"cwd"`
-	ClientType string `json:"client_type"`
-	AgentState string `json:"agentbus_state"`
-	WaitMs     int    `json:"wait_ms"`
+	EventName          string   `json:"hook_event_name"`
+	SessionID          string   `json:"session_id"`
+	Cwd                string   `json:"cwd"`
+	ClientType         string   `json:"client_type"`
+	AgentState         string   `json:"agentbus_state"`
+	WaitMs             int      `json:"wait_ms"`
+	AgyEventName       string   `json:"hookEventName"`
+	ConversationID     string   `json:"conversationId"`
+	WorkspacePaths     []string `json:"workspacePaths"`
+	TerminationReason  string   `json:"terminationReason"`
+	ContinuationActive bool     `json:"continuationActive"`
 }
 
 func nativeDeliveryForHook(h hookInput) *proto.Delivery {
@@ -513,10 +523,31 @@ func cmdHook(args []string) int {
 	in, _ := io.ReadAll(os.Stdin)
 	var h hookInput
 	_ = json.Unmarshal(in, &h)
+	// Antigravity (agy) hooks send camelCase protojson fields (hookEventName,
+	// conversationId, workspacePaths) and expect injectSteps / decision=continue.
+	agy := h.EventName == "" && (h.AgyEventName != "" || h.ConversationID != "")
+	eventName := h.EventName
+	if eventName == "" {
+		eventName = h.AgyEventName
+	}
+	stdinSid := h.SessionID
+	if stdinSid == "" {
+		stdinSid = h.ConversationID
+	}
+	cwd := h.Cwd
+	if cwd == "" && len(h.WorkspacePaths) > 0 {
+		cwd = h.WorkspacePaths[0]
+	}
+	agyEmpty := func() int {
+		if agy {
+			fmt.Println("{}")
+		}
+		return 0
+	}
 	home := busHome()
-	key := hookSessionKey(h.SessionID)
+	key := hookSessionKey(stdinSid)
 	if key == "" {
-		return 0 // not called from inside an agent session
+		return agyEmpty() // not called from inside an agent session
 	}
 	recordPidMap(home, key)
 	// Kimi's hook contract differs from Claude Code / ZCode: plain stdout is
@@ -526,19 +557,21 @@ func cmdHook(args []string) int {
 	native := nativeDeliveryForHook(h)
 	asyncWatch := len(args) == 1 && args[0] == "--async-watch"
 	if asyncWatch {
-		if h.EventName != "UserPromptSubmit" {
+		if eventName != "UserPromptSubmit" {
 			return 0
 		}
-		msgs := pollForHook(home, key, bus.StateWorking, hookPollOptions{waitMs: 540000, activeOnly: true})
+		msgs := pollForHook(home, key, bus.StateWorking, hookPollOptions{waitMs: 540000, activeOnly: true, cwd: cwd})
 		if len(msgs) > 0 {
-			fmt.Print(hookContextJSON(h.EventName, incomingText(msgs)))
+			fmt.Print(hookContextJSON(eventName, incomingText(msgs)))
 		}
 		return 0
 	}
-	switch h.EventName {
+	switch eventName {
 	case "SessionStart":
 		pid, pidStart, label := detectAgent()
-		cwd := h.Cwd
+		if agy && label == "unknown" {
+			label = "antigravity"
+		}
 		if cwd == "" {
 			cwd, _ = os.Getwd()
 		}
@@ -551,21 +584,33 @@ func cmdHook(args []string) int {
 		})
 		if err != nil || !resp.Ok {
 			hookFail(home, err, resp)
-			return 0
+			return agyEmpty()
 		}
-		if !kimi {
+		if agy {
+			fmt.Print(agyInjectJSON(joinSummary(resp, cwd, gitRepo(cwd))))
+		} else if !kimi {
 			fmt.Print(hookContextJSON("SessionStart", joinSummary(resp, cwd, gitRepo(cwd))))
 		}
 	case "UserPromptSubmit":
 		if kimi {
-			kimiFirstRoster(home, key, h.Cwd)
+			kimiFirstRoster(home, key, cwd)
 		}
-		if msgs := pollForHook(home, key, bus.StateWorking, hookPollOptions{delivery: native}); len(msgs) > 0 {
+		if msgs := pollForHook(home, key, bus.StateWorking, hookPollOptions{delivery: native, cwd: cwd}); len(msgs) > 0 {
 			if kimi {
 				fmt.Print(incomingText(msgs))
 			} else {
-				fmt.Print(hookContextJSON(h.EventName, incomingText(msgs)))
+				fmt.Print(hookContextJSON(eventName, incomingText(msgs)))
 			}
+		}
+	case "PreInvocation", "PostInvocation":
+		if msgs := pollForHook(home, key, bus.StateWorking, hookPollOptions{delivery: native, agent: hookAgent(agy), cwd: cwd}); len(msgs) > 0 {
+			if agy {
+				fmt.Print(agyInjectJSON(incomingText(msgs)))
+			} else {
+				fmt.Print(hookContextJSON(eventName, incomingText(msgs)))
+			}
+		} else {
+			return agyEmpty()
 		}
 	case "PreToolUse", "PostToolUse", "PostToolUseFailure", "PostToolBatch":
 		// Kimi treats tool events as observation-only: refresh presence and the
@@ -575,8 +620,15 @@ func cmdHook(args []string) int {
 			_, _ = client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &peek, State: bus.StateWorking, Delivery: native})
 			return 0
 		}
+		if agy {
+			// Antigravity tool hooks cannot inject context; PreInvocation handles
+			// mid-turn delivery before every model call.
+			peek := false
+			_, _ = client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &peek, State: bus.StateWorking, Delivery: native})
+			return agyEmpty()
+		}
 		if msgs := pollForHook(home, key, bus.StateWorking, hookPollOptions{delivery: native}); len(msgs) > 0 {
-			fmt.Print(hookContextJSON(h.EventName, incomingText(msgs)))
+			fmt.Print(hookContextJSON(eventName, incomingText(msgs)))
 		}
 	case "TurnStarted":
 		peek := false
@@ -619,19 +671,26 @@ func cmdHook(args []string) int {
 		peek := false
 		resp, err := client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &peek, State: bus.StateIdle, Delivery: native})
 		if err != nil || !resp.Ok || len(resp.Messages) == 0 {
-			return 0
+			return agyEmpty()
+		}
+		if agy && isAgyNonContinuableStop(h.TerminationReason) {
+			return agyEmpty()
 		}
 		if !shouldWakeIdle(resp.Messages, resp.Name) {
-			return 0
+			return agyEmpty()
 		}
 		take := true
 		resp, err = client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &take, Delivery: native})
 		if err != nil || !resp.Ok || len(resp.Messages) == 0 {
-			return 0
+			return agyEmpty()
 		}
 		if kimi {
 			fmt.Fprint(os.Stderr, stopReason(resp.Messages))
 			return 2
+		}
+		if agy {
+			fmt.Print(agyStopContinueJSON(stopReason(resp.Messages)))
+			return 0
 		}
 		fmt.Print(stopBlockJSON(stopReason(resp.Messages)))
 	case "SessionEnd":
@@ -639,8 +698,19 @@ func cmdHook(args []string) int {
 			_ = os.Remove(kimiRosterMarker(home, key))
 		}
 		_, _ = client.Call(home, true, proto.Request{Op: "leave", ID: key})
+	default:
+		return agyEmpty()
 	}
 	return 0
+}
+
+func isAgyNonContinuableStop(reason string) bool {
+	switch reason {
+	case "USER_CANCELED", "ERROR", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED":
+		return true
+	default:
+		return false
+	}
 }
 
 // wakeMode interprets AGENTBUS_WAKE. Default ("request") wakes an idle session
@@ -676,10 +746,15 @@ type hookPollOptions struct {
 	waitMs     int
 	wakeOnly   bool
 	activeOnly bool
+	// agent / cwd describe the session for the register a forgotten one needs
+	agent string
+	cwd   string
 }
 
 // pollForHook polls once and reports the turn state in the same round-trip;
 // if the daemon forgot us (state wiped), it silently re-registers and retries.
+// The re-register hands back the join summary with the mail, because a
+// session the bus did not know never got it from a SessionStart.
 func pollForHook(home, key, state string, options ...hookPollOptions) []bus.Msg {
 	var opt hookPollOptions
 	if len(options) > 0 {
@@ -698,16 +773,97 @@ func pollForHook(home, key, state string, options ...hookPollOptions) []bus.Msg 
 		return resp.Messages
 	}
 	if strings.Contains(resp.Error, "unknown session") {
-		pid, pidStart, label := detectAgent()
-		if reg, err2 := client.Call(home, true, proto.Request{Op: "register", ID: key, Agent: label, Pid: pid, PidStart: pidStart, State: state, Delivery: opt.delivery}); err2 == nil && reg.Ok {
+		if reg := registerForgotten(home, key, state, opt.cwd, opt.agent, opt.delivery); reg != nil {
 			if resp, err = client.Call(home, true, req); err == nil && resp.Ok {
-				return resp.Messages
+				return append([]bus.Msg{joinMsg(*reg, opt.cwd)}, resp.Messages...)
 			}
 		}
 		return nil
 	}
 	hookFail(home, nil, resp)
 	return nil
+}
+
+// registerForgotten brings a session online when the bus does not know it:
+// its SessionStart hook never ran (plugin installed mid-session, a stale
+// binary earlier on PATH, a hook that timed out) or the bus state was wiped.
+// Every later hook and CLI call of such a session fails with "unknown
+// session", so without this it stays offline until it is restarted. *agent*
+// names the harness when the caller already knows it; empty means detect it.
+func registerForgotten(home, key, state, cwd, agent string, delivery *proto.Delivery) *proto.Response {
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
+	pid, pidStart, label := detectAgent()
+	if agent != "" {
+		label = agent
+	}
+	reg, err := client.Call(home, true, proto.Request{
+		Op: "register", ID: key, Want: os.Getenv("AGENTBUS_NAME"), Agent: label,
+		Cwd: cwd, Repo: gitRepo(cwd), Branch: gitBranch(cwd),
+		Pid: pid, PidStart: pidStart, State: state, Delivery: delivery,
+	})
+	if err != nil || !reg.Ok {
+		return nil
+	}
+	return &reg
+}
+
+// joinMsg wraps the join summary as a notice so a session registered late
+// meets the same contract a SessionStart hands out.
+func joinMsg(resp proto.Response, cwd string) bus.Msg {
+	return bus.Msg{
+		From: "agentbus", To: resp.Name, Kind: bus.KindNotice, Ts: time.Now().Unix(),
+		Body: joinSummary(resp, cwd, gitRepo(cwd)),
+	}
+}
+
+// hookAgent is the harness label for a hook payload that already identifies
+// itself as Antigravity's, so the label does not depend on what a walk up the
+// process tree finds.
+func hookAgent(agy bool) string {
+	if agy {
+		return "antigravity"
+	}
+	return ""
+}
+
+// agySession reports whether the identity comes from Antigravity's own
+// environment: the CLI exports ANTIGRAVITY_CONVERSATION_ID to every
+// run_command subprocess, which is what lets an agy session that missed its
+// SessionStart hook be recovered from inside the session.
+func agySession(key string) bool {
+	return key != "" && key == "sid:"+os.Getenv("ANTIGRAVITY_CONVERSATION_ID")
+}
+
+// callAs sends a session-scoped request. When the bus does not know an
+// Antigravity session yet, it is registered and the request sent again, so
+// announce / reply / inbox work before the session's next hook runs.
+func callAs(key string, req proto.Request) (proto.Response, error) {
+	home := busHome()
+	resp, err := client.Call(home, true, req)
+	if err != nil || resp.Ok || !agySession(key) || !strings.Contains(resp.Error, "unknown session") {
+		return resp, err
+	}
+	if registerForgotten(home, key, "", "", "antigravity", nil) == nil {
+		return resp, err
+	}
+	return client.Call(home, true, req)
+}
+
+// ensureAgy registers an unknown Antigravity session ahead of a request that
+// would not fail without it: a send from an unregistered id goes out under
+// the human's name instead of the session's.
+func ensureAgy(key string) {
+	if !agySession(key) {
+		return
+	}
+	home := busHome()
+	peek := false
+	resp, err := client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &peek})
+	if err == nil && !resp.Ok && strings.Contains(resp.Error, "unknown session") {
+		registerForgotten(home, key, "", "", "antigravity", nil)
+	}
 }
 
 func hookFail(home string, err error, resp proto.Response) {
@@ -939,7 +1095,7 @@ func cmdState(args []string) int {
 		return fail("no agent session detected; run inside an agent session or pass --session <key>")
 	}
 	state := strings.ToLower(strings.TrimSpace(fs.Arg(0)))
-	resp, err := client.Call(busHome(), true, proto.Request{Op: "state", ID: key, State: state})
+	resp, err := callAs(key, proto.Request{Op: "state", ID: key, State: state})
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -964,7 +1120,7 @@ func cmdAnnounce(args []string) int {
 		return fail("no agent session detected; run inside an agent session or pass --session <key>")
 	}
 	status := strings.Join(fs.Args(), " ")
-	resp, err := client.Call(busHome(), true, proto.Request{Op: "announce", ID: key, Status: status})
+	resp, err := callAs(key, proto.Request{Op: "announce", ID: key, Status: status})
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -1008,6 +1164,7 @@ func cmdSend(args []string) int {
 	}
 	req := proto.Request{Op: "send", To: to, Body: body, Kind: *kind, ReplyTo: *replyTo}
 	if key := sessionKey(*session); key != "" {
+		ensureAgy(key)
 		req.ID = key
 	} else if *from != "" {
 		req.From = *from
@@ -1105,7 +1262,7 @@ func cmdAsk(args []string) int {
 	if err := guardBody(body); err != nil {
 		return fail("%v", err)
 	}
-	resp, err := client.Call(busHome(), true, proto.Request{
+	resp, err := callAs(key, proto.Request{
 		Op: "ask", ID: key, To: to, Body: body, WaitMs: *waitS * 1000,
 	})
 	if err != nil {
@@ -1148,7 +1305,7 @@ func cmdReply(args []string) int {
 	if err := guardBody(body); err != nil {
 		return fail("%v", err)
 	}
-	resp, err := client.Call(busHome(), true, proto.Request{Op: "reply", ID: key, To: *to, Body: body})
+	resp, err := callAs(key, proto.Request{Op: "reply", ID: key, To: *to, Body: body})
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -1184,6 +1341,7 @@ func cmdNotify(args []string) int {
 	}
 	req := proto.Request{Op: "send", To: to, Body: body, Kind: "notice"}
 	if key := sessionKey(*session); key != "" {
+		ensureAgy(key)
 		req.ID = key
 	} else if *from != "" {
 		req.From = *from
@@ -1222,7 +1380,7 @@ func cmdInbox(args []string) int {
 		return fail("no agent session detected; run inside an agent session or pass --session <key>")
 	}
 	ack := !*peek
-	resp, err := client.Call(busHome(), true, proto.Request{
+	resp, err := callAs(key, proto.Request{
 		Op: "poll", ID: key, Ack: &ack, WaitMs: *waitS * 1000,
 	})
 	if err != nil {
@@ -1373,6 +1531,7 @@ func cmdDoctor(args []string) int {
 
 	if p, err := exec.LookPath("agentbus"); err == nil {
 		fmt.Printf("[ok] PATH: agentbus resolves to %s\n", p)
+		shadowCheck(os.Stdout, p, self)
 	} else {
 		fmt.Printf("[!!] PATH: agentbus not found — hooks must be able to run `agentbus`; add %s to PATH\n", filepath.Dir(self))
 	}
@@ -1382,6 +1541,61 @@ func cmdDoctor(args []string) int {
 		return 0
 	}
 	return 1
+}
+
+// staleBuilds describes other agentbus binaries on PATH whose version differs
+// from this one. Harnesses run `agentbus hook` by name with whatever PATH their
+// shell had, so a stale build that comes first there silently runs the old
+// hook code: an Antigravity session served by 0.2.x hooks never joins the bus,
+// and nothing says why.
+func staleBuilds(resolved, self string) []string {
+	selfReal, _ := filepath.EvalSymlinks(self)
+	seen := map[string]bool{}
+	var out []string
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		candidate := filepath.Join(dir, "agentbus")
+		if seen[candidate] {
+			continue
+		}
+		seen[candidate] = true
+		if real, err := filepath.EvalSymlinks(candidate); err == nil && real == selfReal {
+			continue
+		}
+		if info, err := os.Stat(candidate); err != nil || info.IsDir() {
+			continue
+		}
+		v := binaryVersion(candidate)
+		if v == "" || v == server.Version {
+			continue
+		}
+		where := "also on PATH"
+		if candidate == resolved {
+			where = "first on PATH here"
+		}
+		out = append(out, fmt.Sprintf("PATH: agentbus v%s at %s (%s) — hooks and CLI calls run that"+
+			" build in any shell where it comes first; replace or remove it",
+			v, tilde(candidate), where))
+	}
+	return out
+}
+
+// shadowCheck prints the stale builds doctor reports.
+func shadowCheck(w io.Writer, resolved, self string) {
+	for _, line := range staleBuilds(resolved, self) {
+		fmt.Fprintf(w, "[warn] %s\n", line)
+	}
+}
+
+// binaryVersion asks another agentbus binary for its version ("" when it
+// cannot run).
+func binaryVersion(bin string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, "version").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
 
 func printJSON(v any) {

@@ -80,7 +80,7 @@ AGENTBUS_BIN_DIR="$HOME/bin" ./scripts/install.sh
 
 ## `agentbus setup` 做了什么
 
-1. **检测** Claude Code、ZCode、Kimi Code、DSH、Codex 以及通用 skill 支持：检查配置目录
+1. **检测** Claude Code、ZCode、Kimi Code、DSH、Codex、Antigravity 以及通用 skill 支持：检查配置目录
    与 `PATH`。
 2. **询问**要给哪些检测到的 agent 接线（或接受 `--yes` / `--agents`）。
 3. **安装 skill** 到 `~/.agents/skills/agentbus/SKILL.md`（Claude Code、ZCode 与
@@ -97,7 +97,7 @@ AGENTBUS_BIN_DIR="$HOME/bin" ./scripts/install.sh
 |---|---|
 | *（无）* | 交互式选择；默认选中所有检测到的 agent |
 | `--yes`、`-y` | 非交互，为所有检测到的 agent 接线 |
-| `--agents <list>` | 逗号列表：`claude,zcode,kimi,dsh,codex`，或 `all` / `none` |
+| `--agents <list>` | 逗号列表：`claude,zcode,kimi,dsh,codex,antigravity`，或 `all` / `none` |
 | `--dry-run` | 打印计划；不写入任何内容（可与 `--uninstall` 组合预览移除） |
 | `--uninstall` | 移除 agentbus 的 hooks、配置块、插件与 skill |
 | `--no-skill` | 跳过 skill 安装 |
@@ -112,11 +112,13 @@ AGENTBUS_BIN_DIR="$HOME/bin" ./scripts/install.sh
 | Kimi Code | `~/.kimi-code/config.toml`、`~/.kimi-code/AGENTS.md`、skill | Server API + 9 个生命周期事件；托管 TOML 与指令块 |
 | DSH | `~/.agentbus/integrations/dsh-plugin`、DSH web profile | 原生插件 + 长轮询 watcher；可用时用 `dsh plugin --profile web add` 注册 |
 | Codex | `$CODEX_HOME/hooks.json` | 生命周期 hooks + 活动 turn 异步 watcher；需在 `/hooks` 审核信任 |
+| Antigravity | `~/.gemini/config/plugins/agentbus/` | 原生插件（`plugin.json`、`hooks.json`、skill）；兼容 `agy plugin list` |
 | 其他任意 CLI | skill / MCP | `agentbus mcp` 或加载 skill；见 [integrations/generic.md](integrations/generic.md) |
 
 每个 agent 的手动路径仍保留在集成指南中（[Claude Code](integrations/claude-code.md)、
 [ZCode](integrations/zcode.md)、[Kimi](integrations/kimi.md)、
-[DSH](integrations/dsh.md)、[Codex](integrations/codex.md)）。
+[DSH](integrations/dsh.md)、[Codex](integrations/codex.md)、
+[Antigravity](integrations/antigravity.md)）。
 
 ## 验证
 

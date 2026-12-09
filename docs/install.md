@@ -83,7 +83,7 @@ AGENTBUS_BIN_DIR="$HOME/bin" ./scripts/install.sh
 
 ## What `agentbus setup` does
 
-1. **Detects** Claude Code, ZCode, Kimi Code, DSH, Codex and generic skill support by
+1. **Detects** Claude Code, ZCode, Kimi Code, DSH, Codex, Antigravity and generic skill support by
    checking config directories and `PATH`.
 2. **Asks** which detected agents to wire (or accepts `--yes` / `--agents`).
 3. **Installs the skill** to `~/.agents/skills/agentbus/SKILL.md` (shared by
@@ -102,7 +102,7 @@ untouched. That also means it is safe to run after an upgrade.
 |---|---|
 | *(none)* | interactive picker; default selects every detected agent |
 | `--yes`, `-y` | non-interactive, wire every detected agent |
-| `--agents <list>` | comma list: `claude,zcode,kimi,dsh,codex`, or `all` / `none` |
+| `--agents <list>` | comma list: `claude,zcode,kimi,dsh,codex,antigravity`, or `all` / `none` |
 | `--dry-run` | print the plan; write nothing (combines with `--uninstall` to preview removal) |
 | `--uninstall` | remove agentbus hooks, blocks, plugin and skill |
 | `--no-skill` | skip skill installation |
@@ -117,6 +117,7 @@ untouched. That also means it is safe to run after an upgrade.
 | Kimi Code | `~/.kimi-code/config.toml`, `~/.kimi-code/AGENTS.md`, skill | Server API + nine lifecycle events; managed TOML and instruction blocks |
 | DSH | `~/.agentbus/integrations/dsh-plugin`, DSH web profile | native plugin + long-poll watcher; registers with `dsh plugin --profile web add` when available |
 | Codex | `$CODEX_HOME/hooks.json` | lifecycle hooks + async active-turn watcher; review and trust entries in `/hooks` |
+| Antigravity | `~/.gemini/config/plugins/agentbus/` | native plugin (`plugin.json`, `hooks.json`, skill); compatible with `agy plugin list` |
 | Any other CLI | skill / MCP | `agentbus mcp` or load the skill; see [integrations/generic.md](integrations/generic.md) |
 
 The manual path for each agent remains available in the integration guides
