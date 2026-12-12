@@ -108,7 +108,31 @@ func (s *server) guard(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+func normalizeHostPort(hostPort, scheme string) string {
+	hostPort = strings.ToLower(strings.TrimSpace(hostPort))
+	if hostPort == "" {
+		return ""
+	}
+	h, p, err := net.SplitHostPort(hostPort)
+	if err != nil {
+		return strings.Trim(hostPort, "[]")
+	}
+	if (scheme == "http" && p == "80") || (scheme == "https" && p == "443") || p == "" {
+		return h
+	}
+	if strings.Contains(h, ":") {
+		return "[" + h + "]:" + p
+	}
+	return h + ":" + p
+}
+
 func validOrigin(r *http.Request) bool {
+	// Sec-Fetch-Site is a browser-forbidden header; "same-origin" proves the
+	// request originated from the dashboard itself even behind reverse proxies
+	// (e.g. code-server /proxy/<port>/, nginx, Caddy) that rewrite Host.
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "same-origin") {
+		return true
+	}
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin == "" {
 		return true
@@ -121,12 +145,13 @@ func validOrigin(r *http.Request) bool {
 	if host == "127.0.0.1" || host == "localhost" || host == "::1" {
 		return true
 	}
-	if r.Host != "" && strings.EqualFold(u.Host, r.Host) {
+	originHost := normalizeHostPort(u.Host, u.Scheme)
+	if r.Host != "" && originHost == normalizeHostPort(r.Host, u.Scheme) {
 		return true
 	}
 	if xfh := r.Header.Get("X-Forwarded-Host"); xfh != "" {
 		first := strings.TrimSpace(strings.Split(xfh, ",")[0])
-		if first != "" && strings.EqualFold(u.Host, first) {
+		if first != "" && originHost == normalizeHostPort(first, u.Scheme) {
 			return true
 		}
 	}

@@ -32,8 +32,12 @@ npm install -g --prefix "$TMP/prefix" --no-audit --no-fund --loglevel=error \
 
 BIN="$TMP/prefix/bin/agentbus"
 echo "== installed binary"
-"$BIN" version
-AGENTBUS_BIN="$BIN" "$BIN" version  # self-reference must fall through to the platform binary
+got="$("$BIN" version)"
+echo "$got"
+[ "$got" = "$version" ] || { echo "test-npm: version mismatch: got '$got', want '$version'" >&2; exit 1; }
+got_self="$(AGENTBUS_BIN="$BIN" "$BIN" version)"  # self-reference must fall through to the platform binary
+echo "$got_self"
+[ "$got_self" = "$version" ] || { echo "test-npm: self-ref version mismatch: got '$got_self', want '$version'" >&2; exit 1; }
 
 echo "== setup dry-run through the installed launcher"
 mkdir -p "$TMP/home/.claude"

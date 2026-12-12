@@ -27,17 +27,22 @@ import (
 
 const defaultVersion = "0.4.0"
 
-var Version = defaultVersion
+// Version may be stamped at link time via -ldflags "-X github.com/windviki/agentbus/internal/server.Version=...".
+// When left empty, init() checks module build info (for `go install ...@vX.Y.Z`)
+// and falls back to defaultVersion.
+var Version = ""
 
 func init() {
-	if Version != defaultVersion {
+	if Version != "" {
 		return // explicitly stamped via -ldflags
 	}
 	if bi, ok := debug.ReadBuildInfo(); ok {
 		if v := parseBuildVersion(bi.Main.Version); v != "" {
 			Version = v
+			return
 		}
 	}
+	Version = defaultVersion
 }
 
 func parseBuildVersion(raw string) string {
@@ -46,7 +51,7 @@ func parseBuildVersion(raw string) string {
 		return ""
 	}
 	v := strings.TrimPrefix(raw, "v")
-	if strings.HasPrefix(v, "0.0.0-") {
+	if strings.Contains(v, "+dirty") || strings.HasPrefix(v, "0.0.0-") || isPseudoVersion(v) {
 		return ""
 	}
 	core := v
@@ -66,6 +71,45 @@ func parseBuildVersion(raw string) string {
 		}
 	}
 	return v
+}
+
+// isPseudoVersion reports whether v looks like a Go VCS pseudo-version
+// (e.g. 0.3.3-0.20261212172109-5d8196013268 or 1.2.3-rc.1.0.20261212172109-5d8196013268).
+func isPseudoVersion(v string) bool {
+	if plus := strings.IndexByte(v, '+'); plus >= 0 {
+		v = v[:plus]
+	}
+	dash := strings.IndexByte(v, '-')
+	if dash < 0 {
+		return false
+	}
+	pre := v[dash+1:]
+	lastDash := strings.LastIndexByte(pre, '-')
+	if lastDash < 0 {
+		return false
+	}
+	rev := pre[lastDash+1:]
+	if len(rev) < 12 {
+		return false
+	}
+	for _, r := range rev {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f')) {
+			return false
+		}
+	}
+	tsPart := pre[:lastDash]
+	if dot := strings.LastIndexByte(tsPart, '.'); dot >= 0 {
+		tsPart = tsPart[dot+1:]
+	}
+	if len(tsPart) != 14 {
+		return false
+	}
+	for _, r := range tsPart {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 type Server struct {

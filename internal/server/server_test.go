@@ -88,13 +88,17 @@ func TestVersionAndParseBuildVersion(t *testing.T) {
 		t.Fatalf("Version = %q, want 0.4.0", Version)
 	}
 	cases := map[string]string{
-		"v0.4.0":                         "0.4.0",
-		"v1.2.3-rc.1":                    "1.2.3-rc.1",
-		"0.5.1":                          "0.5.1",
-		"(devel)":                        "",
-		"":                               "",
-		"v0.0.0-20261212160000-abcdef12": "",
-		"invalid":                        "",
+		"v0.4.0":                               "0.4.0",
+		"v1.2.3-rc.1":                          "1.2.3-rc.1",
+		"0.5.1":                                "0.5.1",
+		"(devel)":                              "",
+		"":                                     "",
+		"v0.0.0-20261212160000-abcdef123456":   "",
+		"v0.3.3-0.20261212172109-5d8196013268": "",
+		"v0.3.3-0.20261212172109-5d8196013268+dirty": "",
+		"v1.2.3-rc.1.0.20261212172109-5d8196013268":  "",
+		"v0.4.0+dirty": "",
+		"invalid":      "",
 	}
 	for in, want := range cases {
 		if got := parseBuildVersion(in); got != want {

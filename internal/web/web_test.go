@@ -286,17 +286,34 @@ func TestMutatingPostHardening(t *testing.T) {
 		}
 	}
 
-	// Valid origins: localhost, same-host, and X-Forwarded-Host with charset param.
+	// Cross-site Sec-Fetch-Site with evil Origin is still rejected with 403.
+	reqCross := httptest.NewRequest(http.MethodPost, "/api/send", strings.NewReader(`{"to":"alice","body":"evil-cross-site"}`))
+	reqCross.Host = "127.0.0.1:8787"
+	reqCross.Header.Set("Origin", "https://evil.example")
+	reqCross.Header.Set("Sec-Fetch-Site", "cross-site")
+	reqCross.Header.Set("Content-Type", "application/json")
+	recCross := httptest.NewRecorder()
+	h.ServeHTTP(recCross, reqCross)
+	if recCross.Code != http.StatusForbidden {
+		t.Errorf("cross-site evil Origin = %d, want 403", recCross.Code)
+	}
+
+	// Valid origins: localhost, same-host, X-Forwarded-Host (incl. default port),
+	// and reverse-proxy same-origin (Sec-Fetch-Site: same-origin without X-Forwarded-Host).
 	validCases := []struct {
-		name   string
-		origin string
-		host   string
-		xfh    string
-		body   string
+		name      string
+		origin    string
+		host      string
+		xfh       string
+		fetchSite string
+		body      string
 	}{
-		{"localhost", "http://localhost:8787", "127.0.0.1:8787", "", `{"to":"alice","body":"from-localhost"}`},
-		{"same-host", "https://ide.example.com", "ide.example.com", "", `{"to":"alice","body":"from-same-host"}`},
-		{"forwarded-host", "https://proxy.example.com", "127.0.0.1:8787", "proxy.example.com, internal", `{"to":"alice","body":"from-proxy"}`},
+		{"localhost", "http://localhost:8787", "127.0.0.1:8787", "", "", `{"to":"alice","body":"from-localhost"}`},
+		{"same-host", "https://ide.example.com", "ide.example.com", "", "", `{"to":"alice","body":"from-same-host"}`},
+		{"forwarded-host", "https://proxy.example.com", "127.0.0.1:8787", "proxy.example.com, internal", "", `{"to":"alice","body":"from-proxy"}`},
+		{"forwarded-default-port-443", "https://dev.example.com", "127.0.0.1:8787", "dev.example.com:443", "", `{"to":"alice","body":"from-proxy-443"}`},
+		{"forwarded-default-port-80", "http://dev.example.com:80", "127.0.0.1:8787", "dev.example.com", "", `{"to":"alice","body":"from-proxy-80"}`},
+		{"same-origin-proxy-no-xfh", "https://ide.example.com", "127.0.0.1:8787", "", "same-origin", `{"to":"alice","body":"from-code-server"}`},
 	}
 	for _, tc := range validCases {
 		req := httptest.NewRequest(http.MethodPost, "/api/send", strings.NewReader(tc.body))
@@ -304,6 +321,9 @@ func TestMutatingPostHardening(t *testing.T) {
 		req.Header.Set("Origin", tc.origin)
 		if tc.xfh != "" {
 			req.Header.Set("X-Forwarded-Host", tc.xfh)
+		}
+		if tc.fetchSite != "" {
+			req.Header.Set("Sec-Fetch-Site", tc.fetchSite)
 		}
 		req.Header.Set("Content-Type", "application/json; charset=utf-8")
 		rec := httptest.NewRecorder()
