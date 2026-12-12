@@ -4,6 +4,9 @@ package proto
 
 import "github.com/windviki/agentbus/internal/bus"
 
+// FileOverlap aliases bus.FileOverlap for wire responses from the "touch" op.
+type FileOverlap = bus.FileOverlap
+
 // Delivery is the wire form of a native endpoint. Unlike bus.Delivery, Token
 // is intentionally serialized so a hook can pass it to the daemon once; the
 // bus session and persisted state always omit it.
@@ -52,6 +55,9 @@ type Request struct {
 	Error      string    `json:"error,omitempty"`
 	MsgID      string    `json:"msg_id,omitempty"`
 	N          int       `json:"n,omitempty"`
+	Global     bool      `json:"global,omitempty"`
+	Path       string    `json:"path,omitempty"`
+	MaxIdleSec int64     `json:"max_idle_sec,omitempty"`
 }
 
 // Response is the daemon's answer. Ok=false means Error carries the reason.
@@ -74,4 +80,7 @@ type Response struct {
 	Recent      []bus.Msg              `json:"recent,omitempty"`
 	Receipts    map[string]bus.Receipt `json:"receipts,omitempty"`
 	WebAddr     string                 `json:"web_addr,omitempty"`
+	Pruned      int                    `json:"pruned,omitempty"`
+	Skipped     int                    `json:"skipped,omitempty"`
+	Overlaps    []FileOverlap          `json:"overlaps,omitempty"`
 }

@@ -4,10 +4,14 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math/rand"
+	"os"
+	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,15 +28,15 @@ var (
 )
 
 const (
-	MaxBody    = 8192
-	MaxStatus  = 200
-	InboxCap   = 200
-	MineCap    = 5
-	RecentCap  = 300
-	NameMax    = 32
-	dupWindowS = 60
-	claimTTL   = 30
-	pollTick   = 50 * time.Millisecond
+	MaxBody      = 8192
+	MaxStatus    = 200
+	InboxCap     = 200
+	MineCap      = 5
+	RecentCap    = 300
+	NameMax      = 32
+	dupWindowS   = 60
+	claimTTL     = 30
+	fileTouchTTL = 10 * 60
 )
 
 // Msg is one message on the bus. The JSON field names follow the A2A message
@@ -179,22 +183,54 @@ type Session struct {
 	LastSeen  int64 `json:"last_seen"`
 }
 
+// FileOverlap describes another active session that recently touched the same
+// file path within the ephemeral overlap TTL.
+type FileOverlap struct {
+	Session string `json:"session"`
+	Agent   string `json:"agent,omitempty"`
+	Path    string `json:"path"`
+	AgeSec  int64  `json:"age_sec"`
+}
+
+type fileTouch struct {
+	repo string
+	ts   int64
+}
+
 // Options tunes bus behaviour (injected by tests).
 type Options struct {
 	Now            func() time.Time
 	PidAlive       func(pid int, start string) bool
 	TTLSeconds     int64 // sessions without a pid expire after this idle time
+	IdleTTLSeconds int64 // StateIdle sessions expire after this idle time even when pid is alive (0 disables)
 	MsgTTLSeconds  int64
 	TombTTLSeconds int64 // freed names stay reserved this long
 	RatePerMinute  int
 	// BusyTTLSeconds bounds how long a "working" assertion stays credible
-	// without any further hook. A crashed or killed turn must not look like
-	// parallel work forever.
+	// without any further hook/activity (checked against LastSeen). A crashed
+	// or killed turn must not look like parallel work forever.
 	BusyTTLSeconds int64
 	// UnknownActiveSeconds is the fallback for clients that report no state
 	// (older binaries, MCP-only harnesses, manual register): recent bus
 	// activity counts as working, older presences count as idle.
 	UnknownActiveSeconds int64
+	// ReapInterval throttles lazy reaping inside bus operations (0 = no throttle).
+	ReapInterval time.Duration
+}
+
+func envInt64(name string, def int64, allowZero bool) int64 {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return def
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return def
+	}
+	if v < 0 || (!allowZero && v == 0) {
+		return def
+	}
+	return v
 }
 
 func DefaultOptions() Options {
@@ -202,11 +238,13 @@ func DefaultOptions() Options {
 		Now:                  time.Now,
 		PidAlive:             procinfo.Alive,
 		TTLSeconds:           6 * 3600,
+		IdleTTLSeconds:       envInt64("AGENTBUS_IDLE_TTL", 24*3600, true),
 		MsgTTLSeconds:        6 * 3600,
 		TombTTLSeconds:       3600,
 		RatePerMinute:        20,
-		BusyTTLSeconds:       2 * 3600,
+		BusyTTLSeconds:       envInt64("AGENTBUS_BUSY_TTL", 1200, false),
 		UnknownActiveSeconds: 10 * 60,
+		ReapInterval:         5 * time.Second,
 	}
 }
 
@@ -245,6 +283,9 @@ type Bus struct {
 	recent   []Msg
 	rates    map[string][]int64
 	dup      map[string]dupEntry
+	touches  map[string]map[string]fileTouch // ephemeral: absPath -> sessionID -> touch
+	notify   chan struct{}                   // closed & replaced under b.mu on wake events
+	lastReap time.Time
 	seq      int64
 }
 
@@ -268,7 +309,7 @@ func New(o Options) *Bus {
 		o.RatePerMinute = 20
 	}
 	if o.BusyTTLSeconds <= 0 {
-		o.BusyTTLSeconds = 2 * 3600
+		o.BusyTTLSeconds = 1200
 	}
 	if o.UnknownActiveSeconds <= 0 {
 		o.UnknownActiveSeconds = 10 * 60
@@ -284,7 +325,27 @@ func New(o Options) *Bus {
 		tomb:     map[string]int64{},
 		rates:    map[string][]int64{},
 		dup:      map[string]dupEntry{},
+		notify:   make(chan struct{}),
 	}
+}
+
+func (b *Bus) notifyLocked() {
+	if b.notify != nil {
+		close(b.notify)
+	}
+	b.notify = make(chan struct{})
+}
+
+func cloneSession(s *Session) *Session {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	if s.Delivery != nil {
+		d := *s.Delivery
+		cp.Delivery = &d
+	}
+	return &cp
 }
 
 func (b *Bus) now() int64 { return b.opt.Now().Unix() }
@@ -298,7 +359,7 @@ func (b *Bus) Register(id, want, agent, cwd, branch string, pid int, pidStart st
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.reapLocked()
+	b.reapLocked(false)
 	if s := b.sess[id]; s != nil {
 		s.LastSeen = b.now()
 		if agent != "" {
@@ -313,7 +374,7 @@ func (b *Bus) Register(id, want, agent, cwd, branch string, pid int, pidStart st
 		if pid != 0 {
 			s.Pid, s.PidStart = pid, pidStart
 		}
-		return s, "", nil
+		return cloneSession(s), "", nil
 	}
 	name, renamed, err := b.pickNameLocked(want)
 	if err != nil {
@@ -326,7 +387,7 @@ func (b *Bus) Register(id, want, agent, cwd, branch string, pid int, pidStart st
 	}
 	b.sess[id] = s
 	b.byName[name] = s
-	return s, renamed, nil
+	return cloneSession(s), renamed, nil
 }
 
 // SetRepo records the repo identity (git common dir) for workspace-aware
@@ -380,26 +441,35 @@ func (b *Bus) SetState(id, state string) (*Session, error) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.reapLocked()
+	b.reapLocked(false)
 	s := b.sess[id]
 	if s == nil {
 		return nil, fmt.Errorf("%w: %s", ErrUnknownSession, id)
 	}
 	now := b.now()
 	s.LastSeen = now
-	if s.State != state {
+	changed := s.State != state
+	if changed {
 		s.State, s.StateAt = state, now
 	}
-	return s, nil
+	if state == StateIdle {
+		b.clearTouchesLocked(s.ID)
+	}
+	if changed {
+		b.notifyLocked()
+	}
+	return cloneSession(s), nil
 }
 
 // workingLocked derives "is this session inside a turn right now".
 func (b *Bus) workingLocked(s *Session, now int64) bool {
 	switch s.State {
 	case StateWorking:
-		// A stale assertion means the turn was abandoned without a Stop hook
-		// (crash, killed host): do not keep advertising it as parallel work.
-		return now-s.StateAt <= b.opt.BusyTTLSeconds
+		// A stale LastSeen means the turn was abandoned without a Stop hook
+		// (crash, killed host) or went quiet for > BusyTTLSeconds: do not keep
+		// advertising it as parallel work. StateAt stays unchanged so callers
+		// can still display how long the turn has been running.
+		return now-s.LastSeen <= b.opt.BusyTTLSeconds
 	case StateIdle:
 		return false
 	default:
@@ -413,14 +483,14 @@ func (b *Bus) workingLocked(s *Session, now int64) bool {
 func (b *Bus) Announce(id, status string) (*Session, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.reapLocked()
+	b.reapLocked(false)
 	s := b.sess[id]
 	if s == nil {
 		return nil, fmt.Errorf("%w: %s", ErrUnknownSession, id)
 	}
 	s.Status = Trunc(strings.TrimSpace(status), MaxStatus)
 	s.LastSeen = b.now()
-	return s, nil
+	return cloneSession(s), nil
 }
 
 // Send routes one message. to = "all" broadcasts to every live session except
@@ -429,28 +499,38 @@ func (b *Bus) Announce(id, status string) (*Session, error) {
 // the message, recipient count, and whether it was dropped as a duplicate of
 // a recent identical send.
 func (b *Bus) Send(from, to, body, kind, replyTo string) (Msg, int, bool, error) {
+	m, n, _, dup, err := b.SendScoped(from, to, body, kind, replyTo, "", true)
+	return m, n, dup, err
+}
+
+// SendScoped routes one message with optional repository-scoped broadcasting.
+// When to == "all" and !global, if repo != "" (or the sender session has a
+// Repo set), only peers in that same repo receive the broadcast and the number
+// of skipped cross-repo peers is returned. If global == true or no repo scope
+// applies, broadcasts reach all live peers.
+func (b *Bus) SendScoped(from, to, body, kind, replyTo, repo string, global bool) (Msg, int, int, bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.reapLocked()
+	b.reapLocked(false)
 
 	body = strings.TrimSpace(body)
 	if body == "" || len(body) > MaxBody {
-		return Msg{}, 0, false, fmt.Errorf("%w: body must be 1..%d bytes", ErrBadInput, MaxBody)
+		return Msg{}, 0, 0, false, fmt.Errorf("%w: body must be 1..%d bytes", ErrBadInput, MaxBody)
 	}
 	from = NormName(from)
 	if from == "" {
-		return Msg{}, 0, false, fmt.Errorf("%w: empty sender", ErrBadInput)
+		return Msg{}, 0, 0, false, fmt.Errorf("%w: empty sender", ErrBadInput)
 	}
 	kind = strings.ToLower(strings.TrimSpace(kind))
 	if kind == "" {
 		kind = KindChat
 	}
 	if !ValidKind(kind) {
-		return Msg{}, 0, false, fmt.Errorf("%w: kind must be chat|request|reply|notice|urgent", ErrBadInput)
+		return Msg{}, 0, 0, false, fmt.Errorf("%w: kind must be chat|request|reply|notice|urgent", ErrBadInput)
 	}
 	now := b.now()
 	if !b.allowRateLocked(from, now) {
-		return Msg{}, 0, false, fmt.Errorf("%w: over %d msgs/min from %q — pause and summarize", ErrRateLimited, b.opt.RatePerMinute, from)
+		return Msg{}, 0, 0, false, fmt.Errorf("%w: over %d msgs/min from %q — pause and summarize", ErrRateLimited, b.opt.RatePerMinute, from)
 	}
 	to = strings.ToLower(strings.TrimSpace(to))
 	broadcast := to == "" || to == "all" || to == "#all"
@@ -464,28 +544,47 @@ func (b *Bus) Send(from, to, body, kind, replyTo string) (Msg, int, bool, error)
 	// (for example an urgent interrupt sent from the CLI/dashboard).
 	human := dest == "user" || dest == "user-web"
 	m := Msg{ID: b.nextIDLocked(), ReplyTo: replyTo, From: from, To: dest, Kind: kind, Body: body, Ts: now}
-	if sender := b.byName[from]; sender != nil {
+	sender := b.byName[from]
+	if sender != nil {
 		m.Context = &WorkContext{Cwd: sender.Cwd, Repo: sender.Repo, Branch: sender.Branch, Status: sender.Status}
 	}
 
-	key := from + "\x00" + dest + "\x00" + body
+	scopeRepo := ""
+	if broadcast && !global {
+		scopeRepo = strings.TrimSpace(repo)
+		if scopeRepo == "" && sender != nil {
+			scopeRepo = sender.Repo
+		}
+	}
+
+	scopeKey := ""
+	if scopeRepo != "" {
+		scopeKey = "repo:" + scopeRepo
+	}
+	key := from + "\x00" + dest + "\x00" + kind + "\x00" + scopeKey + "\x00" + body
 	if d, ok := b.dup[key]; ok && now-d.ts < dupWindowS {
-		return d.m, 0, true, nil
+		return d.m, 0, 0, true, nil
 	}
 
 	var targets []*Session
+	skipped := 0
 	if human {
 		// no session inbox; the message is delivered to the log below
 	} else if broadcast {
 		for _, s := range b.sess {
-			if s.Name != from {
-				targets = append(targets, s)
+			if s.Name == from {
+				continue
 			}
+			if scopeRepo != "" && s.Repo != scopeRepo {
+				skipped++
+				continue
+			}
+			targets = append(targets, s)
 		}
 	} else {
 		t := b.byName[dest]
 		if t == nil {
-			return Msg{}, 0, false, fmt.Errorf("%w: no live session %q%s", ErrUnknownSession, dest, b.suggestLocked(dest))
+			return Msg{}, 0, 0, false, fmt.Errorf("%w: no live session %q%s", ErrUnknownSession, dest, b.suggestLocked(dest))
 		}
 		targets = []*Session{t}
 	}
@@ -507,10 +606,13 @@ func (b *Bus) Send(from, to, body, kind, replyTo string) (Msg, int, bool, error)
 	b.appendRecentLocked(m)
 	b.dup[key] = dupEntry{m, now}
 	b.bumpRateLocked(from, now)
-	if human {
-		return m, 1, false, nil
+	if len(targets) > 0 {
+		b.notifyLocked()
 	}
-	return m, len(targets), false, nil
+	if human {
+		return m, 1, 0, false, nil
+	}
+	return m, len(targets), skipped, false, nil
 }
 
 type PollOptions struct {
@@ -534,10 +636,29 @@ func (b *Bus) Poll(id string, ack bool, wait time.Duration) ([]Msg, string, erro
 // native push driver. Claimed messages are invisible to every other consumer
 // until the driver accepts or releases them (or the short claim expires).
 func (b *Bus) PollWithOptions(id string, opt PollOptions) ([]Msg, string, error) {
+	return b.PollWithContext(context.Background(), id, opt)
+}
+
+// PollWithContext is like PollWithOptions, but wakes immediately on bus events
+// (message enqueue, state transition, session leave) and cancels cleanly if
+// ctx is done — never acking or claiming messages after cancellation.
+func (b *Bus) PollWithContext(ctx context.Context, id string, opt PollOptions) ([]Msg, string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	deadline := b.opt.Now().Add(opt.Wait)
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
 		b.mu.Lock()
-		b.reapLocked()
+		b.reapLocked(false)
 		s := b.sess[id]
 		if s == nil {
 			b.mu.Unlock()
@@ -552,6 +673,10 @@ func (b *Bus) PollWithOptions(id string, opt PollOptions) ([]Msg, string, error)
 		}
 		q := b.unclaimedLocked(name, now)
 		if len(q) > 0 && (!opt.WakeOnly || WakesIdlePolicy(q, name, opt.WakePolicy)) {
+			if err := ctx.Err(); err != nil {
+				b.mu.Unlock()
+				return nil, name, err
+			}
 			msgs := append([]Msg(nil), q...)
 			switch {
 			case opt.Claim != "":
@@ -574,13 +699,52 @@ func (b *Bus) PollWithOptions(id string, opt PollOptions) ([]Msg, string, error)
 			b.mu.Unlock()
 			return msgs, name, nil
 		}
+		ch := b.notify
+		waitDur := deadline.Sub(b.opt.Now())
+		if waitDur > 0 {
+			if claimRem := b.nextClaimExpiryLocked(name, now); claimRem > 0 && claimRem < waitDur {
+				waitDur = claimRem
+			}
+		}
 		b.mu.Unlock()
-		rem := deadline.Sub(b.opt.Now())
-		if rem <= 0 {
+		if waitDur <= 0 {
 			return nil, name, nil
 		}
-		time.Sleep(min(pollTick, rem))
+		if timer == nil {
+			timer = time.NewTimer(waitDur)
+		} else {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(waitDur)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, name, ctx.Err()
+		case <-ch:
+		case <-timer.C:
+		}
 	}
+}
+
+func (b *Bus) nextClaimExpiryLocked(name string, now int64) time.Duration {
+	claims := b.claims[name]
+	if len(claims) == 0 {
+		return 0
+	}
+	var earliest int64
+	for _, c := range claims {
+		if c.expires > now && (earliest == 0 || c.expires < earliest) {
+			earliest = c.expires
+		}
+	}
+	if earliest == 0 {
+		return 0
+	}
+	return time.Duration(earliest-now) * time.Second
 }
 
 // CompleteClaim turns a native driver's accepted batch into normal delivered
@@ -619,6 +783,9 @@ func (b *Bus) CompleteClaim(id, owner, driver string, deliveryErr error) error {
 			r.Error = Trunc(deliveryErr.Error(), 240)
 		}
 		b.setReceiptLocked(m.ID, name, r)
+	}
+	if deliveryErr != nil {
+		b.notifyLocked()
 	}
 	return nil
 }
@@ -669,22 +836,40 @@ func (b *Bus) rememberAcceptedLocked(name string, msgs []Msg) {
 // TakeFrom waits for and removes the first message sent by peer. It is kept
 // for compatibility with older callers; ask uses TakeReply for correlation.
 func (b *Bus) TakeFrom(id, peer string, wait time.Duration) (Msg, bool, string) {
-	return b.takeReply(id, peer, "", "", wait)
+	return b.takeReply(context.Background(), id, peer, "", "", wait)
 }
 
 // TakeReply waits for a reply from peer. Once requestID is supplied, chat and
 // notices from the same peer can no longer be mistaken for the answer. An
 // empty replyTo remains accepted for interoperability with older agents.
 func (b *Bus) TakeReply(id, peer, requestID string, wait time.Duration) (Msg, bool, string) {
-	return b.takeReply(id, peer, requestID, KindReply, wait)
+	return b.TakeReplyWithContext(context.Background(), id, peer, requestID, wait)
 }
 
-func (b *Bus) takeReply(id, peer, requestID, kind string, wait time.Duration) (Msg, bool, string) {
+// TakeReplyWithContext is like TakeReply, but wakes immediately on bus events
+// and stops without consuming any inbox message if ctx is cancelled.
+func (b *Bus) TakeReplyWithContext(ctx context.Context, id, peer, requestID string, wait time.Duration) (Msg, bool, string) {
+	return b.takeReply(ctx, id, peer, requestID, KindReply, wait)
+}
+
+func (b *Bus) takeReply(ctx context.Context, id, peer, requestID, kind string, wait time.Duration) (Msg, bool, string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	peer = strings.ToLower(strings.TrimSpace(peer))
 	deadline := b.opt.Now().Add(wait)
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	for {
+		if ctx.Err() != nil {
+			return Msg{}, false, ""
+		}
 		b.mu.Lock()
-		b.reapLocked()
+		b.reapLocked(false)
 		s := b.sess[id]
 		if s == nil {
 			b.mu.Unlock()
@@ -700,6 +885,10 @@ func (b *Bus) takeReply(id, peer, requestID, kind string, wait time.Duration) (M
 				matches = matches && m.Kind == kind && (m.ReplyTo == requestID || m.ReplyTo == "")
 			}
 			if matches {
+				if ctx.Err() != nil {
+					b.mu.Unlock()
+					return Msg{}, false, name
+				}
 				b.removeFromInboxLocked(name, []Msg{m})
 				b.rememberAcceptedLocked(name, []Msg{m})
 				b.setReceiptLocked(m.ID, name, Receipt{State: DeliveryAccepted, Driver: "ask", UpdatedAt: now})
@@ -707,12 +896,34 @@ func (b *Bus) takeReply(id, peer, requestID, kind string, wait time.Duration) (M
 				return m, true, name
 			}
 		}
+		ch := b.notify
+		waitDur := deadline.Sub(b.opt.Now())
+		if waitDur > 0 {
+			if claimRem := b.nextClaimExpiryLocked(name, now); claimRem > 0 && claimRem < waitDur {
+				waitDur = claimRem
+			}
+		}
 		b.mu.Unlock()
-		rem := deadline.Sub(b.opt.Now())
-		if rem <= 0 {
+		if waitDur <= 0 {
 			return Msg{}, false, name
 		}
-		time.Sleep(min(pollTick, rem))
+		if timer == nil {
+			timer = time.NewTimer(waitDur)
+		} else {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(waitDur)
+		}
+		select {
+		case <-ctx.Done():
+			return Msg{}, false, name
+		case <-ch:
+		case <-timer.C:
+		}
 	}
 }
 
@@ -721,16 +932,153 @@ func (b *Bus) takeReply(id, peer, requestID, kind string, wait time.Duration) (M
 func (b *Bus) Who() []Session {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.reapLocked()
+	b.reapLocked(false)
 	now := b.now()
 	out := make([]Session, 0, len(b.sess))
 	for _, s := range b.sess {
-		cp := *s
+		cp := *cloneSession(s)
 		cp.Working = b.workingLocked(s, now)
 		out = append(out, cp)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+// PendingNative returns copies of live sessions that have a native delivery
+// driver configured and at least one unclaimed message waiting in their inbox.
+// When no inbox has pending mail, it returns nil with zero allocations.
+func (b *Bus) PendingNative() []Session {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.inbox) == 0 {
+		return nil
+	}
+	now := b.now()
+	var out []Session
+	for _, s := range b.sess {
+		if s.Delivery == nil || s.Delivery.Driver == "" {
+			continue
+		}
+		if len(b.inbox[s.Name]) == 0 {
+			continue
+		}
+		if len(b.unclaimedLocked(s.Name, now)) == 0 {
+			continue
+		}
+		cp := *cloneSession(s)
+		cp.Working = b.workingLocked(s, now)
+		out = append(out, cp)
+	}
+	return out
+}
+
+// Prune evicts idle sessions on demand. When maxIdleSec <= 0, all currently
+// idle sessions are evicted; otherwise only idle sessions with
+// now - LastSeen >= maxIdleSec are evicted. Returns the number of idle
+// sessions evicted.
+func (b *Bus) Prune(maxIdleSec int64) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	pruned := b.reapLocked(true)
+	now := b.now()
+	for _, s := range b.sess {
+		if b.workingLocked(s, now) {
+			continue
+		}
+		if maxIdleSec <= 0 || now-s.LastSeen >= maxIdleSec {
+			b.removeLocked(s)
+			pruned++
+		}
+	}
+	return pruned
+}
+
+// TouchFile records that sessionID touched absPath and returns any other
+// currently working (or recently active) sessions that touched the same path
+// within the ephemeral 10-minute TTL. Touch state is purely in-memory and
+// never persisted.
+func (b *Bus) TouchFile(sessionID, repo, absPath string) []FileOverlap {
+	absPath = strings.TrimSpace(absPath)
+	if sessionID == "" || absPath == "" {
+		return nil
+	}
+	absPath = filepath.Clean(absPath)
+	if absPath == "." {
+		return nil
+	}
+	repo = strings.TrimSpace(repo)
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.reapLocked(false)
+	self := b.sess[sessionID]
+	if self == nil {
+		return nil
+	}
+	now := b.now()
+	if b.touches == nil {
+		b.touches = map[string]map[string]fileTouch{}
+	}
+	bySess := b.touches[absPath]
+	if bySess == nil {
+		bySess = map[string]fileTouch{}
+		b.touches[absPath] = bySess
+	}
+	if repo == "" {
+		repo = self.Repo
+	}
+	bySess[sessionID] = fileTouch{repo: repo, ts: now}
+
+	var overlaps []FileOverlap
+	for otherID, t := range bySess {
+		if otherID == sessionID {
+			continue
+		}
+		if now-t.ts > fileTouchTTL {
+			delete(bySess, otherID)
+			continue
+		}
+		other := b.sess[otherID]
+		if other == nil {
+			delete(bySess, otherID)
+			continue
+		}
+		if !b.workingLocked(other, now) {
+			if other.State == StateIdle {
+				delete(bySess, otherID)
+			}
+			continue
+		}
+		if repo != "" && t.repo != "" && repo != t.repo {
+			continue
+		}
+		age := now - t.ts
+		if age < 0 {
+			age = 0
+		}
+		overlaps = append(overlaps, FileOverlap{
+			Session: other.Name,
+			Agent:   other.Agent,
+			Path:    absPath,
+			AgeSec:  age,
+		})
+	}
+	sort.Slice(overlaps, func(i, j int) bool {
+		if overlaps[i].AgeSec != overlaps[j].AgeSec {
+			return overlaps[i].AgeSec < overlaps[j].AgeSec
+		}
+		return overlaps[i].Session < overlaps[j].Session
+	})
+	return overlaps
+}
+
+func (b *Bus) clearTouchesLocked(sessionID string) {
+	for path, bySess := range b.touches {
+		delete(bySess, sessionID)
+		if len(bySess) == 0 {
+			delete(b.touches, path)
+		}
+	}
 }
 
 // WorkingOnly keeps the sessions currently inside a turn — the set a new
@@ -853,7 +1201,7 @@ func (b *Bus) Log(n int) []Msg {
 func (b *Bus) UnreadByMessage() map[string][]string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.reapLocked()
+	b.reapLocked(false)
 	out := map[string][]string{}
 	for name, q := range b.inbox {
 		for _, m := range q {
@@ -921,7 +1269,7 @@ func (b *Bus) DeleteMessage(id string) (int, error) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.reapLocked()
+	b.reapLocked(false)
 
 	removed := 0
 	for name, q := range b.inbox {
@@ -978,17 +1326,41 @@ func (b *Bus) DeleteMessage(id string) (int, error) {
 func (b *Bus) Reap() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.reapLocked()
+	b.reapLocked(true)
 }
 
-func (b *Bus) reapLocked() {
-	now := b.now()
+func (b *Bus) reapLocked(force bool) int {
+	nowTime := b.opt.Now()
+	if !force && b.opt.ReapInterval > 0 && !b.lastReap.IsZero() && nowTime.Sub(b.lastReap) < b.opt.ReapInterval {
+		return 0
+	}
+	b.lastReap = nowTime
+	now := nowTime.Unix()
+	type pidKey struct {
+		pid   int
+		start string
+	}
+	var pidCache map[pidKey]bool
+	reapedIdle := 0
 	for _, s := range b.sess {
 		alive := false
 		if s.Pid > 0 {
-			alive = b.opt.PidAlive(s.Pid, s.PidStart)
+			k := pidKey{pid: s.Pid, start: s.PidStart}
+			if pidCache == nil {
+				pidCache = make(map[pidKey]bool)
+			}
+			v, cached := pidCache[k]
+			if !cached {
+				v = b.opt.PidAlive(s.Pid, s.PidStart)
+				pidCache[k] = v
+			}
+			alive = v
 		} else {
 			alive = now-s.LastSeen < b.opt.TTLSeconds
+		}
+		if alive && s.State == StateIdle && b.opt.IdleTTLSeconds > 0 && now-s.LastSeen >= b.opt.IdleTTLSeconds {
+			alive = false
+			reapedIdle++
 		}
 		if !alive {
 			b.removeLocked(s)
@@ -1033,6 +1405,17 @@ func (b *Bus) reapLocked() {
 			delete(b.dup, k)
 		}
 	}
+	for path, bySess := range b.touches {
+		for sid, t := range bySess {
+			if now-t.ts > fileTouchTTL || b.sess[sid] == nil {
+				delete(bySess, sid)
+			}
+		}
+		if len(bySess) == 0 {
+			delete(b.touches, path)
+		}
+	}
+	return reapedIdle
 }
 
 func (b *Bus) removeLocked(s *Session) {
@@ -1044,10 +1427,12 @@ func (b *Bus) removeLocked(s *Session) {
 	delete(b.mine, s.Name)
 	delete(b.claims, s.Name)
 	delete(b.rates, s.Name)
+	b.clearTouchesLocked(s.ID)
 	for _, recipients := range b.receipts {
 		delete(recipients, s.Name)
 	}
 	b.tomb[s.Name] = b.now() + b.opt.TombTTLSeconds
+	b.notifyLocked()
 }
 
 func (b *Bus) pickNameLocked(want string) (string, string, error) {
@@ -1139,9 +1524,9 @@ func (b *Bus) Snapshot() *State {
 		Tomb:     map[string]int64{},
 	}
 	for _, s := range b.sess {
-		cp := *s
+		cp := cloneSession(s)
 		cp.Working = false // derived on read, never persisted
-		st.Sessions = append(st.Sessions, &cp)
+		st.Sessions = append(st.Sessions, cp)
 	}
 	for n, q := range b.inbox {
 		st.Inboxes[n] = append([]Msg(nil), q...)
@@ -1179,8 +1564,9 @@ func (b *Bus) Restore(st *State) {
 	b.tomb = map[string]int64{}
 	b.rates = map[string][]int64{}
 	b.dup = map[string]dupEntry{}
+	b.touches = nil
+	b.lastReap = time.Time{}
 	b.recent = append([]Msg(nil), st.Recent...)
-	b.mine = map[string][]Msg{}
 	for n, q := range st.Mine {
 		b.mine[n] = append([]Msg(nil), q...)
 	}
@@ -1194,9 +1580,9 @@ func (b *Bus) Restore(st *State) {
 		}
 	}
 	for _, s := range st.Sessions {
-		cp := *s
-		b.sess[cp.ID] = &cp
-		b.byName[cp.Name] = &cp
+		cp := cloneSession(s)
+		b.sess[cp.ID] = cp
+		b.byName[cp.Name] = cp
 	}
 	for n, q := range st.Inboxes {
 		if len(q) > 0 {
@@ -1206,6 +1592,7 @@ func (b *Bus) Restore(st *State) {
 	for n, e := range st.Tomb {
 		b.tomb[n] = e
 	}
+	b.notifyLocked()
 }
 
 // NormName normalizes a requested name: lowercase, [a-z0-9-], no leading/
@@ -1244,14 +1631,20 @@ func NormName(s string) string {
 	return out
 }
 
-// Trunc shortens s to at most n bytes (UTF-8 safe-ish: falls back to bytes).
+// Trunc shortens s to at most n bytes on a valid UTF-8 rune boundary.
 func Trunc(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
 	if len(s) <= n {
 		return s
 	}
-	r := []rune(s)
-	if len(r) <= n {
-		return s
+	end := 0
+	for i := range s {
+		if i > n {
+			break
+		}
+		end = i
 	}
-	return string(r[:n])
+	return s[:end]
 }

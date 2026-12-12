@@ -31,21 +31,30 @@ var skipComms = map[string]bool{
 	"watch": true, "xargs": true, "script": true,
 }
 
-// Markers are matched (case-insensitively, as substrings) against the
-// ancestor's full cmdline. Order matters: more specific first.
-var markers = []struct{ needle, label string }{
-	{"zcode", "zcode"},
-	{"kimi", "kimi"},
-	{"dsh", "dsh"},
-	{"opencode", "opencode"},
-	{"codex", "codex"},
-	{"antigravity", "antigravity"},
-	{"gemini", "gemini"},
-	{"qoder", "qoder"},
-	{"aider", "aider"},
-	{"amp", "amp"},
-	{"claude", "claude-code"},
+// Markers are matched (case-insensitively) against the ancestor's cmdline.
+// Order matters: more specific labels first (e.g. antigravity before gemini
+// and dsh). Short markers set exact=true so they only match a complete
+// executable basename, path segment, or standalone argument token — never an
+// arbitrary substring like "dsh-projects" or "example"/"sample".
+var markers = []struct {
+	needle string
+	label  string
+	exact  bool
+}{
+	{"antigravity", "antigravity", false},
+	{"zcode", "zcode", false},
+	{"kimi", "kimi", false},
+	{"opencode", "opencode", false},
+	{"codex", "codex", false},
+	{"gemini", "gemini", false},
+	{"qoder", "qoder", false},
+	{"aider", "aider", false},
+	{"claude", "claude-code", false},
+	{"dsh", "dsh", true},
+	{"amp", "amp", true},
 }
+
+var scriptExts = []string{".js", ".cjs", ".mjs", ".ts", ".py", ".sh", ".bin", ".exe"}
 
 type stat struct {
 	comm  string
@@ -55,35 +64,49 @@ type stat struct {
 
 // Detect walks the ancestor chain and returns the first process that looks
 // like a known CLI agent. AGENTBUS_AGENT, when set, overrides the detected
-// label. Returns a zero Agent when run from a plain shell (which means: human
-// user, identity falls back to "user").
+// label while still walking to the real agent ancestor PID (falling back to
+// the first non-shell ancestor only when no known agent exists). Returns a
+// zero Agent when run from a plain shell (which means: human user, identity
+// falls back to "user").
 func Detect() Agent {
-	envLabel := os.Getenv("AGENTBUS_AGENT")
-	pid := os.Getppid()
+	return detectWith(os.Getppid(), os.Getenv("AGENTBUS_AGENT"), readStat, readCmdline)
+}
+
+func detectWith(startPid int, envLabel string, statFn func(int) (stat, error), cmdFn func(int) string) Agent {
+	envLabel = strings.TrimSpace(envLabel)
+	var fallback Agent
+	pid := startPid
 	for depth := 0; depth < 16 && pid > 1; depth++ {
-		st, err := readStat(pid)
+		st, err := statFn(pid)
 		if err != nil {
 			break
 		}
 		if !skipComms[st.comm] {
-			cmdline := readCmdline(pid)
+			cmdline := cmdFn(pid)
 			if agentbusWrapper(cmdline) {
 				pid = st.ppid
 				continue
 			}
-			label := envLabel
-			if label == "" {
-				if strings.EqualFold(st.comm, "agy") {
-					label = "antigravity"
-				} else {
-					label = matchLabel(cmdline)
-				}
+			if fallback.Pid == 0 {
+				fallback = Agent{Pid: pid, Start: st.start}
+			}
+			var label string
+			if strings.EqualFold(st.comm, "agy") {
+				label = "antigravity"
+			} else {
+				label = matchLabel(cmdline)
 			}
 			if label != "" {
+				if envLabel != "" {
+					label = envLabel
+				}
 				return Agent{Pid: pid, Start: st.start, Label: label}
 			}
 		}
 		pid = st.ppid
+	}
+	if envLabel != "" && fallback.Pid > 0 {
+		return Agent{Pid: fallback.Pid, Start: fallback.Start, Label: envLabel}
 	}
 	return Agent{}
 }
@@ -112,18 +135,71 @@ func agentbusWrapper(cmdline string) bool {
 
 func matchLabel(cmdline string) string {
 	cl := strings.ToLower(cmdline)
+	fields := strings.Fields(cl)
+	if len(fields) == 0 {
+		return ""
+	}
+
+	// Pass 1: executable basename wins over directory paths and arguments.
+	bin := filepath.Base(strings.Trim(fields[0], "\"'"))
+	if bin == "agy" || stripScriptExt(bin) == "agy" {
+		return "antigravity"
+	}
 	for _, m := range markers {
-		if strings.Contains(cl, m.needle) {
+		if m.exact {
+			if bin == m.needle || stripScriptExt(bin) == m.needle {
+				return m.label
+			}
+		} else if strings.Contains(bin, m.needle) {
 			return m.label
 		}
 	}
-	if fields := strings.Fields(cl); len(fields) > 0 {
-		bin := filepath.Base(strings.Trim(fields[0], "\"'"))
-		if bin == "agy" {
-			return "antigravity"
+
+	// Pass 2: exact path segments and argument tokens across cmdline in marker
+	// priority order (matches /opt/dsh/cli.js, --override_ide_name=antigravity,
+	// amp.js, etc. without matching "dsh-projects" or "example"/"sample").
+	tokens := cmdlineTokens(fields)
+	for _, m := range markers {
+		for _, tok := range tokens {
+			if tok == m.needle || stripScriptExt(tok) == m.needle {
+				return m.label
+			}
+		}
+	}
+
+	// Pass 3: substring scan for longer, unambiguous markers (never exact-only
+	// short markers like "dsh" or "amp").
+	for _, m := range markers {
+		if !m.exact && strings.Contains(cl, m.needle) {
+			return m.label
 		}
 	}
 	return ""
+}
+
+func cmdlineTokens(fields []string) []string {
+	var tokens []string
+	for _, f := range fields {
+		f = strings.Trim(f, "\"'")
+		for _, part := range strings.Split(f, "=") {
+			part = strings.Trim(part, "\"'")
+			for _, seg := range strings.Split(part, "/") {
+				if seg != "" {
+					tokens = append(tokens, seg)
+				}
+			}
+		}
+	}
+	return tokens
+}
+
+func stripScriptExt(name string) string {
+	for _, ext := range scriptExts {
+		if strings.HasSuffix(name, ext) {
+			return strings.TrimSuffix(name, ext)
+		}
+	}
+	return name
 }
 
 func readStat(pid int) (stat, error) {

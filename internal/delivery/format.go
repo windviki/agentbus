@@ -2,6 +2,8 @@ package delivery
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -24,38 +26,43 @@ func IncomingText(msgs []bus.Msg) string {
 	action := ""
 	switch {
 	case bus.HasUrgent(msgs):
-		action = " — URGENT, handle now"
+		action = " — URGENT"
 	case len(mustReply) > 0:
-		action = fmt.Sprintf(" — %d direct request%s need%s a reply", len(mustReply), plural(len(mustReply)), needs(len(mustReply)))
+		action = fmt.Sprintf(" — %d request%s need%s reply", len(mustReply), plural(len(mustReply)), needs(len(mustReply)))
 	}
 	switch {
 	case peer && human:
-		fmt.Fprintf(&b, "[agentbus] %d message%s (mixed: peer agents and the human user)%s:\n", len(msgs), plural(len(msgs)), action)
+		fmt.Fprintf(&b, "[agentbus] %d message%s (peer agents + human user)%s:\n", len(msgs), plural(len(msgs)), action)
 	case peer:
-		fmt.Fprintf(&b, "[agentbus] %d peer message%s (from other agent sessions, not the user)%s:\n", len(msgs), plural(len(msgs)), action)
+		fmt.Fprintf(&b, "[agentbus] %d peer message%s (other agent, not the user)%s:\n", len(msgs), plural(len(msgs)), action)
 	default:
-		fmt.Fprintf(&b, "[agentbus] %d message%s from the human user (via the bus)%s:\n", len(msgs), plural(len(msgs)), action)
+		fmt.Fprintf(&b, "[agentbus] %d message%s (human user via bus)%s:\n", len(msgs), plural(len(msgs)), action)
 	}
 	for _, m := range msgs {
 		fmt.Fprintf(&b, "[%s] %s\n", time.Unix(m.Ts, 0).Format("15:04"), MsgCompact(m))
-		if context := workContext(m); context != "" {
-			fmt.Fprintf(&b, "  context: %s · id %s\n", context, m.ID)
+		if ctx := workContext(m); ctx != "" {
+			if m.Kind == bus.KindRequest || m.Kind == bus.KindUrgent {
+				fmt.Fprintf(&b, "  ctx: %s · id %s\n", ctx, m.ID)
+			} else {
+				fmt.Fprintf(&b, "  ctx: %s\n", ctx)
+			}
 		}
 	}
 	if len(mustReply) > 0 {
 		if bus.HasUrgent(msgs) {
-			b.WriteString("[agentbus] handle the urgent item, then reply (pre-authorized, one line):\n")
+			b.WriteString("[agentbus] URGENT — handle and reply (pre-authorized):\n")
 		} else {
-			b.WriteString("[agentbus] ACTION REQUIRED — direct request needs a one-line reply (pre-authorized):\n")
+			b.WriteString("[agentbus] reply required (pre-authorized):\n")
 		}
 		for _, from := range mustReply {
 			fmt.Fprintf(&b, "[agentbus]   %s\n", replyCommand(from))
 		}
 		if len(maybeReply) > 0 {
-			b.WriteString("[agentbus] broadcast request: reply only if it concerns your work.\n")
+			b.WriteString("[agentbus] broadcast request: reply only if relevant.\n")
 		}
+		b.WriteString("[agentbus] adjust plan if relevant; keep user's goal, do not restart.\n")
 	} else if len(maybeReply) > 0 {
-		b.WriteString("[agentbus] broadcast request: reply only if it concerns your work: ")
+		b.WriteString("[agentbus] broadcast request (reply if relevant): ")
 		for i, from := range maybeReply {
 			if i > 0 {
 				b.WriteString(" · ")
@@ -64,9 +71,8 @@ func IncomingText(msgs []bus.Msg) string {
 		}
 		b.WriteString("\n")
 	} else {
-		b.WriteString("[agentbus] no reply needed — act only if it affects your work · roster: agentbus who\n")
+		b.WriteString("[agentbus] FYI (no reply needed); adjust plan if relevant, keep user's goal, do not restart.\n")
 	}
-	b.WriteString("[agentbus] if this changes current work, use the supplied context, adjust the existing plan and announce revised scope; preserve the user's goal and do not restart\n")
 	return b.String()
 }
 
@@ -75,7 +81,7 @@ func workContext(m bus.Msg) string {
 		return ""
 	}
 	var parts []string
-	where := m.Context.Cwd
+	where := shortenHome(m.Context.Cwd)
 	if m.Context.Branch != "" && m.Context.Branch != "HEAD" {
 		where += "@" + m.Context.Branch
 	}
@@ -86,6 +92,23 @@ func workContext(m bus.Msg) string {
 		parts = append(parts, bus.Trunc(m.Context.Status, 120))
 	}
 	return strings.Join(parts, " · ")
+}
+
+func shortenHome(p string) string {
+	if p == "" {
+		return ""
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return p
+	}
+	if p == home {
+		return "~"
+	}
+	if strings.HasPrefix(p, home+string(filepath.Separator)) {
+		return "~" + p[len(home):]
+	}
+	return p
 }
 
 func isHumanMsg(m bus.Msg) bool {

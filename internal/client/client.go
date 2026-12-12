@@ -35,7 +35,7 @@ func Call(home string, autoStart bool, req proto.Request) (proto.Response, error
 	c, err := dial(home)
 	if err != nil && autoStart {
 		if err2 := EnsureRunning(home); err2 != nil {
-			return proto.Response{}, fmt.Errorf("daemon unreachable at %s: %w", SocketPath(home), err)
+			return proto.Response{}, fmt.Errorf("daemon unreachable at %s: %w", SocketPath(home), err2)
 		}
 		c, err = dial(home)
 	}
