@@ -41,21 +41,43 @@ echo "== agentbus $VERSION"
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
-# Keep every package.json at the release version before packing.
+# Keep every npm package.json and plugin manifest at the release version before packing.
 VERSION="$VERSION" node - <<'NODE'
 const fs = require('fs');
 const path = require('path');
 const version = process.env.VERSION;
 const root = process.cwd();
-const files = ['npm/cli/package.json', ...fs.readdirSync('npm/platform').map(d => `npm/platform/${d}/package.json`)];
-for (const f of files) {
+const writeIfChanged = (p, obj) => {
+  const next = JSON.stringify(obj, null, 2) + '\n';
+  if (fs.readFileSync(p, 'utf8') !== next) fs.writeFileSync(p, next);
+};
+const versionedFiles = [
+  'npm/cli/package.json',
+  ...fs.readdirSync('npm/platform').map(d => `npm/platform/${d}/package.json`),
+  'integrations/antigravity/plugin/plugin.json',
+  'integrations/claude-code/plugin/.claude-plugin/plugin.json',
+  'integrations/zcode/plugin/.zcode-plugin/plugin.json',
+  'integrations/dsh/plugin/package.json',
+];
+for (const f of versionedFiles) {
   const p = path.join(root, f);
   const pkg = JSON.parse(fs.readFileSync(p, 'utf8'));
   pkg.version = version;
   if (pkg.optionalDependencies) {
     for (const k of Object.keys(pkg.optionalDependencies)) pkg.optionalDependencies[k] = version;
   }
-  fs.writeFileSync(p, JSON.stringify(pkg, null, 2) + '\n');
+  writeIfChanged(p, pkg);
+}
+for (const f of [
+  'integrations/claude-code/.claude-plugin/marketplace.json',
+  'integrations/zcode/.claude-plugin/marketplace.json',
+]) {
+  const p = path.join(root, f);
+  const market = JSON.parse(fs.readFileSync(p, 'utf8'));
+  if (Array.isArray(market.plugins)) {
+    for (const entry of market.plugins) entry.version = version;
+  }
+  writeIfChanged(p, market);
 }
 NODE
 

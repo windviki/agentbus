@@ -13,8 +13,8 @@ agentbus setup --agents claude
 ```
 
 源码使用 `./scripts/install.sh --agents claude`。之后新开 Claude 会话。setup 安装
-共享 skill 和 8 个托管 hook：`SessionStart`、`UserPromptSubmit`、`PreToolUse`、
-`PostToolUse`、`PostToolUseFailure`、`Stop`、`StopFailure`、`SessionEnd`。
+共享 skill 和 9 个托管 hook：`SessionStart`、`UserPromptSubmit`、`PreToolUse`、
+`PostToolUse`、`PostToolUseFailure`、`PreCompact`、`Stop`、`StopFailure`、`SessionEnd`。
 
 ### 插件备选（二选一）
 
@@ -58,7 +58,9 @@ token 不持久化，也不经 session API 暴露。daemon 重启后由下一次
 
 ## Hook 降级与身份
 
-- prompt 与 Pre/PostToolUse 以 additional context 注入待投消息。
+- prompt 与 Pre/PostToolUse 以 additional context 注入待投消息（并在另一活跃对端
+  刚改过同一文件时给出被动文件冲突提醒）。
+- `PreCompact` 在上下文压缩后恢复总线身份与活跃对端摘要，避免长会话丢失名字或分工约定。
 - `Stop` 先 peek，只对可唤醒消息续跑。如果 Claude 已停止且原生推送不可用，只能等
   下一次 prompt。
 - `StopFailure` 标记 idle，不强制续跑。

@@ -140,9 +140,15 @@ func tildeDir(home, path string) string {
 
 func agentConfigured(s agentSpec, home string) bool {
 	switch s.ID {
-	case "claude", "zcode", "codex", "antigravity":
+	case "claude", "zcode", "codex":
 		data, err := os.ReadFile(s.Config)
 		return err == nil && strings.Contains(string(data), agentbusMarker)
+	case "antigravity":
+		data, err := os.ReadFile(s.Config)
+		if err != nil || !strings.Contains(string(data), agentbusMarker) {
+			return false
+		}
+		return !antigravityPluginDisabled(home)
 	case "kimi":
 		for _, p := range []string{
 			filepath.Join(home, ".kimi-code", "config.toml"),
@@ -245,15 +251,15 @@ func cmdSetup(args []string) int {
 
 	var actions []setupAction
 	if opts.Uninstall && opts.DryRun {
-		if !opts.NoSkill {
-			actions = append(actions, planUninstallSkills(home)...)
+		if !opts.NoSkill && len(selected) > 0 {
+			actions = append(actions, planUninstallSkills(home, specs, selected)...)
 		}
 		for _, s := range selected {
 			actions = append(actions, planUninstallAgent(s, home))
 		}
 	} else if opts.Uninstall {
 		if !opts.NoSkill && len(selected) > 0 {
-			actions = append(actions, uninstallSkills(home)...)
+			actions = append(actions, uninstallSkills(home, specs, selected)...)
 		}
 		for _, s := range selected {
 			actions = append(actions, uninstallAgent(s, home))
@@ -530,17 +536,68 @@ func planSkills(home string) []setupAction {
 	return out
 }
 
-func uninstallSkills(home string) []setupAction {
+func uninstallSkillTargets(home string, specs, selected []agentSpec) []string {
+	if len(selected) == 0 {
+		return nil
+	}
+	sel := make(map[string]bool, len(selected))
+	for _, s := range selected {
+		sel[s.ID] = true
+	}
+	allSelected := len(specs) > 0
+	otherConfigured := false
+	for _, s := range specs {
+		if !sel[s.ID] {
+			allSelected = false
+			if s.Configured {
+				otherConfigured = true
+			}
+		}
+	}
+	var targets []string
+	if allSelected || !otherConfigured {
+		targets = append(targets, filepath.Join(home, ".agents", "skills", "agentbus", "SKILL.md"))
+	}
+	add := func(dir string) {
+		if st, err := os.Stat(filepath.Join(home, dir)); err == nil && st.IsDir() {
+			targets = append(targets, filepath.Join(home, dir, "skills", "agentbus", "SKILL.md"))
+		}
+	}
+	if sel["claude"] {
+		add(".claude")
+	}
+	if sel["kimi"] {
+		add(".kimi-code")
+		add(".kimi")
+	}
+	if sel["codex"] {
+		add(".codex")
+	}
+	return targets
+}
+
+func uninstallSkills(home string, specs, selected []agentSpec) []setupAction {
 	var out []setupAction
-	for _, path := range skillTargets(home) {
+	sharedPath := filepath.Join(home, ".agents", "skills", "agentbus", "SKILL.md")
+	removedShared := false
+	for _, path := range uninstallSkillTargets(home, specs, selected) {
 		dir := filepath.Dir(path)
+		if !dirExists(dir) && !fileExists(path) {
+			out = append(out, setupAction{Agent: "skill", Action: "remove", Target: dir, Changed: false})
+			continue
+		}
 		if err := os.RemoveAll(dir); err != nil {
 			out = append(out, setupAction{Agent: "skill", Action: "remove", Target: dir, Warning: fmt.Sprintf("skill %s: %v", dir, err)})
 			continue
 		}
+		if path == sharedPath {
+			removedShared = true
+		}
 		out = append(out, setupAction{Agent: "skill", Action: "remove", Target: dir, Changed: true})
 	}
-	_ = os.Remove(filepath.Join(home, ".agents", "skills"))
+	if removedShared {
+		_ = os.Remove(filepath.Join(home, ".agents", "skills"))
+	}
 	return out
 }
 
@@ -578,11 +635,11 @@ func planAgent(s agentSpec, home string) setupAction {
 	return setupAction{Agent: s.ID, Action: "unknown"}
 }
 
-func planUninstallSkills(home string) []setupAction {
+func planUninstallSkills(home string, specs, selected []agentSpec) []setupAction {
 	var out []setupAction
-	for _, path := range skillTargets(home) {
+	for _, path := range uninstallSkillTargets(home, specs, selected) {
 		dir := filepath.Dir(path)
-		out = append(out, setupAction{Agent: "skill", Action: "would remove", Target: dir, Changed: fileExists(path)})
+		out = append(out, setupAction{Agent: "skill", Action: "would remove", Target: dir, Changed: dirExists(dir) || fileExists(path)})
 	}
 	return out
 }
@@ -630,6 +687,7 @@ var claudeHookEvents = []struct {
 	{"PreToolUse", 5},
 	{"PostToolUse", 5},
 	{"PostToolUseFailure", 5},
+	{"PreCompact", 5},
 	{"Stop", 5},
 	{"StopFailure", 5},
 	{"SessionEnd", 5},
@@ -911,6 +969,11 @@ func fileExists(path string) bool {
 	return err == nil && !st.IsDir()
 }
 
+func dirExists(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.IsDir()
+}
+
 func tildeConfig(path string) string {
 	if home, err := os.UserHomeDir(); err == nil {
 		return tildeDir(home, path)
@@ -1171,6 +1234,30 @@ func stripMarkerBlock(text, begin, end string) (string, bool) {
 
 // --- Antigravity native plugin ----------------------------------------------
 
+// antigravityPluginDisabled reports whether ~/.gemini/config/config.json
+// explicitly disables the agentbus plugin (`"plugins": {"agentbus": {"enabled": false}}`).
+func antigravityPluginDisabled(home string) bool {
+	data, err := os.ReadFile(filepath.Join(home, ".gemini", "config", "config.json"))
+	if err != nil {
+		return false
+	}
+	var cfg struct {
+		Plugins map[string]struct {
+			Enabled *bool `json:"enabled"`
+		} `json:"plugins"`
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return false
+	}
+	p, ok := cfg.Plugins["agentbus"]
+	return ok && p.Enabled != nil && !*p.Enabled
+}
+
+// wireAntigravity installs or removes the native Antigravity plugin bundle.
+// Antigravity deduplicates skills by name ("agentbus"), so keeping the synced
+// skills/agentbus/SKILL.md inside the plugin produces no duplicate <skills>
+// entry alongside ~/.agents/skills/agentbus while keeping standalone / --no-skill
+// plugin installs self-contained and valid under `agy plugin validate --strict`.
 func wireAntigravity(s agentSpec, home string, install bool) setupAction {
 	dest := filepath.Join(home, agyPluginDest)
 	a := setupAction{Agent: "antigravity", Action: map[bool]string{true: "install plugin", false: "remove plugin"}[install], Target: dest}
@@ -1192,6 +1279,9 @@ func wireAntigravity(s agentSpec, home string, install bool) setupAction {
 		return a
 	}
 	a.Changed = changed
+	if antigravityPluginDisabled(home) {
+		a.Note = "plugin is disabled in ~/.gemini/config/config.json; run 'agy plugin enable agentbus' to activate"
+	}
 	return a
 }
 

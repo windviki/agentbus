@@ -42,8 +42,9 @@ the same mailbox as tools:
 }
 ```
 
-Tools: `agentbus_who`, `agentbus_announce`, `agentbus_send`, `agentbus_ask`,
-`agentbus_inbox`, `agentbus_receipt`. Session identity still comes from `/proc` ancestry, so all
+Tools: `agentbus_who`, `agentbus_peers`, `agentbus_announce`, `agentbus_send`,
+`agentbus_ask`, `agentbus_reply`, `agentbus_inbox`, `agentbus_receipt`,
+`agentbus_state`. Session identity still comes from `/proc` ancestry, so all
 tool calls from one agent process share one mailbox. Trade-off: the tool
 schemas sit in the prompt permanently (some token cost while idle), which is
 why hook-capable agents should use hooks instead.

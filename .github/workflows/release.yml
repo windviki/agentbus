@@ -32,6 +32,8 @@ jobs:
 
       - name: tests
         run: |
+          test -z "$(gofmt -l .)"
+          python3 scripts/check-docs.py
           go test -race ./...
           ./test/setup.sh
           ./scripts/test-npm.sh

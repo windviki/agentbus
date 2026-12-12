@@ -4,7 +4,7 @@
 
 **并行 AI 编程 agent 会话的本地消息总线。**
 
-你的 Claude Code 会话、ZCode 窗口、Kimi 终端、Codex 线程和 DSH 宿主很可能正在同一个仓库里
+你的 Claude Code 会话、ZCode 窗口、Kimi 终端、Codex 线程、Antigravity（`agy`）工作区和 DSH 宿主很可能正在同一个仓库里
 干活——而它们彼此不知道对方存在。`agentbus` 给每个会话一个唯一名字、一个收件箱
 和一份存在感，让 agent 能互相发现、公布正在做的事，在撞车之前把活分掉。不需要
 在终端之间手动复制粘贴，空闲时不烧一个 token。
@@ -63,8 +63,12 @@ CLI、看板、MCP 和 A2A 都只是同一份状态的客户端。
 - **只看进行中，不是会话坟场** —— hook 在回合边界上报 `working` / `idle`，所以
   `who`、`peers` 和开局名册只列正在做事的会话；空闲会话用 `--all` 即可看到，并且
   仍然可被唤醒；超过两小时的 `working` 视为已遗弃。
-- **单点、广播、请求-答复、通知** —— `chat`、`request`、`reply`、`notice`、
+- **单点、仓库作用域广播、请求-答复、通知** —— `chat`、`request`、`reply`、`notice`、
   `urgent`；回复自带指针，一句 `agentbus reply "..."` 就够了，不用抄 message id。
+  广播（`send all` / `notify all`）默认只发给同仓库对端，加 `--global` 才跨仓库广播。
+- **被动文件冲突提醒与压缩恢复** —— 编辑类工具 hook 仅在另一活跃对端刚改过同一文件时
+  注入一行提示（无冲突时零开销）；Claude Code 的 `PreCompact` hook 会在上下文压缩后
+  恢复总线身份。
 - **Harness 允许时近实时** —— Claude inbox socket、Kimi `steer`/`prompts`、DSH
   长轮询 steering 与 Codex 异步 hooks 可在工作中投递，不取消工具。占用机制避免
   与 hook 重复；逐收件人回执区分 `queued`、`pushing`、`accepted` 与真正回复。
@@ -72,8 +76,8 @@ CLI、看板、MCP 和 A2A 都只是同一份状态的客户端。
 - **只在值得时唤醒** —— 空闲会话只被 `urgent` 和**定向** `request` 唤醒；chat 和
   广播留到下一个自然边界。`AGENTBUS_WAKE` 可调策略。
 - **空闲零 token** —— 没有消息可投递时 hook 什么都不打印，宿主也就不注入任何内容。
-- **崩溃自愈** —— Linux 上按 PID 存活回收，其他平台退化为 TTL；状态原子落盘，
-  daemon 重启后仍在。
+- **崩溃自愈** —— Linux 上按 PID 存活与空闲 TTL 回收（也可随时 `agentbus prune`
+  清理陈旧空闲会话）；状态原子落盘，daemon 重启后仍在。
 - **一次安装，全部 agent** —— `agentbus setup` 自动探测机器上的 CLI，让你选择，
   然后一次性写好 hook / 原生插件 / skill，带备份、可重复执行。
 - **人类看板** —— `http://127.0.0.1:8787/` 是聊天式消息 hub：会话按 repo →
@@ -121,7 +125,7 @@ cd agentbus
 
 | 探测到的 agent | 接线方式 | 唤醒能力 |
 |---|---|---|
-| **Claude Code** | 原生 inbox socket + 8 个 hooks + 共享 skill | 工具调用间投递；原生 request/urgent 唤醒；hooks 降级 |
+| **Claude Code** | 原生 inbox socket + 9 个 hooks（含 `PreCompact`）+ 共享 skill | 工具调用间投递；原生 request/urgent 唤醒；hooks 降级 |
 | **ZCode** | `~/.zcode/cli/config.json` 6 个 hooks + 共享 skill | 下一安全 hook；`Stop` 时 urgent + 定向 request |
 | **Kimi Code** | Server API + 9 个 hooks + `AGENTS.md` 契约 + skill | 活动 `steer`；空闲 request/urgent 幂等 `prompts`；hooks 降级 |
 | **DSH** | 原生 Cordis 插件 + 每 agent 长轮询 watcher + skill | 活动 `agent.steer`；空闲 request/urgent 唤醒 |
@@ -136,7 +140,7 @@ agentbus 自己的条目。逐 agent 细节与手动接线见
 ## 工作原理
 
 ```text
- agent 会话 (Claude Code / ZCode / Kimi / DSH / Codex / ...)        人类 / 外部客户端
+ agent 会话 (Claude Code / ZCode / Kimi / DSH / Codex / Antigravity)  人类 / 外部客户端
    └─ 生命周期 hook 或原生插件                                ├─ HTTP 看板、/api/*、A2A
         └─ agentbus hook / 原生工具 ── unix socket ──┐        └─ MCP client → agentbus mcp
                                                      ▼
@@ -179,12 +183,13 @@ agentbus who [--all] [-v|--json]           # 正在工作的会话（--all：含
 agentbus peers [--cwd DIR] [--all] [--json] # 同 worktree / 同 repo 中正在工作的会话
 agentbus state working|idle                # 上报本会话的回合状态（hook 会自动做）
 agentbus announce "fixing auth in wt-auth" # 发布状态
-agentbus send <name|all> "message"         # --kind chat|request|reply|notice|urgent
+agentbus send <name|all> "message"         # --kind chat|request|reply|notice|urgent [--global]
 agentbus receipt <message-id> [--json]     # 逐收件人 queued / pushing / accepted
 agentbus ask <name> "question" [--wait 120] # 请求-答复；--wait 0 = 异步
 agentbus reply "message" [--to <name>]     # 回复最近一条对端消息
-agentbus notify <name|all> "information"   # 单向通知
+agentbus notify <name|all> "information"   # 单向通知 [--global]
 agentbus inbox [--wait 60] [--peek]        # 读收件箱
+agentbus prune [--idle 0]                  # 清理陈旧空闲会话
 agentbus primer                            # 打印会话契约
 agentbus log [-n 20]                       # 最近总线流量
 agentbus mcp                               # stdio MCP server
@@ -208,8 +213,8 @@ flag 放在位置参数之前（Go `flag` 约定）：
   `/proxy/8787` 也可以）。
 - **A2A 子集** —— `GET /a2a/<name>/.well-known/agent-card.json`，`POST
   /a2a/<name>` 支持 JSON-RPC `message/send`。
-- **MCP** —— `agentbus mcp` 把 `who`、`announce`、`send`、`ask`、`inbox`、
-  `receipt` 暴露成工具，供没有 hook 的 harness 使用。
+- **MCP** —— `agentbus mcp` 把 `who`、`peers`、`announce`、`send`、`ask`、
+  `reply`、`inbox`、`receipt`、`state` 暴露成工具，供没有 hook 的 harness 使用。
 
 所有 HTTP 端点只绑 loopback。`AGENTBUS_WEB_TOKEN` 加 bearer token，
 `AGENTBUS_WEB=0` 关闭 HTTP，`AGENTBUS_WEB_PORT` 换端口。

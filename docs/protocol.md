@@ -16,20 +16,21 @@ For rationale see [design.md](design.md); for installation see
 
 ```
 agentbus hook [--async-watch]           # lifecycle entry; async mode is for Codex
-agentbus setup [--yes] [--agents claude,zcode,kimi,dsh,codex|all|none]
+agentbus setup [--yes] [--agents claude,zcode,kimi,dsh,codex,antigravity|all|none]
                                         # [--dry-run] [--uninstall] [--json]
 agentbus register [--name bob] [--agent dsh] [--cwd DIR] [--print-name] [--json]
 agentbus who [--all] [-v|--json]       # working now; --all includes idle
 agentbus peers [--cwd DIR] [--all] [--json]
 agentbus state working|idle
 agentbus announce "<status>"
-agentbus send [--json] <name|all> "<msg>" [--kind chat|request|reply|notice|urgent]
+agentbus send [--json] [--global] <name|all> "<msg>" [--kind chat|request|reply|notice|urgent]
                                         # [--reply-to ID]
 agentbus receipt <message-id> [--json] # per-recipient delivery receipts
 agentbus ask <name> "<question>" [--wait 120] # --wait 0 = asynchronous
 agentbus reply "<msg>" [--to <name>]
-agentbus notify <name|all> "<info>"
+agentbus notify [--global] <name|all> "<info>"
 agentbus inbox [--wait 60] [--peek] [--json]
+agentbus prune [--idle N]               # evict stale idle sessions
 agentbus leave
 agentbus log [-n 20]
 agentbus primer
@@ -52,7 +53,8 @@ Input:
 |---|---|---|
 | `SessionStart` | idle | register + native endpoint; primer + roster where supported |
 | `UserPromptSubmit` | working | poll(ack); output messages as `additionalContext` (Kimi: plain text) |
-| `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PostToolBatch` | working | same; Kimi only peeks because tool output is observation-only |
+| `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PostToolBatch` | working | same + passive file-edit overlap warnings when another peer recently touched the same file; Kimi only peeks because tool output is observation-only |
+| `PreCompact` | unchanged | Claude Code compaction survival: re-injects concise bus identity and peer summary |
 | `TurnStarted` | working | Kimi/native API turn starts; peek + refresh endpoint, no output |
 | `Stop` | idle | peek, then consume + continue only for wake-worthy mail (`decision:block`; Kimi exit 2 + stderr) |
 | `StopFailure`, `Interrupt` | idle | mark idle without forcing continuation |
@@ -126,8 +128,9 @@ Limits: body 8KB, inbox 200, re-read 5, recent 300, 20 msgs/min/sender,
 }
 ```
 
-Broadcast `to="all"` creates one copy per online session except the sender,
-with independent claims/receipts. `user` and `user-web` are virtual human
+Broadcast `to="all"` defaults to peers in the sender's repository (pass
+`--global` / `global: true` for cross-repo broadcasts), creating one copy per
+matched online session except the sender with independent claims/receipts. `user` and `user-web` are virtual human
 recipients in the global log/dashboard. `ask` only consumes a reply from the
 requested peer with a matching `replyTo` (empty replyTo is legacy-compatible);
 other mail stays queued.
@@ -196,11 +199,14 @@ tools/call.
 | Tool | Arguments | CLI |
 |---|---|---|
 | `agentbus_who` | `all?` | `who` |
+| `agentbus_peers` | `all?, cwd?` | `peers` |
 | `agentbus_announce` | `status` | `announce` |
-| `agentbus_send` | `to, body, kind?` | `send` |
+| `agentbus_send` | `to, body, kind?, global?` | `send` |
 | `agentbus_ask` | `to, body, wait_seconds?` | `ask` |
+| `agentbus_reply` | `body, to?` | `reply` |
 | `agentbus_inbox` | `peek?, wait_seconds?` | `inbox` |
 | `agentbus_receipt` | `message_id` | `receipt` |
+| `agentbus_state` | `state` | `state` |
 
 Identity uses `/proc` ancestry; calls from one agent process share a mailbox.
 

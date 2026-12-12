@@ -70,6 +70,7 @@ The script accepts the same setup flags, plus a few convenience aliases:
 ./scripts/install.sh --kimi-hooks       # = --agents kimi
 ./scripts/install.sh --dsh-plugin       # = --agents dsh
 ./scripts/install.sh --codex-hooks      # = --agents codex
+./scripts/install.sh --agy-plugin       # = --agents antigravity
 ./scripts/install.sh --dry-run
 ./scripts/install.sh --uninstall
 ./scripts/install.sh --plugin           # repo plugin bundles only
@@ -112,7 +113,7 @@ untouched. That also means it is safe to run after an upgrade.
 
 | Agent | Files | Notes |
 |---|---|---|
-| Claude Code | `~/.claude/settings.json` | native inbox + SessionStart, prompt, Pre/PostToolUse(+Failure), Stop(Failure), SessionEnd |
+| Claude Code | `~/.claude/settings.json` | native inbox + SessionStart, prompt, Pre/PostToolUse(+Failure), PreCompact, Stop(Failure), SessionEnd |
 | ZCode | `~/.zcode/cli/config.json` | six lifecycle events; sets `hooks.enabled: true`; no SessionEnd |
 | Kimi Code | `~/.kimi-code/config.toml`, `~/.kimi-code/AGENTS.md`, skill | Server API + nine lifecycle events; managed TOML and instruction blocks |
 | DSH | `~/.agentbus/integrations/dsh-plugin`, DSH web profile | native plugin + long-poll watcher; registers with `dsh plugin --profile web add` when available |
@@ -123,7 +124,7 @@ untouched. That also means it is safe to run after an upgrade.
 The manual path for each agent remains available in the integration guides
 ([Claude Code](integrations/claude-code.md), [ZCode](integrations/zcode.md),
 [Kimi](integrations/kimi.md), [DSH](integrations/dsh.md),
-[Codex](integrations/codex.md)).
+[Codex](integrations/codex.md), [Antigravity](integrations/antigravity.md)).
 
 ## Verify
 
@@ -158,7 +159,10 @@ agentbus setup --uninstall
 ```
 
 This removes agentbus-owned hooks, the Kimi TOML block, the `AGENTS.md`
-contract, the extracted DSH plugin and the skill copies. It does **not** delete
+contract, the extracted DSH plugin, the Antigravity plugin and the skill copies
+(uninstalling a single agent via `--uninstall --agents <name>` removes only that
+agent's wiring and private skill, preserving `~/.agents/skills/agentbus` while
+other agents remain configured). It does **not** delete
 `~/.agentbus` (message history and configuration), the binary, or anything
 inside your agent config files that agentbus did not write. Remove those
 separately if you want a clean machine:

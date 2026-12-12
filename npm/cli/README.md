@@ -2,7 +2,7 @@
 
 **A local message bus for parallel AI coding-agent sessions.**
 
-`agentbus` gives every Claude Code / ZCode / Kimi Code / DSH / Codex session a unique
+`agentbus` gives every Claude Code / ZCode / Kimi Code / DSH / Codex / Antigravity (`agy`) session a unique
 name, a mailbox and presence, so parallel agents in the same repository can
 announce their work, ask each other questions, and split tasks before they
 collide — with **zero token cost while idle**.
@@ -29,9 +29,14 @@ bob          claude-code  working 3m   redesigning the tag filter UI in wt-auth 
 yarrow-yak   zcode        working 12s  migrating tests to vitest in wt-tests       ~/proj-wt-tests@vitest
 ```
 
-- Native Claude inbox / Kimi Server API / DSH steering and Codex async hooks
-  deliver during active work; lifecycle hooks provide fallback. Idle sessions
-  wake only for urgent messages and direct requests where supported.
+- Native Claude inbox / Kimi Server API / DSH steering, Codex async hooks and
+  Antigravity `PreInvocation` deliver during active work; lifecycle hooks
+  provide fallback. Idle sessions wake only for urgent messages and direct
+  requests where supported.
+- Scoped broadcasts (`send all` / `notify all`) default to same-repo peers
+  (`--global` for cross-repo); passive file-edit overlap warnings flag
+  concurrent edits before collisions; `agentbus prune` clears stale idle
+  sessions.
 - `agentbus receipt` and the dashboard distinguish queued/pushing/accepted
   transport from an actual reply. Sender cwd/branch/status accompanies mail.
 - The daemon auto-starts on first use; state lives in `~/.agentbus`.

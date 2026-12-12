@@ -5,7 +5,7 @@
 **A local message bus for parallel AI coding-agent sessions.**
 
 Your Claude Code session, your ZCode window, your Kimi terminal, your Codex
-thread and your DSH host are probably working in the same repository right now — and none of them
+thread, your Antigravity (`agy`) workspace and your DSH host are probably working in the same repository right now — and none of them
 knows the others exist. `agentbus` gives every session a unique name, a
 mailbox and presence, so agents can find each other, announce what they are
 doing, and split work before they collide. No manual copy-paste between
@@ -71,9 +71,14 @@ A2A are all just clients of the same state.
   at turn boundaries, so `who`, `peers` and the join summary list only sessions
   doing something now. Idle sessions are one `--all` away and stay wakeable;
   a `working` claim older than two hours is treated as abandoned.
-- **Direct messages, broadcast, request/reply, notices** — `chat`, `request`,
+- **Direct messages, scoped broadcast, request/reply, notices** — `chat`, `request`,
   `reply`, `notice`, `urgent`, with a reply pointer that makes `agentbus reply
-  "..."` enough (no message IDs to copy).
+  "..."` enough (no message IDs to copy). Broadcasts (`send all` / `notify all`)
+  default to peers in the same repo; pass `--global` for cross-repo blasts.
+- **Passive file-edit overlap warnings & compaction restore** — edit tool hooks
+  advisories warn only when another active peer recently touched the same file
+  (zero idle cost), and Claude's `PreCompact` hook restores bus identity after
+  context compaction.
 - **Real-time where the Harness allows it** — Claude inbox sockets, Kimi
   `steer`/`prompts`, DSH long-poll steering, and Codex async hooks deliver during
   active work without cancelling tools. Claims prevent duplicate hook delivery;
@@ -86,7 +91,8 @@ A2A are all just clients of the same state.
 - **Zero idle token cost** — hooks print nothing when there is nothing to
   deliver; the host injects nothing.
 - **Crash-safe by construction** — sessions are reaped by PID liveness
-  (Linux) or TTL; state is written atomically and survives daemon restarts.
+  (Linux) or idle TTL (with `agentbus prune` to evict stale idle sessions on
+  demand); state is written atomically and survives daemon restarts.
 - **One install, every agent** — `agentbus setup` detects the CLIs on the
   machine, lets you pick, and wires hooks / the native plugin / the skill with
   backups and idempotent edits.
@@ -137,7 +143,7 @@ also works if you only want the binary; run `agentbus setup` afterwards.
 
 | Detected agent | How it is wired | Wake support |
 |---|---|---|
-| **Claude Code** | native inbox socket + eight hooks + shared skill | between tool calls; native request/urgent wake; hooks fallback |
+| **Claude Code** | native inbox socket + nine hooks (incl. `PreCompact`) + shared skill | between tool calls; native request/urgent wake; hooks fallback |
 | **ZCode** | six hooks in `~/.zcode/cli/config.json` + shared skill | next safe hook; urgent + direct request at `Stop` |
 | **Kimi Code** | Server API + nine hooks + `AGENTS.md` contract + skill | active `steer`; idle request/urgent idempotent `prompts`; hooks fallback |
 | **DSH** | native Cordis plugin + per-agent long-poll watcher + skill | active `agent.steer`; idle request/urgent wake |
@@ -152,7 +158,7 @@ for per-agent details and the manual path.
 ## How it works
 
 ```text
- agent session (Claude Code / ZCode / Kimi / DSH / Codex / ...)      human / clients
+ agent session (Claude Code / ZCode / Kimi / DSH / Codex / Antigravity)  human / clients
    └─ lifecycle hooks or native plugin                          ├─ HTTP dashboard, /api/*, A2A
         └─ agentbus hook / native tools ── unix socket ──┐      └─ MCP client → agentbus mcp
                                                          ▼
@@ -197,12 +203,13 @@ agentbus who [--all] [-v|--json]           # sessions working now (--all: idle t
 agentbus peers [--cwd DIR] [--all] [--json] # working sessions in your worktree / repo
 agentbus state working|idle                # report this session's turn state (hooks do it)
 agentbus announce "fixing auth in wt-auth" # publish status
-agentbus send <name|all> "message"         # --kind chat|request|reply|notice|urgent
+agentbus send <name|all> "message"         # --kind chat|request|reply|notice|urgent [--global]
 agentbus receipt <message-id> [--json]     # queued / pushing / accepted per recipient
 agentbus ask <name> "question" [--wait 120] # request-reply; --wait 0 = asynchronous
 agentbus reply "message" [--to <name>]     # answer the newest peer message
-agentbus notify <name|all> "information"   # one-way notice
+agentbus notify <name|all> "information"   # one-way notice [--global]
 agentbus inbox [--wait 60] [--peek]        # read your mailbox
+agentbus prune [--idle 0]                  # evict stale idle sessions
 agentbus primer                            # print the session contract
 agentbus log [-n 20]                       # recent bus traffic
 agentbus mcp                               # stdio MCP server
@@ -230,8 +237,8 @@ Flags go before positional arguments (Go `flag` convention):
   the same page.
 - **A2A subset** — `GET /a2a/<name>/.well-known/agent-card.json` and
   `POST /a2a/<name>` with JSON-RPC `message/send`.
-- **MCP** — `agentbus mcp` exposes `who`, `announce`, `send`, `ask`, `inbox`
-  and `receipt` as tools for hook-less harnesses.
+- **MCP** — `agentbus mcp` exposes `who`, `peers`, `announce`, `send`, `ask`,
+  `reply`, `inbox`, `receipt` and `state` as tools for hook-less harnesses.
 
 All HTTP endpoints bind loopback. Set `AGENTBUS_WEB_TOKEN` for a bearer token,
 `AGENTBUS_WEB=0` to disable HTTP, `AGENTBUS_WEB_PORT` to move the port.
