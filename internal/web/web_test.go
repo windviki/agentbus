@@ -1,23 +1,46 @@
 package web
 
 import (
+	"bytes"
+	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
+
+	"github.com/windviki/agentbus/internal/bus"
 )
 
+func newTestServer(t *testing.T, token string) (*server, *bus.Bus, *int) {
+	t.Helper()
+	b := bus.New(bus.Options{
+		Now:      func() time.Time { return time.Unix(1700000000, 0) },
+		PidAlive: func(int, string) bool { return true },
+	})
+	changes := 0
+	s := &server{
+		b:        b,
+		version:  "0.4.0-test",
+		started:  time.Now().Add(-5 * time.Second),
+		token:    token,
+		baseURL:  "http://127.0.0.1:8787",
+		onChange: func() { changes++ },
+	}
+	return s, b, &changes
+}
+
 // The dashboard fetches ./api/… relative to its own address so it works behind
-// code-server's /proxy/<port>/. code-server serves /proxy/<port> and
-// /proxy/<port>/ as the same page, and the server cannot tell the two apart;
-// opened without the trailing slash every call lands on /proxy/api/… and the
-// roster stays empty. The page has to move itself to the slashed address before
-// its first request.
+// reverse proxies like code-server's /proxy/<port>/ or /absproxy/<port>/.
+// Opened without a trailing slash, relative calls resolve against the parent
+// path, so the page moves itself to the slashed address before its first fetch.
 func TestIndexMovesProxiedAddressToTrailingSlash(t *testing.T) {
-	const pattern = `^(.*\/proxy\/)\d+$`
-	const guard = `if(/` + pattern + `/.test(location.pathname))location.replace(location.pathname+"/"+location.search+location.hash)`
+	const filePattern = `\.[^/]+$`
+	const guard = `if(!location.pathname.endsWith("/")&&!/` + filePattern + `/.test(location.pathname))location.replace(location.pathname+"/"+location.search+location.hash)`
 
 	rec := httptest.NewRecorder()
 	(&server{}).handleIndex(rec, httptest.NewRequest(http.MethodGet, "/", nil))
@@ -47,17 +70,17 @@ func TestIndexMovesProxiedAddressToTrailingSlash(t *testing.T) {
 		t.Fatal("an api call appears before the address guard")
 	}
 
-	// RE2 reads the pattern the same way the browser does: only a bare
-	// /proxy/<port> address matches; the slashed form, a direct loopback visit
-	// and deeper paths stay where they are.
-	re := regexp.MustCompile(pattern)
-	for _, path := range []string{"/proxy/8787", "/proxy/18787"} {
-		if !re.MatchString(path) {
+	fileRe := regexp.MustCompile(filePattern)
+	shouldRedirect := func(p string) bool {
+		return !strings.HasSuffix(p, "/") && !fileRe.MatchString(p)
+	}
+	for _, path := range []string{"/proxy/8787", "/proxy/18787", "/absproxy/8787", "/agentbus", "/v1.2/bus"} {
+		if !shouldRedirect(path) {
 			t.Errorf("%s should move to its slashed address", path)
 		}
 	}
-	for _, path := range []string{"/proxy/8787/", "/", "/proxy/8787/a2a/bob"} {
-		if re.MatchString(path) {
+	for _, path := range []string{"/", "/proxy/8787/", "/absproxy/8787/", "/index.html", "/proxy/8787/index.html"} {
+		if shouldRedirect(path) {
 			t.Errorf("%s must stay put", path)
 		}
 	}
@@ -70,5 +93,398 @@ func TestIndexIsServedOnlyAtRoot(t *testing.T) {
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("GET %s = %d, want 404", path, rec.Code)
 		}
+	}
+}
+
+func TestIndexDashboardFixes(t *testing.T) {
+	page := string(indexHTML)
+	if !strings.Contains(page, "function deleteMessage(") {
+		t.Fatal("index.html is missing function deleteMessage")
+	}
+	if strings.Contains(page, "function compose(") {
+		t.Fatal("dead code function compose should be removed from index.html")
+	}
+	if !strings.Contains(page, "antigravity:") {
+		t.Fatal("antigravity missing from AGENT_HUES")
+	}
+	if !strings.Contains(page, "Antigravity") {
+		t.Fatal("Antigravity missing from empty-state harness list")
+	}
+	if !strings.Contains(page, `id="workingOnly"`) {
+		t.Fatal("working-only sidebar filter toggle missing")
+	}
+	start := strings.Index(page, "function renderComposer()")
+	if start < 0 {
+		t.Fatal("renderComposer missing from index.html")
+	}
+	composerEnd := strings.Index(page[start:], "\n}")
+	if composerEnd < 0 {
+		t.Fatal("renderComposer end not found")
+	}
+	composerFn := page[start : start+composerEnd]
+	if strings.Contains(composerFn, `=== "reply"`) {
+		t.Fatal("renderComposer must not reset user-selected reply kind on 2s poll")
+	}
+}
+
+func TestHandleState(t *testing.T) {
+	s, b, _ := newTestServer(t, "")
+	if _, _, err := b.Register("sid:a", "alice", "antigravity", "/repo", "main", 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := b.Send("user-web", "alice", "hello", bus.KindChat, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	h := s.handler()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/state", nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /api/state = %d, want 405", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/state", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/state = %d, want 200", rec.Code)
+	}
+	var got stateDTO
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal state: %v", err)
+	}
+	if !got.OK || got.Version != "0.4.0-test" || len(got.Sessions) != 1 || len(got.Messages) != 1 {
+		t.Fatalf("unexpected state: %+v", got)
+	}
+	if len(got.Unread) != 1 {
+		t.Fatalf("expected 1 unread entry, got %+v", got.Unread)
+	}
+}
+
+func TestHandleSendAndDelete(t *testing.T) {
+	s, b, changes := newTestServer(t, "")
+	if _, _, err := b.Register("sid:a", "alice", "claude-code", "/repo", "main", 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	h := s.handler()
+
+	// Send a message.
+	req := httptest.NewRequest(http.MethodPost, "/api/send", strings.NewReader(`{"to":"alice","body":"ping","kind":"request"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/send = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	var sendResp struct {
+		OK         bool   `json:"ok"`
+		MessageID  string `json:"messageId"`
+		Recipients int    `json:"recipients"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &sendResp); err != nil {
+		t.Fatal(err)
+	}
+	if !sendResp.OK || sendResp.MessageID == "" || sendResp.Recipients != 1 {
+		t.Fatalf("unexpected send response: %+v", sendResp)
+	}
+	if *changes != 1 {
+		t.Fatalf("onChange = %d, want 1", *changes)
+	}
+
+	// Delete the still-unread message.
+	delReq := httptest.NewRequest(http.MethodPost, "/api/delete", strings.NewReader(`{"messageId":"`+sendResp.MessageID+`"}`))
+	delReq.Header.Set("Content-Type", "application/json")
+	delRec := httptest.NewRecorder()
+	h.ServeHTTP(delRec, delReq)
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/delete = %d (%s), want 200", delRec.Code, delRec.Body.String())
+	}
+	var delResp struct {
+		OK      bool `json:"ok"`
+		Deleted int  `json:"deleted"`
+	}
+	if err := json.Unmarshal(delRec.Body.Bytes(), &delResp); err != nil {
+		t.Fatal(err)
+	}
+	if !delResp.OK || delResp.Deleted != 1 {
+		t.Fatalf("unexpected delete response: %+v", delResp)
+	}
+	if *changes != 2 {
+		t.Fatalf("onChange = %d, want 2", *changes)
+	}
+
+	// Deleting again (no longer unread) must return 409 Conflict.
+	delReq2 := httptest.NewRequest(http.MethodPost, "/api/delete", strings.NewReader(`{"messageId":"`+sendResp.MessageID+`"}`))
+	delReq2.Header.Set("Content-Type", "application/json")
+	delRec2 := httptest.NewRecorder()
+	h.ServeHTTP(delRec2, delReq2)
+	if delRec2.Code != http.StatusConflict {
+		t.Fatalf("second POST /api/delete = %d (%s), want 409", delRec2.Code, delRec2.Body.String())
+	}
+}
+
+func TestMutatingPostHardening(t *testing.T) {
+	s, b, _ := newTestServer(t, "")
+	if _, _, err := b.Register("sid:a", "alice", "claude-code", "/repo", "main", 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	h := s.handler()
+
+	a2aBody := `{"jsonrpc":"2.0","id":1,"method":"message/send","params":{"message":{"parts":[{"kind":"text","text":"hi"}]}}}`
+	endpoints := []struct {
+		path string
+		body string
+	}{
+		{"/api/send", `{"to":"alice","body":"msg1"}`},
+		{"/api/delete", `{"messageId":"m-999"}`},
+		{"/a2a/alice", a2aBody},
+	}
+
+	for _, ep := range endpoints {
+		// Cross-origin request rejected with 403.
+		req := httptest.NewRequest(http.MethodPost, ep.path, strings.NewReader(ep.body))
+		req.Host = "127.0.0.1:8787"
+		req.Header.Set("Origin", "https://evil.example")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("POST %s with evil Origin = %d, want 403", ep.path, rec.Code)
+		}
+
+		// Null origin rejected with 403.
+		req = httptest.NewRequest(http.MethodPost, ep.path, strings.NewReader(ep.body))
+		req.Header.Set("Origin", "null")
+		req.Header.Set("Content-Type", "application/json")
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("POST %s with null Origin = %d, want 403", ep.path, rec.Code)
+		}
+
+		// Form/text no-cors Content-Type rejected with 415.
+		for _, ct := range []string{"", "text/plain", "application/x-www-form-urlencoded"} {
+			req = httptest.NewRequest(http.MethodPost, ep.path, strings.NewReader(ep.body))
+			if ct != "" {
+				req.Header.Set("Content-Type", ct)
+			}
+			rec = httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusUnsupportedMediaType {
+				t.Errorf("POST %s with Content-Type %q = %d, want 415", ep.path, ct, rec.Code)
+			}
+		}
+
+		// Oversized valid JSON body (> 1 MiB) rejected with 413.
+		big := append([]byte(`{"body":"`), bytes.Repeat([]byte("a"), maxPostBodyBytes+64)...)
+		big = append(big, []byte(`"}`)...)
+		req = httptest.NewRequest(http.MethodPost, ep.path, bytes.NewReader(big))
+		req.Header.Set("Content-Type", "application/json")
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusRequestEntityTooLarge {
+			t.Errorf("POST %s with oversized body = %d, want 413", ep.path, rec.Code)
+		}
+	}
+
+	// Valid origins: localhost, same-host, and X-Forwarded-Host with charset param.
+	validCases := []struct {
+		name   string
+		origin string
+		host   string
+		xfh    string
+		body   string
+	}{
+		{"localhost", "http://localhost:8787", "127.0.0.1:8787", "", `{"to":"alice","body":"from-localhost"}`},
+		{"same-host", "https://ide.example.com", "ide.example.com", "", `{"to":"alice","body":"from-same-host"}`},
+		{"forwarded-host", "https://proxy.example.com", "127.0.0.1:8787", "proxy.example.com, internal", `{"to":"alice","body":"from-proxy"}`},
+	}
+	for _, tc := range validCases {
+		req := httptest.NewRequest(http.MethodPost, "/api/send", strings.NewReader(tc.body))
+		req.Host = tc.host
+		req.Header.Set("Origin", tc.origin)
+		if tc.xfh != "" {
+			req.Header.Set("X-Forwarded-Host", tc.xfh)
+		}
+		req.Header.Set("Content-Type", "application/json; charset=utf-8")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Errorf("%s: POST /api/send = %d (%s), want 200", tc.name, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestGuardAuth(t *testing.T) {
+	s, _, _ := newTestServer(t, "secret-token")
+	h := s.handler()
+
+	// Unauthenticated and wrong token must get 401.
+	for _, req := range []*http.Request{
+		httptest.NewRequest(http.MethodGet, "/api/state", nil),
+		func() *http.Request {
+			r := httptest.NewRequest(http.MethodGet, "/api/state", nil)
+			r.Header.Set("Authorization", "Bearer wrong")
+			return r
+		}(),
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("unauthorized request got %d, want 401", rec.Code)
+		}
+	}
+
+	// All three supported token transports succeed.
+	authReqs := []*http.Request{
+		func() *http.Request {
+			r := httptest.NewRequest(http.MethodGet, "/api/state", nil)
+			r.Header.Set("Authorization", "Bearer secret-token")
+			return r
+		}(),
+		func() *http.Request {
+			r := httptest.NewRequest(http.MethodGet, "/api/state", nil)
+			r.Header.Set("X-Agentbus-Token", "secret-token")
+			return r
+		}(),
+		httptest.NewRequest(http.MethodGet, "/api/state?token=secret-token", nil),
+	}
+	for i, req := range authReqs {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Errorf("auth case %d: got %d, want 200", i, rec.Code)
+		}
+	}
+}
+
+func TestA2AEndpoints(t *testing.T) {
+	s, b, _ := newTestServer(t, "")
+	if _, _, err := b.Register("sid:b", "bob", "kimi", "/repo", "main", 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	h := s.handler()
+
+	// Root agent card.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/.well-known/agent-card.json", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("root agent card = %d, want 200", rec.Code)
+	}
+
+	// Per-session agent card.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/a2a/bob/.well-known/agent-card.json", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bob agent card = %d, want 200", rec.Code)
+	}
+
+	// Unknown session returns 404.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/a2a/ghost/.well-known/agent-card.json", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown session card = %d, want 404", rec.Code)
+	}
+
+	// JSON-RPC message/send returns result.messageId and no duplicate result.jsonrpc.
+	rpcReq := httptest.NewRequest(http.MethodPost, "/a2a/bob", strings.NewReader(`{
+		"jsonrpc":"2.0",
+		"id":"req-1",
+		"method":"message/send",
+		"params":{"message":{"parts":[{"kind":"text","text":"hello via a2a"}]}}
+	}`))
+	rpcReq.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, rpcReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /a2a/bob = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	var rpcResp struct {
+		JSONRPC string         `json:"jsonrpc"`
+		ID      string         `json:"id"`
+		Result  map[string]any `json:"result"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &rpcResp); err != nil {
+		t.Fatal(err)
+	}
+	if rpcResp.JSONRPC != "2.0" || rpcResp.ID != "req-1" {
+		t.Fatalf("unexpected rpc envelope: %+v", rpcResp)
+	}
+	if _, hasDup := rpcResp.Result["jsonrpc"]; hasDup {
+		t.Fatalf("result must not contain duplicate jsonrpc key: %+v", rpcResp.Result)
+	}
+	if _, hasOldID := rpcResp.Result["id"]; hasOldID {
+		t.Fatalf("result must use messageId instead of id: %+v", rpcResp.Result)
+	}
+	if msgID, ok := rpcResp.Result["messageId"].(string); !ok || msgID == "" {
+		t.Fatalf("result.messageId missing: %+v", rpcResp.Result)
+	}
+
+	// Unsupported method returns JSON-RPC error -32601.
+	badMethod := httptest.NewRequest(http.MethodPost, "/a2a/bob", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tasks/get"}`))
+	badMethod.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, badMethod)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unsupported method status = %d, want 200", rec.Code)
+	}
+	var errOut struct {
+		Error struct {
+			Code int `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &errOut); err != nil {
+		t.Fatal(err)
+	}
+	if errOut.Error.Code != -32601 {
+		t.Fatalf("error code = %d, want -32601", errOut.Error.Code)
+	}
+}
+
+func startTestHTTPServer(t *testing.T, token string) (port string) {
+	t.Helper()
+	s, _, _ := newTestServer(t, token)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: s.handler()}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	_, p, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestServeHTTPCheck(t *testing.T) {
+	// Without token.
+	portNoTok := startTestHTTPServer(t, "")
+	t.Setenv("AGENTBUS_WEB", "")
+	t.Setenv("AGENTBUS_WEB_PORT", portNoTok)
+	t.Setenv("AGENTBUS_WEB_TOKEN", "")
+	if !ServeHTTPCheck() {
+		t.Fatal("ServeHTTPCheck() without token = false, want true")
+	}
+
+	// With token configured on server and in env.
+	portTok := startTestHTTPServer(t, "tok-123")
+	t.Setenv("AGENTBUS_WEB_PORT", portTok)
+	t.Setenv("AGENTBUS_WEB_TOKEN", "tok-123")
+	if !ServeHTTPCheck() {
+		t.Fatal("ServeHTTPCheck() with matching AGENTBUS_WEB_TOKEN = false, want true")
+	}
+
+	// With mismatched token.
+	t.Setenv("AGENTBUS_WEB_TOKEN", "wrong-tok")
+	if ServeHTTPCheck() {
+		t.Fatal("ServeHTTPCheck() with wrong AGENTBUS_WEB_TOKEN = true, want false")
+	}
+
+	// Disabled web server.
+	t.Setenv("AGENTBUS_WEB", "0")
+	t.Setenv("AGENTBUS_WEB_PORT", strconv.Itoa(8787))
+	if ServeHTTPCheck() {
+		t.Fatal("ServeHTTPCheck() with AGENTBUS_WEB=0 = true, want false")
 	}
 }

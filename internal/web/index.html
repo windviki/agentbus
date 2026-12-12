@@ -6,11 +6,12 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0f14'/%3E%3Cpath d='M8 11h16M8 16h10M8 21h13' stroke='%235aa2ff' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
 <title>agentbus</title>
 <script>
-// code-server answers /proxy/<port> and /proxy/<port>/ with the same page, but
-// everything below fetches ./api/… relative to the page address: opened without
-// the trailing slash those calls land on /proxy/api/…. Move to the slashed
-// address first (query and hash kept).
-if(/^(.*\/proxy\/)\d+$/.test(location.pathname))location.replace(location.pathname+"/"+location.search+location.hash)
+// Reverse proxies (such as code-server's /proxy/<port> or /absproxy/<port>)
+// may serve the dashboard without a trailing slash, while everything below
+// fetches ./api/… relative to the page address. Move to the slashed address
+// first (query and hash kept) unless the path already ends with "/" or looks
+// like a file with an extension.
+if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))location.replace(location.pathname+"/"+location.search+location.hash)
 </script>
 <style>
   :root {
@@ -101,7 +102,20 @@ if(/^(.*\/proxy\/)\d+$/.test(location.pathname))location.replace(location.pathna
   }
   .sidebar-head h2 { margin: 0; font-size: 12px; letter-spacing: 1.1px; text-transform: uppercase; color: var(--dim); font-weight: 700; }
   .sidebar-head .count { color: var(--dim2); font-size: 11px; font-weight: 400; letter-spacing: 0; text-transform: none; }
-  .live-dot { margin-left: auto; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 4px rgba(97,213,155,.1); }
+  .sidebar-toggle {
+    margin-left: auto; background: transparent; color: var(--dim);
+    border: 1px solid var(--line); border-radius: 999px;
+    padding: 2px 9px; font-size: 10.5px; line-height: 1.5; white-space: nowrap;
+  }
+  .sidebar-toggle:hover { border-color: var(--line2); color: var(--fg); }
+  .sidebar-toggle.on { background: rgba(97,213,155,.12); border-color: rgba(97,213,155,.45); color: var(--ok); }
+  .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 4px rgba(97,213,155,.1); flex: 0 0 auto; }
+  .idle-banner {
+    width: 100%; margin-top: 8px; padding: 7px 10px; border-radius: 10px;
+    border: 1px dashed var(--line2); background: transparent; color: var(--dim2);
+    font-size: 11px; text-align: center;
+  }
+  .idle-banner:hover { color: var(--fg); border-color: var(--acc); }
   #roster { flex: 1; overflow-y: auto; padding: 8px 10px 12px; }
 
   .conv {
@@ -387,6 +401,7 @@ if(/^(.*\/proxy\/)\d+$/.test(location.pathname))location.replace(location.pathna
   <aside class="panel sidebar">
     <div class="sidebar-head">
       <h2>会话 <span class="count" id="rosterCount"></span></h2>
+      <button id="workingOnly" class="sidebar-toggle" type="button" title="仅显示正在工作的会话">仅进行中</button>
       <span class="live-dot" title="在线"></span>
     </div>
     <div id="roster"><div class="empty">…</div></div>
@@ -482,6 +497,8 @@ let pendingBySession = new Map();
 let unreadByMsg = new Map(); // messageId -> [sessionName...] still unread
 let receiptsByMsg = new Map(); // messageId -> {sessionName: delivery receipt}
 let groups = [];
+let workingOnly = false;
+try { workingOnly = localStorage.getItem("ab-working-only") === "1"; } catch (e) {}
 let deleting = new Set();
 let targetSig = "";
 let sending = false;
@@ -601,7 +618,7 @@ function analyze() {
 
 /* ---- avatars ------------------------------------------------------------- */
 const AVATAR_HUES = [212, 158, 28, 280, 342, 190, 48, 320, 120, 250];
-const AGENT_HUES = { "claude-code": 18, zcode: 282, kimi: 158, dsh: 212, opencode: 290, codex: 205 };
+const AGENT_HUES = { "claude-code": 18, zcode: 282, kimi: 158, dsh: 212, opencode: 290, codex: 205, antigravity: 336 };
 function hashNum(name) {
   let h = 0;
   for (const ch of String(name)) h = (h * 31 + ch.codePointAt(0)) >>> 0;
@@ -646,9 +663,14 @@ function renderSidebar() {
   const pendingTotal = pendingDirect.length + pendingHuman.length;
   const total = state.sessions.length;
   const working = state.sessions.filter((s) => s.working).length;
+  const idle = total - working;
   $("rosterCount").textContent = total
-    ? (working ? `${working} 进行中 · ${total} 在线` : `${total} 空闲`)
+    ? `${working}/${total} 进行中`
     : "暂无在线";
+  const toggleBtn = $("workingOnly");
+  toggleBtn.classList.toggle("on", workingOnly);
+  toggleBtn.setAttribute("aria-pressed", workingOnly ? "true" : "false");
+  toggleBtn.textContent = workingOnly ? `仅进行中 ${working}/${total}` : "仅进行中";
   const allLast = state.messages.length ? state.messages[state.messages.length - 1] : null;
   let html = `
     <button class="conv ${view === "all" ? "active" : ""}" data-open="all" type="button">
@@ -659,22 +681,40 @@ function renderSidebar() {
       </span>
     </button>`;
   if (!state.sessions.length) {
-    html += `<div class="empty"><b>还没有在线会话</b>启动一个 agent 会话后会自动出现在这里<small>agentbus 会自动注册本地 Claude Code / ZCode / Kimi / DSH / Codex</small></div>`;
+    html += `<div class="empty"><b>还没有在线会话</b>启动一个 agent 会话后会自动出现在这里<small>agentbus 会自动注册本地 Claude Code / ZCode / Kimi / DSH / Codex / Antigravity</small></div>`;
     el.innerHTML = html;
     el.scrollTop = prevScroll;
     return;
   }
+  let shownSessions = 0;
   for (const g of groups) {
-    html += `<div class="ws">
-      <div class="ws-head"><span class="ws-name">${esc(g.label)}</span><span class="ws-kind">${g.repo ? "repo" : "dir"}</span><span class="ws-count">${g.sessions.length}</span></div>
-      <div class="ws-path">${esc(shortPath(g.repo || g.path))}</div>`;
+    const visibleWts = [];
+    let groupCount = 0;
     for (const wt of g.wts) {
-      if (g.wts.length > 1) {
+      const list = workingOnly ? wt.sessions.filter((s) => s.working) : wt.sessions;
+      if (list.length) {
+        visibleWts.push({ cwd: wt.cwd, branch: wt.branch, sessions: list });
+        groupCount += list.length;
+      }
+    }
+    if (!groupCount) continue;
+    shownSessions += groupCount;
+    html += `<div class="ws">
+      <div class="ws-head"><span class="ws-name">${esc(g.label)}</span><span class="ws-kind">${g.repo ? "repo" : "dir"}</span><span class="ws-count">${groupCount}</span></div>
+      <div class="ws-path">${esc(shortPath(g.repo || g.path))}</div>`;
+    for (const wt of visibleWts) {
+      if (visibleWts.length > 1) {
         html += `<div class="wt-head"><span class="branch">${esc(wt.branch || "HEAD")}</span><span class="path">${esc(shortPath(wt.cwd))}</span></div>`;
       }
-      for (const s of wt.sessions) html += memberRow(s, g.wts.length === 1);
+      for (const s of wt.sessions) html += memberRow(s, visibleWts.length === 1);
     }
     html += `</div>`;
+  }
+  if (workingOnly && shownSessions === 0) {
+    html += `<div class="empty"><b>当前没有进行中的会话</b>${idle} 个空闲会话已隐藏<small>点击下方按钮查看全部会话</small></div>`;
+  }
+  if (workingOnly && idle > 0) {
+    html += `<button class="idle-banner" data-act="show-all-sessions" type="button">已隐藏 ${idle} 个空闲会话 · 显示全部 (${total})</button>`;
   }
   el.innerHTML = html;
   el.scrollTop = prevScroll;
@@ -786,8 +826,9 @@ function renderFeed() {
   const el = $("feed");
   const msgs = visibleMessages();
   const key = view + "|" + filter;
+  const deliveredList = msgs.map((m) => deliveryState(m));
   const signature = key + "|" + state.sessions.map((s) => s.name).join(",") + "|" +
-    msgs.map((m) => `${m.messageId}:${unreadCount(m)}:${isPendingReq(m) ? 1 : 0}:${deliveryState(m)}`).join(",");
+    msgs.map((m, i) => `${m.messageId}:${unreadCount(m)}:${isPendingReq(m) ? 1 : 0}:${deliveredList[i]}`).join(",");
   if (signature === feedSig && feedInit) {
     toggleJump();
     return;
@@ -811,7 +852,8 @@ function renderFeed() {
   let prevDay = "";
   let prevFrom = "";
   let prevTs = 0;
-  for (const m of msgs) {
+  for (let i = 0; i < msgs.length; i++) {
+    const m = msgs[i];
     const dk = dayKey(m.ts);
     if (dk !== prevDay) {
       html += `<div class="day"><span>${dayLabel(m.ts)}</span></div>`;
@@ -819,7 +861,7 @@ function renderFeed() {
       prevFrom = "";
     }
     const cont = prevFrom === m.from && m.ts - prevTs < 300 && !isPendingReq(m);
-    html += messageHTML(m, cont);
+    html += messageHTML(m, cont, deliveredList[i]);
     prevFrom = m.from;
     prevTs = m.ts;
   }
@@ -833,7 +875,7 @@ function renderFeed() {
   toggleJump();
 }
 
-function messageHTML(m, cont) {
+function messageHTML(m, cont, delivered) {
   const mine = isHuman(m.from);
   const pending = isPendingReq(m);
   const broadcast = m.to === "all";
@@ -845,7 +887,7 @@ function messageHTML(m, cont) {
     ? `<span class="aud-pill">广播</span>`
     : (view === "all" || m.from === view ? `<span class="msg-dest">→ ${esc(humanName(m.to))}</span>` : "");
   const state = reqState(m);
-  const delivered = deliveryState(m);
+  if (delivered === undefined) delivered = deliveryState(m);
   const acts = `
     <div class="msg-actions">
       ${!mine && liveByName.has(m.from) ? `<button data-act="reply" data-id="${escA(m.messageId)}" data-from="${escA(m.from)}" title="回复 ${escA(m.from)}">↩ 回复</button>` : ""}
@@ -958,7 +1000,7 @@ function updateHint() {
 function renderComposer() {
   renderTargets();
   if (replyTo) $("kind").value = "reply";
-  else if (!$("kind").value || $("kind").value === "reply") $("kind").value = "chat";
+  else if (!$("kind").value) $("kind").value = "chat";
   $("body").placeholder = view === "all"
     ? "广播给所有在线会话…  Enter 发送，Shift+Enter 换行"
     : `发送给 ${view}…  Enter 发送，Shift+Enter 换行`;
@@ -989,16 +1031,6 @@ function openView(name, focus) {
   if (focus) $("body").focus();
 }
 
-function compose(name, kind) {
-  view = name === "all" ? "all" : name;
-  selected = name || "all";
-  $("kind").value = kind || "chat";
-  if (kind !== "reply") clearReply();
-  renderAll();
-  updateHint();
-  $("body").focus();
-}
-
 function startReply(id, from) {
   if (!liveByName.has(from)) { setNote("对方已离线，无法回复", false); return; }
   replyTo = id;
@@ -1013,9 +1045,29 @@ function startReply(id, from) {
 }
 
 function clearReply() {
+  const had = !!replyTo;
   replyTo = null;
   replyFrom = "";
   $("replybar").classList.add("hidden");
+  if (had && $("kind").value === "reply") $("kind").value = "chat";
+}
+
+async function deleteMessage(id) {
+  if (!id || deleting.has(id)) return;
+  deleting.add(id);
+  try {
+    const r = await api("delete", { method: "POST", body: JSON.stringify({ messageId: id }) });
+    if (!r || !r.ok) {
+      setNote("删除失败：" + ((r && r.error) || "unknown error"), false);
+    } else {
+      setNote(`已删除未读消息（${r.deleted || 0} 条收件箱）`, true);
+      await refresh();
+    }
+  } catch (e) {
+    if (!e || e.message !== "unauth") setNote("删除失败：网络/权限错误", false);
+  } finally {
+    deleting.delete(id);
+  }
 }
 
 async function send() {
@@ -1078,7 +1130,15 @@ async function refresh() {
 }
 
 // -- events -----------------------------------------------------------------
+function setWorkingOnly(next) {
+  workingOnly = !!next;
+  try { localStorage.setItem("ab-working-only", workingOnly ? "1" : "0"); } catch (e) {}
+  renderSidebar();
+}
+$("workingOnly").addEventListener("click", () => setWorkingOnly(!workingOnly));
 $("roster").addEventListener("click", (e) => {
+  const showAll = e.target.closest("[data-act='show-all-sessions']");
+  if (showAll) { setWorkingOnly(false); return; }
   const b = e.target.closest("[data-open]");
   if (b) openView(b.dataset.open, false);
 });

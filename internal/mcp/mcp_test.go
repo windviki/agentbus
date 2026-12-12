@@ -1,0 +1,660 @@
+package mcp
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/windviki/agentbus/internal/bus"
+	"github.com/windviki/agentbus/internal/client"
+	"github.com/windviki/agentbus/internal/procinfo"
+	"github.com/windviki/agentbus/internal/proto"
+)
+
+func envLookup(m map[string]string) func(string) string {
+	return func(k string) string { return m[k] }
+}
+
+func TestResolveIdentityPrecedence(t *testing.T) {
+	noProc := func() procinfo.Agent { return procinfo.Agent{} }
+	agyMislabeledProc := func() procinfo.Agent { return procinfo.Agent{Pid: 4242, Start: "999", Label: "dsh"} }
+	pidFn := func() int { return 7777 }
+
+	cases := []struct {
+		name      string
+		env       map[string]string
+		detect    func() procinfo.Agent
+		wantKey   string
+		wantLabel string
+		wantPid   int
+	}{
+		{
+			name: "AGENTBUS_SESSION_ID wins over everything and avoids double sid prefix",
+			env: map[string]string{
+				"AGENTBUS_SESSION_ID":         "sid:explicit-1",
+				"ANTIGRAVITY_AGENT":           "1",
+				"ANTIGRAVITY_CONVERSATION_ID": "agy-1",
+				"CLAUDE_CODE_SESSION_ID":      "cc-1",
+			},
+			detect:    noProc,
+			wantKey:   "sid:explicit-1",
+			wantLabel: "mcp",
+			wantPid:   0,
+		},
+		{
+			name: "Antigravity with ANTIGRAVITY_AGENT=1 beats inherited CLAUDE_* and mislabeled procinfo",
+			env: map[string]string{
+				"ANTIGRAVITY_AGENT":           "1",
+				"ANTIGRAVITY_CONVERSATION_ID": "conv-abc",
+				"CLAUDE_CODE_SESSION_ID":      "stale-cc",
+				"CLAUDE_SESSION_ID":           "stale-claude",
+			},
+			detect:    agyMislabeledProc,
+			wantKey:   "sid:conv-abc",
+			wantLabel: "antigravity",
+			wantPid:   4242,
+		},
+		{
+			name: "Antigravity with ANTIGRAVITY_LS_ADDRESS beats inherited CLAUDE_SESSION_ID",
+			env: map[string]string{
+				"ANTIGRAVITY_LS_ADDRESS":      "127.0.0.1:41234",
+				"ANTIGRAVITY_CONVERSATION_ID": "conv-ls",
+				"CLAUDE_SESSION_ID":           "stale-claude",
+			},
+			detect:    noProc,
+			wantKey:   "sid:conv-ls",
+			wantLabel: "antigravity",
+			wantPid:   0,
+		},
+		{
+			name: "Inactive ANTIGRAVITY_CONVERSATION_ID yields to CLAUDE_CODE_SESSION_ID",
+			env: map[string]string{
+				"ANTIGRAVITY_CONVERSATION_ID": "stale-agy",
+				"CLAUDE_CODE_SESSION_ID":      "cc-active",
+				"CLAUDE_SESSION_ID":           "claude-older",
+			},
+			detect:    noProc,
+			wantKey:   "sid:cc-active",
+			wantLabel: "claude-code",
+			wantPid:   0,
+		},
+		{
+			name: "CLAUDE_SESSION_ID beats ZCODE_SESSION_ID and KIMI_SESSION_ID",
+			env: map[string]string{
+				"CLAUDE_SESSION_ID": "claude-1",
+				"ZCODE_SESSION_ID":  "zcode-1",
+				"KIMI_SESSION_ID":   "kimi-1",
+			},
+			detect:    noProc,
+			wantKey:   "sid:claude-1",
+			wantLabel: "claude-code",
+			wantPid:   0,
+		},
+		{
+			name: "ZCODE_SESSION_ID beats KIMI_SESSION_ID",
+			env: map[string]string{
+				"ZCODE_SESSION_ID": "zcode-1",
+				"KIMI_SESSION_ID":  "kimi-1",
+			},
+			detect:    noProc,
+			wantKey:   "sid:zcode-1",
+			wantLabel: "zcode",
+			wantPid:   0,
+		},
+		{
+			name: "KIMI_SESSION_ID resolves kimi",
+			env: map[string]string{
+				"KIMI_SESSION_ID": "kimi-1",
+			},
+			detect:    noProc,
+			wantKey:   "sid:kimi-1",
+			wantLabel: "kimi",
+			wantPid:   0,
+		},
+		{
+			name:      "procinfo fallback when no env vars set",
+			env:       map[string]string{},
+			detect:    func() procinfo.Agent { return procinfo.Agent{Pid: 1234, Start: "5678", Label: "codex"} },
+			wantKey:   "pid:1234:5678",
+			wantLabel: "codex",
+			wantPid:   1234,
+		},
+		{
+			name:      "non-Linux/standalone fallback uses sid:mcp-<pid> with Pid=0",
+			env:       map[string]string{},
+			detect:    noProc,
+			wantKey:   "sid:mcp-7777",
+			wantLabel: "mcp",
+			wantPid:   0,
+		},
+		{
+			name: "AGENTBUS_AGENT overrides detected label",
+			env: map[string]string{
+				"AGENTBUS_AGENT": "custom-harness",
+			},
+			detect:    noProc,
+			wantKey:   "sid:mcp-7777",
+			wantLabel: "custom-harness",
+			wantPid:   0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := resolveIdentity(envLookup(tc.env), tc.detect, pidFn)
+			if got.key != tc.wantKey || got.label != tc.wantLabel || got.pid != tc.wantPid {
+				t.Fatalf("resolveIdentity = %+v, want key=%q label=%q pid=%d", got, tc.wantKey, tc.wantLabel, tc.wantPid)
+			}
+		})
+	}
+}
+
+func startTestBusServer(t *testing.T) (home string, b *bus.Bus) {
+	t.Helper()
+	home = t.TempDir()
+	b = bus.New(bus.Options{
+		Now:      time.Now,
+		PidAlive: func(int, string) bool { return true },
+	})
+	sock := client.SocketPath(home)
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = ln.Close()
+		_ = os.Remove(sock)
+	})
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go handleTestConn(conn, b)
+		}
+	}()
+	return home, b
+}
+
+func handleTestConn(conn net.Conn, b *bus.Bus) {
+	defer conn.Close()
+	sc := bufio.NewScanner(conn)
+	sc.Buffer(make([]byte, 0, 64*1024), 256*1024)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var req proto.Request
+		if err := json.Unmarshal([]byte(line), &req); err != nil {
+			writeTestResp(conn, proto.Response{Error: err.Error()})
+			continue
+		}
+		writeTestResp(conn, dispatchTestBus(b, &req))
+	}
+}
+
+func writeTestResp(conn net.Conn, resp proto.Response) {
+	data, _ := json.Marshal(resp)
+	_, _ = conn.Write(append(data, '\n'))
+}
+
+func dispatchTestBus(b *bus.Bus, r *proto.Request) proto.Response {
+	resp := proto.Response{Ok: true}
+	switch r.Op {
+	case "ping":
+		resp.Version = "test"
+	case "register":
+		sess, renamed, err := b.Register(r.ID, r.Want, r.Agent, r.Cwd, r.Branch, r.Pid, r.PidStart)
+		if err != nil {
+			return proto.Response{Error: err.Error()}
+		}
+		b.SetRepo(r.ID, r.Repo)
+		if r.State != "" {
+			if _, err := b.SetState(r.ID, r.State); err != nil {
+				return proto.Response{Error: err.Error()}
+			}
+		}
+		resp.Name, resp.RenamedFrom, resp.Agent = sess.Name, renamed, sess.Agent
+	case "announce":
+		sess, err := b.Announce(r.ID, r.Status)
+		if err != nil {
+			return proto.Response{Error: err.Error()}
+		}
+		resp.Name = sess.Name
+	case "state":
+		sess, err := b.SetState(r.ID, r.State)
+		if err != nil {
+			return proto.Response{Error: err.Error()}
+		}
+		resp.Name = sess.Name
+	case "who":
+		resp.Sessions = b.Who()
+	case "send":
+		from := r.From
+		if r.ID != "" {
+			if name, ok := b.NameOf(r.ID); ok {
+				from = name
+			}
+		}
+		if from == "" {
+			from = "user"
+		}
+		m, n, dup, err := b.Send(from, r.To, r.Body, r.Kind, r.ReplyTo)
+		if err != nil {
+			return proto.Response{Error: err.Error()}
+		}
+		resp.MsgID, resp.Recipients, resp.Dup = m.ID, n, dup
+	case "ask":
+		name, ok := b.NameOf(r.ID)
+		if !ok {
+			return proto.Response{Error: "unknown session"}
+		}
+		m, _, _, err := b.Send(name, r.To, r.Body, bus.KindRequest, "")
+		if err != nil {
+			return proto.Response{Error: err.Error()}
+		}
+		resp.MsgID = m.ID
+		if r.WaitMs > 0 {
+			if reply, got, _ := b.TakeReply(r.ID, m.To, m.ID, time.Duration(r.WaitMs)*time.Millisecond); got {
+				resp.Messages = []bus.Msg{reply}
+			}
+		}
+	case "reply":
+		name, ok := b.NameOf(r.ID)
+		if !ok {
+			return proto.Response{Error: "unknown session"}
+		}
+		last, ok := b.LastPeer(r.ID, r.To)
+		if !ok {
+			return proto.Response{Error: "no recent peer message to reply to"}
+		}
+		m, _, _, err := b.Send(name, last.From, r.Body, bus.KindReply, last.ID)
+		if err != nil {
+			return proto.Response{Error: err.Error()}
+		}
+		resp.MsgID, resp.Peer = m.ID, last.From
+	case "poll":
+		ack := true
+		if r.Ack != nil {
+			ack = *r.Ack
+		}
+		msgs, name, err := b.PollWithOptions(r.ID, bus.PollOptions{Ack: ack, Wait: time.Duration(r.WaitMs) * time.Millisecond})
+		if err != nil {
+			return proto.Response{Error: err.Error()}
+		}
+		resp.Messages, resp.Name = msgs, name
+	case "receipt":
+		resp.Receipts = b.Receipts(r.MsgID)
+	case "mine":
+		mine, name, err := b.Mine(r.ID)
+		if err != nil {
+			return proto.Response{Error: err.Error()}
+		}
+		resp.Mine, resp.Name = mine, name
+	case "log":
+		resp.Recent = b.Log(r.N)
+	case "leave":
+		if !b.Leave(r.ID) {
+			return proto.Response{Error: "unknown session"}
+		}
+	default:
+		return proto.Response{Error: "unknown op " + r.Op}
+	}
+	return resp
+}
+
+type rpcResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  json.RawMessage `json:"result"`
+	Error   *struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+func runRPC(t *testing.T, r *runner, reqs ...string) []rpcResponse {
+	t.Helper()
+	var in bytes.Buffer
+	for _, line := range reqs {
+		in.WriteString(line)
+		in.WriteByte('\n')
+	}
+	var out bytes.Buffer
+	if err := r.run(&in, &out); err != nil {
+		t.Fatalf("runner.run error: %v", err)
+	}
+	var resps []rpcResponse
+	sc := bufio.NewScanner(&out)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var rr rpcResponse
+		if err := json.Unmarshal([]byte(line), &rr); err != nil {
+			t.Fatalf("unmarshal response %q: %v", line, err)
+		}
+		resps = append(resps, rr)
+	}
+	return resps
+}
+
+func toolCallJSON(id int, name string, args map[string]any) string {
+	b, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      name,
+			"arguments": args,
+		},
+	})
+	return string(b)
+}
+
+func decodeToolResult(t *testing.T, rr rpcResponse) (text string, isErr bool) {
+	t.Helper()
+	if rr.Error != nil {
+		t.Fatalf("unexpected JSON-RPC error: %+v", rr.Error)
+	}
+	var res struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+		IsError bool `json:"isError"`
+	}
+	if err := json.Unmarshal(rr.Result, &res); err != nil {
+		t.Fatalf("unmarshal tool result: %v", err)
+	}
+	if len(res.Content) == 0 {
+		t.Fatalf("empty tool content: %s", string(rr.Result))
+	}
+	return res.Content[0].Text, res.IsError
+}
+
+func TestToolsListAndJSONRPC(t *testing.T) {
+	r := newRunner(t.TempDir())
+	resps := runRPC(t, r,
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"ping"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":4,"method":"nonexistent/method"}`,
+	)
+	if len(resps) != 4 {
+		t.Fatalf("got %d responses, want 4 (notification must not emit response)", len(resps))
+	}
+	if resps[3].Error == nil || resps[3].Error.Code != -32601 {
+		t.Fatalf("unknown method error = %+v, want -32601", resps[3].Error)
+	}
+
+	var list struct {
+		Tools []toolDef `json:"tools"`
+	}
+	if err := json.Unmarshal(resps[2].Result, &list); err != nil {
+		t.Fatalf("unmarshal tools/list: %v", err)
+	}
+	byName := map[string]toolDef{}
+	for _, td := range list.Tools {
+		byName[td.Name] = td
+	}
+	wantTools := []string{
+		"agentbus_who", "agentbus_peers", "agentbus_announce",
+		"agentbus_send", "agentbus_ask", "agentbus_reply",
+		"agentbus_inbox", "agentbus_receipt", "agentbus_state",
+	}
+	for _, name := range wantTools {
+		if _, ok := byName[name]; !ok {
+			t.Errorf("tools/list missing %q", name)
+		}
+	}
+	sendProps, _ := byName["agentbus_send"].InputSchema["properties"].(map[string]any)
+	if _, ok := sendProps["reply_to"]; !ok {
+		t.Errorf("agentbus_send schema missing reply_to property: %+v", sendProps)
+	}
+}
+
+func TestMCPToolDispatchAndLeaveOnEOF(t *testing.T) {
+	home, b := startTestBusServer(t)
+
+	// Use the current repo working directory so gitRepo and gitBranch return real values.
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := gitRepo(cwd)
+	branch := gitBranch(cwd)
+
+	// Register three peer sessions on the bus.
+	alice, _, err := b.Register("sid:peer-alice", "alice", "claude-code", cwd, branch, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.SetRepo(alice.ID, repo)
+	_, _ = b.SetState(alice.ID, bus.StateWorking)
+
+	bob, _, err := b.Register("sid:peer-bob", "bob", "kimi", filepath.Join(filepath.Dir(cwd), "other-wt"), "feat-bob", 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.SetRepo(bob.ID, repo)
+	_, _ = b.SetState(bob.ID, bus.StateIdle)
+
+	charlie, _, err := b.Register("sid:peer-charlie", "charlie", "codex", "/tmp/unrelated-repo", "main", 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.SetRepo(charlie.ID, "/tmp/unrelated-repo/.git")
+	_, _ = b.SetState(charlie.ID, bus.StateWorking)
+
+	r := &runner{
+		home: home,
+		getenv: envLookup(map[string]string{
+			"ANTIGRAVITY_AGENT":           "1",
+			"ANTIGRAVITY_CONVERSATION_ID": "mcp-agy-conv",
+			"CLAUDE_SESSION_ID":           "inherited-stale-claude",
+		}),
+		detect: func() procinfo.Agent { return procinfo.Agent{} },
+		getpid: func() int { return 9999 },
+		getwd:  func() (string, error) { return cwd, nil },
+	}
+
+	// Step 1: Register via announce and verify Cwd/Repo/Branch populated.
+	text, isErr := r.callTool(mustMarshal(t, map[string]any{
+		"name":      "agentbus_announce",
+		"arguments": map[string]any{"status": "implementing mcp tools"},
+	}))
+	if isErr || !strings.Contains(text, "published") {
+		t.Fatalf("agentbus_announce = (%q, %v)", text, isErr)
+	}
+	mcpName, ok := b.NameOf("sid:mcp-agy-conv")
+	if !ok {
+		t.Fatal("MCP session not registered under sid:mcp-agy-conv")
+	}
+	var mcpSess bus.Session
+	for _, s := range b.Who() {
+		if s.ID == "sid:mcp-agy-conv" {
+			mcpSess = s
+		}
+	}
+	if mcpSess.Agent != "antigravity" || mcpSess.Cwd != cwd || mcpSess.Repo != repo || mcpSess.Branch != branch {
+		t.Fatalf("registered MCP session metadata mismatch: got %+v (want agent=antigravity cwd=%q repo=%q branch=%q)",
+			mcpSess, cwd, repo, branch)
+	}
+
+	// Step 2: agentbus_state switches idle/working and rejects invalid state.
+	text, isErr = r.callTool(mustMarshal(t, map[string]any{
+		"name":      "agentbus_state",
+		"arguments": map[string]any{"state": "idle"},
+	}))
+	if isErr || !strings.Contains(text, "idle") {
+		t.Fatalf("agentbus_state idle = (%q, %v)", text, isErr)
+	}
+	for _, s := range b.Who() {
+		if s.ID == "sid:mcp-agy-conv" && s.Working {
+			t.Fatal("MCP session should be idle after agentbus_state(idle)")
+		}
+	}
+	text, isErr = r.callTool(mustMarshal(t, map[string]any{
+		"name":      "agentbus_state",
+		"arguments": map[string]any{"state": "working"},
+	}))
+	if isErr || !strings.Contains(text, "working") {
+		t.Fatalf("agentbus_state working = (%q, %v)", text, isErr)
+	}
+	_, isErr = r.callTool(mustMarshal(t, map[string]any{
+		"name":      "agentbus_state",
+		"arguments": map[string]any{"state": "bogus"},
+	}))
+	if !isErr {
+		t.Fatal("agentbus_state bogus should fail")
+	}
+
+	// Step 3: agentbus_peers excludes self, groups same worktree / same repo / other, and respects all=false vs all=true.
+	text, isErr = r.callTool(mustMarshal(t, map[string]any{
+		"name":      "agentbus_peers",
+		"arguments": map[string]any{},
+	}))
+	if isErr {
+		t.Fatalf("agentbus_peers error: %s", text)
+	}
+	if !strings.Contains(text, "SAME WORKTREE") || !strings.Contains(text, "alice") {
+		t.Fatalf("agentbus_peers should list alice in SAME WORKTREE:\n%s", text)
+	}
+	if strings.Contains(text, mcpName) {
+		t.Fatalf("agentbus_peers must exclude self (%s):\n%s", mcpName, text)
+	}
+	if strings.Contains(text, "bob") {
+		t.Fatalf("agentbus_peers(all=false) must hide idle bob:\n%s", text)
+	}
+	if !strings.Contains(text, "1 idle session(s)") {
+		t.Fatalf("agentbus_peers(all=false) should mention hidden idle bob:\n%s", text)
+	}
+
+	text, isErr = r.callTool(mustMarshal(t, map[string]any{
+		"name":      "agentbus_peers",
+		"arguments": map[string]any{"all": true},
+	}))
+	if isErr || !strings.Contains(text, "SAME REPO, OTHER WORKTREE") || !strings.Contains(text, "bob") {
+		t.Fatalf("agentbus_peers(all=true) should list bob under SAME REPO, OTHER WORKTREE:\n%s", text)
+	}
+
+	// Step 4: agentbus_send with reply_to + agentbus_receipt.
+	text, isErr = r.callTool(mustMarshal(t, map[string]any{
+		"name": "agentbus_send",
+		"arguments": map[string]any{
+			"to":       "alice",
+			"body":     "here is the schema",
+			"kind":     "reply",
+			"reply_to": "m-orig",
+		},
+	}))
+	if isErr || !strings.Contains(text, "queued for 'alice'") {
+		t.Fatalf("agentbus_send = (%q, %v)", text, isErr)
+	}
+	aliceMsgs, _, err := b.Poll(alice.ID, true, 0)
+	if err != nil || len(aliceMsgs) != 1 {
+		t.Fatalf("alice poll = (%+v, %v)", aliceMsgs, err)
+	}
+	if aliceMsgs[0].ReplyTo != "m-orig" || aliceMsgs[0].Kind != bus.KindReply {
+		t.Fatalf("alice msg lost reply_to/kind: %+v", aliceMsgs[0])
+	}
+	text, isErr = r.callTool(mustMarshal(t, map[string]any{
+		"name":      "agentbus_receipt",
+		"arguments": map[string]any{"message_id": aliceMsgs[0].ID},
+	}))
+	if isErr || !strings.Contains(text, "alice: accepted") {
+		t.Fatalf("agentbus_receipt = (%q, %v)", text, isErr)
+	}
+
+	// Step 5: alice sends a request -> MCP reads via agentbus_inbox -> replies via agentbus_reply (both auto and explicit reply_to).
+	reqMsg, _, _, err := b.Send("alice", mcpName, "can I edit api.go?", bus.KindRequest, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, isErr = r.callTool(mustMarshal(t, map[string]any{
+		"name":      "agentbus_inbox",
+		"arguments": map[string]any{},
+	}))
+	if isErr || !strings.Contains(text, "can I edit api.go?") || !strings.Contains(text, reqMsg.ID) {
+		t.Fatalf("agentbus_inbox = (%q, %v)", text, isErr)
+	}
+
+	// Auto reply to latest peer (alice).
+	text, isErr = r.callTool(mustMarshal(t, map[string]any{
+		"name":      "agentbus_reply",
+		"arguments": map[string]any{"body": "go ahead"},
+	}))
+	if isErr || !strings.Contains(text, "sent to 'alice'") {
+		t.Fatalf("agentbus_reply auto = (%q, %v)", text, isErr)
+	}
+	aliceMsgs, _, err = b.Poll(alice.ID, true, 0)
+	if err != nil || len(aliceMsgs) != 1 || aliceMsgs[0].Kind != bus.KindReply || aliceMsgs[0].ReplyTo != reqMsg.ID {
+		t.Fatalf("alice did not receive correlated auto reply: %+v (err=%v)", aliceMsgs, err)
+	}
+
+	// Explicit reply_to without 'to' resolves sender from mine/log.
+	text, isErr = r.callTool(mustMarshal(t, map[string]any{
+		"name":      "agentbus_reply",
+		"arguments": map[string]any{"body": "follow-up answer", "reply_to": reqMsg.ID},
+	}))
+	if isErr || !strings.Contains(text, "sent to 'alice'") {
+		t.Fatalf("agentbus_reply by reply_to = (%q, %v)", text, isErr)
+	}
+	aliceMsgs, _, err = b.Poll(alice.ID, true, 0)
+	if err != nil || len(aliceMsgs) != 1 || aliceMsgs[0].ReplyTo != reqMsg.ID {
+		t.Fatalf("alice did not receive reply_to-correlated reply: %+v", aliceMsgs)
+	}
+
+	// Step 6: Full stdio run sends leave automatically on stdin EOF.
+	r2 := &runner{
+		home:   home,
+		getenv: envLookup(map[string]string{"AGENTBUS_SESSION_ID": "eof-session"}),
+		detect: func() procinfo.Agent { return procinfo.Agent{} },
+		getpid: func() int { return 8888 },
+		getwd:  func() (string, error) { return cwd, nil },
+	}
+	resps := runRPC(t, r2,
+		toolCallJSON(1, "agentbus_announce", map[string]any{"status": "temporary session"}),
+		toolCallJSON(2, "agentbus_who", map[string]any{"all": true}),
+	)
+	if len(resps) != 2 {
+		t.Fatalf("expected 2 responses, got %d", len(resps))
+	}
+	whoText, isErr := decodeToolResult(t, resps[1])
+	if isErr || !strings.Contains(whoText, "temporary session") {
+		t.Fatalf("agentbus_who inside session did not see temporary session:\n%s", whoText)
+	}
+	// After runRPC returns (stdin EOF), eof-session must have left the bus.
+	if _, stillAlive := b.NameOf("sid:eof-session"); stillAlive {
+		t.Fatal("session sid:eof-session should have left the bus on stdin EOF")
+	}
+
+	// Clean up r's session as well and verify leave works.
+	r.leaveIfRegistered()
+	if _, stillAlive := b.NameOf("sid:mcp-agy-conv"); stillAlive {
+		t.Fatal("session sid:mcp-agy-conv should have left the bus")
+	}
+	_ = fmt.Sprint(charlie.Name)
+}
+
+func mustMarshal(t *testing.T, v any) json.RawMessage {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}

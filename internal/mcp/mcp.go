@@ -1,15 +1,19 @@
 // Package mcp implements a minimal stdio MCP server exposing agentbus tools.
 // This is the fallback path for harnesses that support MCP tools but have no
-// lifecycle hook system. Session identity is derived from the
-// owning agent process via /proc ancestry, so every tool call from the same
-// agent addresses the same mailbox.
+// lifecycle hook system. Session identity prefers active harness session env
+// vars, falls back to /proc ancestry on Linux, and finally to a per-process
+// sid:mcp-<pid> key so non-Linux and shared-PID hosts work cleanly.
 package mcp
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -43,6 +47,19 @@ var tools = []toolDef{
 		},
 	},
 	{
+		Name: "agentbus_peers",
+		Description: "List peer agent sessions grouped by workspace relevance: same worktree, same repo (other worktrees), and other workspaces. " +
+			"Excludes this session and hides idle sessions by default; pass all=true to include idle sessions.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"all": map[string]any{"type": "boolean", "description": "include idle sessions (alive but not inside a turn)"},
+				"cwd": map[string]any{"type": "string", "description": "workspace directory to compare against (defaults to current working directory)"},
+			},
+			"additionalProperties": false,
+		},
+	},
+	{
 		Name:        "agentbus_announce",
 		Description: "Publish/update your session status so other parallel agents can see what you are doing, e.g. \"fixing auth flow in worktree wt-auth\".",
 		InputSchema: map[string]any{
@@ -60,9 +77,10 @@ var tools = []toolDef{
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"to":   map[string]any{"type": "string", "description": "session name, or \"all\""},
-				"body": map[string]any{"type": "string"},
-				"kind": map[string]any{"type": "string", "enum": []string{"chat", "request", "reply", "notice", "urgent"}},
+				"to":       map[string]any{"type": "string", "description": "session name, or \"all\""},
+				"body":     map[string]any{"type": "string"},
+				"kind":     map[string]any{"type": "string", "enum": []string{"chat", "request", "reply", "notice", "urgent"}},
+				"reply_to": map[string]any{"type": "string", "description": "optional messageId this message replies to"},
 			},
 			"required": []string{"to", "body"},
 		},
@@ -79,6 +97,20 @@ var tools = []toolDef{
 				"wait_seconds": map[string]any{"type": "number", "description": "max seconds to wait (default 120)"},
 			},
 			"required": []string{"to", "body"},
+		},
+	},
+	{
+		Name:        "agentbus_reply",
+		Description: "Reply to the latest peer message (or a specified peer) with kind=reply and reply_to correlation.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"body":     map[string]any{"type": "string", "description": "reply message body"},
+				"to":       map[string]any{"type": "string", "description": "optional peer name to reply to (default: most recent peer message)"},
+				"reply_to": map[string]any{"type": "string", "description": "optional messageId being answered"},
+			},
+			"required":             []string{"body"},
+			"additionalProperties": false,
 		},
 	},
 	{
@@ -103,6 +135,47 @@ var tools = []toolDef{
 			"required": []string{"message_id"},
 		},
 	},
+	{
+		Name:        "agentbus_state",
+		Description: "Report this session's turn state (\"working\" while executing a task, \"idle\" when waiting/finished).",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"state": map[string]any{"type": "string", "enum": []string{"working", "idle"}, "description": "turn state: working or idle"},
+			},
+			"required":             []string{"state"},
+			"additionalProperties": false,
+		},
+	},
+}
+
+type identity struct {
+	key      string
+	label    string
+	pid      int
+	pidStart string
+}
+
+type runner struct {
+	home          string
+	getenv        func(string) string
+	detect        func() procinfo.Agent
+	getpid        func() int
+	getwd         func() (string, error)
+	registeredKey string
+	gitCachedCwd  string
+	gitCachedRepo string
+	gitCachedBr   string
+}
+
+func newRunner(home string) *runner {
+	return &runner{
+		home:   strings.TrimSpace(home),
+		getenv: os.Getenv,
+		detect: procinfo.Detect,
+		getpid: os.Getpid,
+		getwd:  os.Getwd,
+	}
 }
 
 // Run reads JSON-RPC requests (newline-delimited) on stdin until EOF.
@@ -115,8 +188,14 @@ func Run() error {
 		}
 		home = h + "/.agentbus"
 	}
-	out := json.NewEncoder(os.Stdout)
-	sc := bufio.NewScanner(os.Stdin)
+	return newRunner(home).run(os.Stdin, os.Stdout)
+}
+
+func (r *runner) run(in io.Reader, outW io.Writer) error {
+	defer r.leaveIfRegistered()
+
+	out := json.NewEncoder(outW)
+	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for sc.Scan() {
 		line := sc.Bytes()
@@ -161,7 +240,7 @@ func Run() error {
 		case "tools/list":
 			_ = out.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"tools": tools}})
 		case "tools/call":
-			result, isErr := callTool(home, req.Params)
+			result, isErr := r.callTool(req.Params)
 			resp := map[string]any{
 				"jsonrpc": "2.0", "id": req.ID,
 				"result": map[string]any{
@@ -177,23 +256,149 @@ func Run() error {
 	return sc.Err()
 }
 
+func (r *runner) leaveIfRegistered() {
+	if r.registeredKey == "" {
+		return
+	}
+	_, _ = client.Call(r.home, false, proto.Request{Op: "leave", ID: r.registeredKey})
+	r.registeredKey = ""
+}
+
 func errResp(id json.RawMessage, code int, msg string) map[string]any {
 	return map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": code, "message": msg}}
 }
 
+func sidKey(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return ""
+	}
+	if strings.HasPrefix(v, "sid:") {
+		return v
+	}
+	return "sid:" + v
+}
+
+// resolveIdentity determines the session key, agent label, and optional owning
+// process PID/starttime without side effects. Active harness session env vars
+// take precedence so shared-PID hosts (Antigravity, Kimi, etc.) and non-Linux
+// platforms get a stable, collision-free session identity.
+func resolveIdentity(getenv func(string) string, detect func() procinfo.Agent, getpid func() int) identity {
+	agentOverride := strings.TrimSpace(getenv("AGENTBUS_AGENT"))
+	finalize := func(id identity) identity {
+		if agentOverride != "" {
+			id.label = agentOverride
+		}
+		if id.label == "" {
+			id.label = "mcp"
+		}
+		return id
+	}
+
+	var detected procinfo.Agent
+	detectedOnce := false
+	getDetected := func() procinfo.Agent {
+		if !detectedOnce {
+			detected = detect()
+			detectedOnce = true
+		}
+		return detected
+	}
+
+	attachProc := func(id identity, allowProcLabel bool) identity {
+		a := getDetected()
+		if a.Pid > 0 {
+			id.pid = a.Pid
+			id.pidStart = a.Start
+		}
+		if allowProcLabel && id.label == "" && a.Label != "" {
+			id.label = a.Label
+		}
+		return id
+	}
+
+	if v := sidKey(getenv("AGENTBUS_SESSION_ID")); v != "" {
+		return finalize(attachProc(identity{key: v}, true))
+	}
+
+	// Active Antigravity runtime takes precedence over inherited CLAUDE_* env
+	// vars that may leak from a parent shell launching antigravity-webui.
+	if getenv("ANTIGRAVITY_AGENT") == "1" || strings.TrimSpace(getenv("ANTIGRAVITY_LS_ADDRESS")) != "" {
+		if v := sidKey(getenv("ANTIGRAVITY_CONVERSATION_ID")); v != "" {
+			return finalize(attachProc(identity{key: v, label: "antigravity"}, false))
+		}
+	}
+
+	if v := sidKey(getenv("CLAUDE_CODE_SESSION_ID")); v != "" {
+		return finalize(attachProc(identity{key: v, label: "claude-code"}, false))
+	}
+	if v := sidKey(getenv("CLAUDE_SESSION_ID")); v != "" {
+		id := attachProc(identity{key: v}, true)
+		if id.label == "" {
+			id.label = "claude-code"
+		}
+		return finalize(id)
+	}
+	if v := sidKey(getenv("ZCODE_SESSION_ID")); v != "" {
+		return finalize(attachProc(identity{key: v, label: "zcode"}, false))
+	}
+	if v := sidKey(getenv("KIMI_SESSION_ID")); v != "" {
+		return finalize(attachProc(identity{key: v, label: "kimi"}, false))
+	}
+	if v := sidKey(getenv("ANTIGRAVITY_CONVERSATION_ID")); v != "" {
+		return finalize(attachProc(identity{key: v, label: "antigravity"}, false))
+	}
+
+	if a := getDetected(); a.Pid > 0 {
+		label := a.Label
+		if label == "" {
+			label = "unknown"
+		}
+		return finalize(identity{
+			key:      fmt.Sprintf("pid:%d:%s", a.Pid, a.Start),
+			label:    label,
+			pid:      a.Pid,
+			pidStart: a.Start,
+		})
+	}
+
+	// Non-Linux or standalone MCP invocation: fall back to a process-scoped
+	// session ID with Pid=0 so the bus uses TTL liveness (and Run sends leave
+	// cleanly on stdin EOF).
+	return finalize(identity{
+		key:   fmt.Sprintf("sid:mcp-%d", getpid()),
+		label: "mcp",
+	})
+}
+
+func (r *runner) workspaceMeta() (cwd, repo, branch string) {
+	cwd, _ = r.getwd()
+	if cwd == "" {
+		return "", "", ""
+	}
+	if cwd == r.gitCachedCwd {
+		return cwd, r.gitCachedRepo, r.gitCachedBr
+	}
+	repo = gitRepo(cwd)
+	branch = gitBranch(cwd)
+	r.gitCachedCwd = cwd
+	r.gitCachedRepo = repo
+	r.gitCachedBr = branch
+	return cwd, repo, branch
+}
+
 // sessionID resolves (and lazily registers) this MCP server's agent session.
 func sessionID(home string) (string, error) {
-	a := procinfo.Detect()
-	if a.Pid <= 0 {
-		return "", fmt.Errorf("no owning agent process detected (run agentbus MCP server as a child of your agent CLI)")
-	}
-	key := fmt.Sprintf("pid:%d:%s", a.Pid, a.Start)
-	label := a.Label
-	if label == "" {
-		label = "unknown"
-	}
-	resp, err := client.Call(home, true, proto.Request{
-		Op: "register", ID: key, Agent: label, Pid: a.Pid, PidStart: a.Start,
+	return newRunner(home).sessionID()
+}
+
+func (r *runner) sessionID() (string, error) {
+	id := resolveIdentity(r.getenv, r.detect, r.getpid)
+	cwd, repo, branch := r.workspaceMeta()
+	resp, err := client.Call(r.home, true, proto.Request{
+		Op: "register", ID: id.key, Agent: id.label,
+		Cwd: cwd, Repo: repo, Branch: branch,
+		Pid: id.pid, PidStart: id.pidStart,
 	})
 	if err != nil {
 		return "", err
@@ -201,10 +406,11 @@ func sessionID(home string) (string, error) {
 	if !resp.Ok {
 		return "", fmt.Errorf("%s", resp.Error)
 	}
-	return key, nil
+	r.registeredKey = id.key
+	return id.key, nil
 }
 
-func callTool(home string, params json.RawMessage) (string, bool) {
+func (r *runner) callTool(params json.RawMessage) (string, bool) {
 	var p struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
@@ -226,11 +432,10 @@ func callTool(home string, params json.RawMessage) (string, bool) {
 		}
 		return def
 	}
-	home = strings.TrimSpace(home)
 
 	switch p.Name {
 	case "agentbus_who":
-		resp, err := client.Call(home, true, proto.Request{Op: "who"})
+		resp, err := client.Call(r.home, true, proto.Request{Op: "who"})
 		if err != nil {
 			return err.Error(), true
 		}
@@ -260,14 +465,7 @@ func callTool(home string, params json.RawMessage) (string, bool) {
 			fmt.Fprintf(&b, "%d session(s) working right now:\n", len(shown))
 		}
 		for _, s := range shown {
-			fmt.Fprintf(&b, "- %s · %s · %s · %s", s.Name, s.Agent, s.Cwd, activityStr(s))
-			if s.Branch != "" && s.Branch != "HEAD" {
-				fmt.Fprintf(&b, "@%s", s.Branch)
-			}
-			if s.Status != "" {
-				fmt.Fprintf(&b, " · \"%s\"", s.Status)
-			}
-			b.WriteByte('\n')
+			writeSessionLine(&b, s)
 		}
 		if !all && idle > 0 {
 			fmt.Fprintf(&b, "%d idle session(s) hidden (finished or waiting); pass all=true to list — a directed request wakes sessions with native push\n", idle)
@@ -275,12 +473,84 @@ func callTool(home string, params json.RawMessage) (string, bool) {
 		b.WriteString("message: agentbus_send(to=<name>, body=...) or agentbus_ask(to=<name>, body=...)")
 		return b.String(), false
 
-	case "agentbus_announce":
-		key, err := sessionID(home)
+	case "agentbus_peers":
+		resp, err := client.Call(r.home, true, proto.Request{Op: "who"})
 		if err != nil {
 			return err.Error(), true
 		}
-		resp, err := client.Call(home, true, proto.Request{Op: "announce", ID: key, Status: str("status")})
+		if !resp.Ok {
+			return resp.Error, true
+		}
+		all, _ := args["all"].(bool)
+		cwd := strings.TrimSpace(str("cwd"))
+		var repo string
+		if cwd == "" {
+			cwd, repo, _ = r.workspaceMeta()
+		} else {
+			repo = gitRepo(cwd)
+		}
+		selfKey := r.registeredKey
+		if selfKey == "" {
+			selfKey = resolveIdentity(r.getenv, r.detect, r.getpid).key
+		}
+		var peers []bus.Session
+		for _, s := range resp.Sessions {
+			if selfKey != "" && s.ID == selfKey {
+				continue
+			}
+			peers = append(peers, s)
+		}
+		same, sameRepo, other := classifyPeers(cwd, repo, peers)
+		hidden := 0
+		if !all {
+			hidden = (len(same) - len(bus.WorkingOnly(same))) + (len(sameRepo) - len(bus.WorkingOnly(sameRepo)))
+			same = bus.WorkingOnly(same)
+			sameRepo = bus.WorkingOnly(sameRepo)
+			other = bus.WorkingOnly(other)
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "workspace %s", cwd)
+		if repo != "" {
+			fmt.Fprintf(&b, " · repo %s", repo)
+		}
+		b.WriteByte('\n')
+		if len(same) == 0 && len(sameRepo) == 0 {
+			if hidden > 0 {
+				fmt.Fprintf(&b, "no parallel session working in this workspace (%d idle hidden; pass all=true to list)\n", hidden)
+			} else {
+				b.WriteString("no parallel session working in this workspace\n")
+			}
+		} else {
+			if len(same) > 0 {
+				fmt.Fprintf(&b, "SAME WORKTREE (%d) — coordinate before editing shared files:\n", len(same))
+				for _, s := range same {
+					writeSessionLine(&b, s)
+				}
+			}
+			if len(sameRepo) > 0 {
+				fmt.Fprintf(&b, "SAME REPO, OTHER WORKTREE (%d):\n", len(sameRepo))
+				for _, s := range sameRepo {
+					writeSessionLine(&b, s)
+				}
+			}
+		}
+		if len(other) > 0 {
+			fmt.Fprintf(&b, "OTHER SESSIONS (%d):\n", len(other))
+			for _, s := range other {
+				writeSessionLine(&b, s)
+			}
+		}
+		if hidden > 0 && (len(same) > 0 || len(sameRepo) > 0) {
+			fmt.Fprintf(&b, "%d idle session(s) in this workspace hidden; pass all=true to list\n", hidden)
+		}
+		return strings.TrimRight(b.String(), "\n"), false
+
+	case "agentbus_announce":
+		key, err := r.sessionID()
+		if err != nil {
+			return err.Error(), true
+		}
+		resp, err := client.Call(r.home, true, proto.Request{Op: "announce", ID: key, Status: str("status")})
 		if err != nil {
 			return err.Error(), true
 		}
@@ -289,13 +559,32 @@ func callTool(home string, params json.RawMessage) (string, bool) {
 		}
 		return "status of '" + resp.Name + "' published", false
 
-	case "agentbus_send":
-		key, err := sessionID(home)
+	case "agentbus_state":
+		key, err := r.sessionID()
 		if err != nil {
 			return err.Error(), true
 		}
-		resp, err := client.Call(home, true, proto.Request{
-			Op: "send", ID: key, To: str("to"), Body: str("body"), Kind: str("kind"),
+		st := strings.ToLower(strings.TrimSpace(str("state")))
+		resp, err := client.Call(r.home, true, proto.Request{Op: "state", ID: key, State: st})
+		if err != nil {
+			return err.Error(), true
+		}
+		if !resp.Ok {
+			return resp.Error, true
+		}
+		return fmt.Sprintf("'%s' is now %s", resp.Name, st), false
+
+	case "agentbus_send":
+		key, err := r.sessionID()
+		if err != nil {
+			return err.Error(), true
+		}
+		replyTo := str("reply_to")
+		if replyTo == "" {
+			replyTo = str("replyTo")
+		}
+		resp, err := client.Call(r.home, true, proto.Request{
+			Op: "send", ID: key, To: str("to"), Body: str("body"), Kind: str("kind"), ReplyTo: replyTo,
 		})
 		if err != nil {
 			return err.Error(), true
@@ -306,14 +595,14 @@ func callTool(home string, params json.RawMessage) (string, bool) {
 		if resp.Dup {
 			return "duplicate suppressed (identical message sent moments ago)", false
 		}
-		return fmt.Sprintf("message %s queued for '%s' (%d recipient(s)); inspect acceptance with agentbus receipt", resp.MsgID, str("to"), resp.Recipients), false
+		return fmt.Sprintf("message %s queued for '%s' (%d recipient(s)); inspect acceptance with agentbus_receipt", resp.MsgID, str("to"), resp.Recipients), false
 
 	case "agentbus_ask":
-		key, err := sessionID(home)
+		key, err := r.sessionID()
 		if err != nil {
 			return err.Error(), true
 		}
-		resp, err := client.Call(home, true, proto.Request{
+		resp, err := client.Call(r.home, true, proto.Request{
 			Op: "ask", ID: key, To: str("to"), Body: str("body"),
 			WaitMs: int(num("wait_seconds", 120) * 1000),
 		})
@@ -332,8 +621,54 @@ func callTool(home string, params json.RawMessage) (string, bool) {
 		m := resp.Messages[0]
 		return "reply from " + m.From + ": " + m.Body, false
 
+	case "agentbus_reply":
+		key, err := r.sessionID()
+		if err != nil {
+			return err.Error(), true
+		}
+		body := str("body")
+		if strings.TrimSpace(body) == "" {
+			return "body is required", true
+		}
+		to := strings.TrimSpace(str("to"))
+		replyTo := strings.TrimSpace(str("reply_to"))
+		if replyTo == "" {
+			replyTo = strings.TrimSpace(str("replyTo"))
+		}
+		if replyTo != "" {
+			if to == "" {
+				to = r.findSenderForMessage(key, replyTo)
+				if to == "" {
+					return fmt.Sprintf("could not resolve sender for reply_to %q; pass 'to' explicitly", replyTo), true
+				}
+			}
+			resp, err := client.Call(r.home, true, proto.Request{
+				Op: "send", ID: key, To: to, Body: body, Kind: bus.KindReply, ReplyTo: replyTo,
+			})
+			if err != nil {
+				return err.Error(), true
+			}
+			if !resp.Ok {
+				return resp.Error, true
+			}
+			if resp.Dup {
+				return "duplicate suppressed (identical reply sent moments ago)", false
+			}
+			return fmt.Sprintf("reply %s sent to '%s' (reply_to=%s)", resp.MsgID, to, replyTo), false
+		}
+		resp, err := client.Call(r.home, true, proto.Request{
+			Op: "reply", ID: key, To: to, Body: body,
+		})
+		if err != nil {
+			return err.Error(), true
+		}
+		if !resp.Ok {
+			return resp.Error, true
+		}
+		return fmt.Sprintf("reply %s sent to '%s'", resp.MsgID, resp.Peer), false
+
 	case "agentbus_receipt":
-		resp, err := client.Call(home, true, proto.Request{Op: "receipt", MsgID: str("message_id")})
+		resp, err := client.Call(r.home, true, proto.Request{Op: "receipt", MsgID: str("message_id")})
 		if err != nil {
 			return err.Error(), true
 		}
@@ -355,7 +690,7 @@ func callTool(home string, params json.RawMessage) (string, bool) {
 		return b.String(), false
 
 	case "agentbus_inbox":
-		key, err := sessionID(home)
+		key, err := r.sessionID()
 		if err != nil {
 			return err.Error(), true
 		}
@@ -364,7 +699,7 @@ func callTool(home string, params json.RawMessage) (string, bool) {
 			peek = v
 		}
 		ack := !peek
-		resp, err := client.Call(home, true, proto.Request{
+		resp, err := client.Call(r.home, true, proto.Request{
 			Op: "poll", ID: key, Ack: &ack, WaitMs: int(num("wait_seconds", 0) * 1000),
 		})
 		if err != nil {
@@ -378,11 +713,101 @@ func callTool(home string, params json.RawMessage) (string, bool) {
 		}
 		var b strings.Builder
 		for _, m := range resp.Messages {
-			fmt.Fprintf(&b, "[%s] %s→%s: %s\n", kindTag(m.Kind), m.From, m.To, m.Body)
+			fmt.Fprintf(&b, "[%s] %s→%s (id=%s): %s\n", kindTag(m.Kind), m.From, m.To, m.ID, m.Body)
 		}
 		return b.String(), false
 	}
 	return "unknown tool " + p.Name, true
+}
+
+func (r *runner) findSenderForMessage(key, msgID string) string {
+	if resp, err := client.Call(r.home, true, proto.Request{Op: "mine", ID: key}); err == nil && resp.Ok {
+		for i := len(resp.Mine) - 1; i >= 0; i-- {
+			if resp.Mine[i].ID == msgID {
+				return resp.Mine[i].From
+			}
+		}
+	}
+	if resp, err := client.Call(r.home, true, proto.Request{Op: "log", N: 100}); err == nil && resp.Ok {
+		for i := len(resp.Recent) - 1; i >= 0; i-- {
+			if resp.Recent[i].ID == msgID {
+				return resp.Recent[i].From
+			}
+		}
+	}
+	return ""
+}
+
+func writeSessionLine(b *strings.Builder, s bus.Session) {
+	fmt.Fprintf(b, "- %s · %s · %s · %s", s.Name, s.Agent, s.Cwd, activityStr(s))
+	if s.Branch != "" && s.Branch != "HEAD" {
+		fmt.Fprintf(b, "@%s", s.Branch)
+	}
+	if s.Status != "" {
+		fmt.Fprintf(b, " · \"%s\"", s.Status)
+	}
+	b.WriteByte('\n')
+}
+
+func gitBranch(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--abbrev-ref", "HEAD").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func gitRepo(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+	if err == nil {
+		if p := strings.TrimSpace(string(out)); p != "" {
+			return p
+		}
+	}
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 800*time.Millisecond)
+	defer cancel2()
+	out, err = exec.CommandContext(ctx2, "git", "-C", dir, "rev-parse", "--show-toplevel").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func samePath(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if a == b {
+		return true
+	}
+	sep := string(os.PathSeparator)
+	return strings.HasPrefix(a, b+sep) || strings.HasPrefix(b, a+sep)
+}
+
+func classifyPeers(cwd, repo string, sessions []bus.Session) (same, sameRepo, other []bus.Session) {
+	for _, s := range sessions {
+		exact := cwd != "" && s.Cwd != "" && filepath.Clean(cwd) == filepath.Clean(s.Cwd)
+		switch {
+		case exact || (repo != "" && s.Repo == repo && samePath(cwd, s.Cwd)):
+			same = append(same, s)
+		case repo != "" && s.Repo == repo:
+			sameRepo = append(sameRepo, s)
+		default:
+			other = append(other, s)
+		}
+	}
+	return
 }
 
 func kindTag(k string) string {

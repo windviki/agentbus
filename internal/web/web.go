@@ -4,19 +4,24 @@
 package web
 
 import (
+	"crypto/subtle"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/windviki/agentbus/internal/bus"
 )
+
+const maxPostBodyBytes = 1 << 20 // 1 MiB
 
 //go:embed index.html
 var indexHTML []byte
@@ -49,6 +54,18 @@ func Start(b *bus.Bus, version string, started time.Time, onChange func()) strin
 		return ""
 	}
 	s := &server{b: b, version: version, started: started, token: os.Getenv("AGENTBUS_WEB_TOKEN"), baseURL: "http://" + addr, onChange: onChange}
+	httpSrv := &http.Server{
+		Handler:           s.handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	go func() { _ = httpSrv.Serve(ln) }()
+	return addr
+}
+
+func (s *server) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.handleIndex)
 	mux.HandleFunc("/api/state", s.guard(s.handleState))
@@ -56,8 +73,7 @@ func Start(b *bus.Bus, version string, started time.Time, onChange func()) strin
 	mux.HandleFunc("/api/delete", s.guard(s.handleDelete))
 	mux.HandleFunc("/a2a/", s.guard(s.handleA2A))
 	mux.HandleFunc("/.well-known/agent-card.json", s.guard(s.handleRootCard))
-	go func() { _ = http.Serve(ln, mux) }()
-	return addr
+	return mux
 }
 
 // Addr returns the loopback address of the web listener ("" when disabled).
@@ -72,17 +88,79 @@ func Addr() string {
 	return "127.0.0.1:" + port
 }
 
+func tokenMatch(got, want string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
+}
+
 func (s *server) guard(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.token != "" &&
-			r.Header.Get("X-Agentbus-Token") != s.token &&
-			r.URL.Query().Get("token") != s.token &&
-			r.Header.Get("Authorization") != "Bearer "+s.token {
-			http.Error(w, `{"ok":false,"error":"unauthorized"}`, http.StatusUnauthorized)
+			!tokenMatch(r.Header.Get("X-Agentbus-Token"), s.token) &&
+			!tokenMatch(r.URL.Query().Get("token"), s.token) &&
+			!tokenMatch(r.Header.Get("Authorization"), "Bearer "+s.token) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "unauthorized"})
 			return
 		}
 		h(w, r)
 	}
+}
+
+func validOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	host := u.Hostname()
+	if host == "127.0.0.1" || host == "localhost" || host == "::1" {
+		return true
+	}
+	if r.Host != "" && strings.EqualFold(u.Host, r.Host) {
+		return true
+	}
+	if xfh := r.Header.Get("X-Forwarded-Host"); xfh != "" {
+		first := strings.TrimSpace(strings.Split(xfh, ",")[0])
+		if first != "" && strings.EqualFold(u.Host, first) {
+			return true
+		}
+	}
+	return false
+}
+
+func isJSONContentType(r *http.Request) bool {
+	ct := r.Header.Get("Content-Type")
+	if ct == "" {
+		return false
+	}
+	mt, _, err := mime.ParseMediaType(ct)
+	return err == nil && strings.EqualFold(mt, "application/json")
+}
+
+// checkMutatingPost defends mutating endpoints against cross-origin browser
+// form / no-cors injection (especially when AGENTBUS_WEB_TOKEN is unset) and
+// caps request body size.
+func checkMutatingPost(w http.ResponseWriter, r *http.Request) bool {
+	if !validOrigin(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "cross-origin request rejected"})
+		return false
+	}
+	if !isJSONContentType(r) {
+		writeJSON(w, http.StatusUnsupportedMediaType, map[string]any{"ok": false, "error": "Content-Type must be application/json"})
+		return false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxPostBodyBytes)
+	return true
+}
+
+func isBodyTooLarge(err error) bool {
+	var maxErr *http.MaxBytesError
+	return errors.As(err, &maxErr)
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -143,8 +221,15 @@ func (s *server) handleSend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
 		return
 	}
+	if !checkMutatingPost(w, r) {
+		return
+	}
 	var in sendDTO
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		if isBodyTooLarge(err) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "request body too large"})
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bad json: " + err.Error()})
 		return
 	}
@@ -177,8 +262,15 @@ func (s *server) handleDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
 		return
 	}
+	if !checkMutatingPost(w, r) {
+		return
+	}
 	var in deleteDTO
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		if isBodyTooLarge(err) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "request body too large"})
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bad json: " + err.Error()})
 		return
 	}
@@ -262,6 +354,9 @@ func (s *server) handleA2A(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "POST JSON-RPC or GET agent card", http.StatusMethodNotAllowed)
 		return
 	}
+	if !checkMutatingPost(w, r) {
+		return
+	}
 
 	var req struct {
 		JSONRPC string          `json:"jsonrpc"`
@@ -286,6 +381,10 @@ func (s *server) handleA2A(w http.ResponseWriter, r *http.Request) {
 		} `json:"params"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if isBodyTooLarge(err) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"jsonrpc": "2.0", "id": nil, "error": map[string]any{"code": -32600, "message": "request body too large"}})
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]any{"jsonrpc": "2.0", "id": nil, "error": map[string]any{"code": -32700, "message": "parse error: " + err.Error()}})
 		return
 	}
@@ -322,8 +421,7 @@ func (s *server) handleA2A(w http.ResponseWriter, r *http.Request) {
 		"jsonrpc": "2.0",
 		"id":      req.ID,
 		"result": map[string]any{
-			"jsonrpc":   "2.0",
-			"id":        m.ID,
+			"messageId": m.ID,
 			"kind":      "message",
 			"role":      "agent",
 			"parts":     []map[string]any{{"kind": "text", "text": "queued for delivery to '" + name + "'"}},
@@ -339,8 +437,19 @@ func ServeHTTPCheck() bool {
 	if addr == "" {
 		return false
 	}
+	return checkHTTP("http://"+addr+"/api/state", os.Getenv("AGENTBUS_WEB_TOKEN"))
+}
+
+func checkHTTP(targetURL, token string) bool {
+	req, err := http.NewRequest(http.MethodGet, targetURL, nil)
+	if err != nil {
+		return false
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	c := http.Client{Timeout: 2 * time.Second}
-	resp, err := c.Get("http://" + addr + "/api/state")
+	resp, err := c.Do(req)
 	if err != nil {
 		return false
 	}
