@@ -518,7 +518,7 @@ grep -q "\[warn\] PATH: agentbus v0.0.1 at .*fakebin/agentbus (also on PATH)" <<
 out="$(PATH="$AGENTBUS_HOME/fakebin" "$BIN" doctor)"
 grep -q "agentbus resolves to $AGENTBUS_HOME/fakebin/agentbus" <<<"$out"
 grep -q "\[warn\] PATH: agentbus v0.0.1 at .*fakebin/agentbus (first on PATH here)" <<<"$out"
-out="$("$BIN" doctor)"
+out="$(PATH="$ROOT:$PATH" "$BIN" doctor)"
 ! grep -q "\[warn\] PATH: agentbus v" <<<"$out"
 pass "stale build reported when it shadows or sits beside the current one; silent otherwise"
 
