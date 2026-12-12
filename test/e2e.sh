@@ -5,9 +5,9 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$ROOT/agentbus"
-unset AGENTBUS_SESSION_ID CLAUDE_SESSION_ID CLAUDE_CODE_SESSION_ID ANTIGRAVITY_CONVERSATION_ID
+unset AGENTBUS_SESSION_ID CLAUDE_SESSION_ID CLAUDE_CODE_SESSION_ID ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_AGENT ANTIGRAVITY_LS_ADDRESS ZCODE_SESSION_ID KIMI_SESSION_ID
 export AGENTBUS_HOME="$(mktemp -d /tmp/agentbus-e2e.XXXXXX)"
-export AGENTBUS_WEB_PORT="${AGENTBUS_WEB_PORT:-18787}"
+export AGENTBUS_WEB_PORT="${E2E_WEB_PORT:-18787}"
 trap '$BIN stop >/dev/null 2>&1 || true' EXIT
 trap 'echo "   FAILED at line $LINENO: $BASH_COMMAND" >&2' ERR
 
@@ -31,19 +31,29 @@ grep -q 'daemon' <<<"$out"
 grep -q "web: http://127.0.0.1:$AGENTBUS_WEB_PORT" <<<"$out"
 pass "status ok, web advertised"
 
+REPO_A="$AGENTBUS_HOME/repo-a"
+WT_AUTH="$REPO_A/wt-auth"
+WT_TESTS="$REPO_A/wt-tests"
+REPO_B="$AGENTBUS_HOME/repo-b"
+mkdir -p "$WT_AUTH" "$WT_TESTS" "$REPO_B"
+git -C "$REPO_A" init -q
+git -C "$REPO_A" -c user.name=e2e -c user.email=e2e@test commit --allow-empty -q -m init
+git -C "$REPO_B" init -q
+git -C "$REPO_B" -c user.name=e2e -c user.email=e2e@test commit --allow-empty -q -m init
+
 say "SessionStart hook registers session A (bob)"
-out="$(AGENTBUS_NAME=bob hook SessionStart e2e-a /tmp/agentbus-e2e/proj-wt-auth)"
+out="$(AGENTBUS_NAME=bob hook SessionStart e2e-a "$WT_AUTH")"
 grep -q '"SessionStart"' <<<"$out"
-nameA="$("$BIN" register --session sid:e2e-a --print-name)"
+nameA="$("$BIN" register --session sid:e2e-a --cwd "$WT_AUTH" --print-name)"
 [ "$nameA" = "bob" ]
 pass "registered as $nameA"
 
 say "session B joins; its roster shows bob (working) and hides idle peers"
 "$BIN" announce --session sid:e2e-a "fixing auth flow in worktree wt-auth" >/dev/null
-hook UserPromptSubmit e2e-a >/dev/null   # A starts a turn: working
-out="$(hook SessionStart e2e-b /tmp/agentbus-e2e/proj-wt-tests)"
+hook UserPromptSubmit e2e-a "$WT_AUTH" >/dev/null   # A starts a turn: working
+out="$(hook SessionStart e2e-b "$WT_TESTS")"
 grep -q 'fixing auth flow in worktree wt-auth' <<<"$out"
-nameB="$("$BIN" register --session sid:e2e-b --print-name)"
+nameB="$("$BIN" register --session sid:e2e-b --cwd "$WT_TESTS" --print-name)"
 pass "B registered as $nameB and saw A's status"
 
 say "who lists only sessions working now; --all includes idle ones with status"
@@ -76,7 +86,7 @@ say "peers groups sessions by workspace"
 out="$("$BIN" peers --cwd /tmp)"
 grep -q 'SAME WORKTREE' <<<"$out"
 grep -q 'here-peer' <<<"$out"
-out="$("$BIN" peers --cwd /tmp/agentbus-e2e/proj-wt-auth --json)"
+out="$("$BIN" peers --cwd "$WT_AUTH" --json)"
 grep -q '"same_worktree"' <<<"$out"
 pass "peers shows same-worktree sessions and JSON groups"
 
@@ -142,7 +152,7 @@ out="$(hook Stop e2e-a)"
 [ -z "$out" ]                    # a broadcast request must not wake every idle peer
 out="$(hook UserPromptSubmit e2e-a)"
 grep -q 'broadcast request' <<<"$out"
-grep -q 'reply only if it concerns' <<<"$out"
+grep -q 'reply if relevant' <<<"$out"
 pass "broadcast request stays at the natural boundary"
 
 # Legacy urgent-only behaviour remains available for conservative setups.
@@ -222,7 +232,7 @@ grep -q 'full build in main wt' <<<"$state"
 grep -q '"recipients":' <<<"$state"
 grep -q '"unread":' <<<"$state"
 grep -q '"receipts":' <<<"$state"
-resp="$(curl -fsS -X POST "http://127.0.0.1:$AGENTBUS_WEB_PORT/api/send" \
+resp="$(curl -fsS -X POST -H 'Content-Type: application/json' "http://127.0.0.1:$AGENTBUS_WEB_PORT/api/send" \
   -d '{"to":"bob","body":"web human says: wrap up auth today","kind":"chat","from":"user-web"}')"
 grep -q '"ok":true' <<<"$resp"
 grep -q '"recipients":1' <<<"$resp"
@@ -231,7 +241,7 @@ grep -q 'web human says' <<<"$out"
 pass "GET /api/state + POST /api/send work end-to-end"
 
 say "web dashboard can delete an unread pending message"
-resp="$(curl -fsS -X POST "http://127.0.0.1:$AGENTBUS_WEB_PORT/api/send" \
+resp="$(curl -fsS -X POST -H 'Content-Type: application/json' "http://127.0.0.1:$AGENTBUS_WEB_PORT/api/send" \
   -d '{"to":"bob","body":"deletable unread pending","kind":"request","from":"user-web"}')"
 grep -q '"ok":true' <<<"$resp"
 msgid="$(sed -n 's/.*"messageId":"\([^"]*\)".*/\1/p' <<<"$resp")"
@@ -239,7 +249,7 @@ msgid="$(sed -n 's/.*"messageId":"\([^"]*\)".*/\1/p' <<<"$resp")"
 state="$(curl -fsS "http://127.0.0.1:$AGENTBUS_WEB_PORT/api/state")"
 grep -q '"unread":' <<<"$state"
 grep -q "$msgid" <<<"$state"
-resp="$(curl -fsS -X POST "http://127.0.0.1:$AGENTBUS_WEB_PORT/api/delete" \
+resp="$(curl -fsS -X POST -H 'Content-Type: application/json' "http://127.0.0.1:$AGENTBUS_WEB_PORT/api/delete" \
   -d "{\"messageId\":\"$msgid\"}")"
 grep -q '"ok":true' <<<"$resp"
 grep -q '"deleted":1' <<<"$resp"
@@ -252,7 +262,7 @@ out="$(hook Stop e2e-a)"
 pass "POST /api/delete removes an unread message from inbox and history"
 
 say "web dashboard can wake an idle peer with a human request"
-resp="$(curl -fsS -X POST "http://127.0.0.1:$AGENTBUS_WEB_PORT/api/send" \
+resp="$(curl -fsS -X POST -H 'Content-Type: application/json' "http://127.0.0.1:$AGENTBUS_WEB_PORT/api/send" \
   -d '{"to":"bob","body":"web human request: ping me with status","kind":"request","from":"user-web"}')"
 grep -q '"ok":true' <<<"$resp"
 out="$(hook Stop e2e-a)"
@@ -265,15 +275,15 @@ say "web page is served and proxy-safe (relative api paths + trailing-slash guar
 page="$(curl -fsS "http://127.0.0.1:$AGENTBUS_WEB_PORT/")"
 grep -q 'agentbus' <<<"$page"
 grep -q '"\./api/"' <<<"$page"
-# Opened at code-server's /proxy/<port> (no slash) the ./api/ calls would land on
-# /proxy/api/…; the page must move itself to the slashed address first.
-grep -qF 'if(/^(.*\/proxy\/)\d+$/.test(location.pathname))location.replace(location.pathname+"/"+location.search+location.hash)' <<<"$page"
+# Opened at a reverse proxy path without a trailing slash, ./api/ calls would
+# resolve to the parent directory; the page must move itself to the slashed address first.
+grep -qF 'if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))location.replace(location.pathname+"/"+location.search+location.hash)' <<<"$page"
 grep -q 'data-filter="broadcast"' <<<"$page"
 grep -q '消息流' <<<"$page"
 grep -q '最新消息在最下方' <<<"$page"
 grep -q 'data-open' <<<"$page"
 grep -q 'scrollBottom' <<<"$page"
-grep -q 'deleteMessage' <<<"$page"
+grep -q 'async function deleteMessage' <<<"$page"
 grep -q 'deliveryState' <<<"$page"
 grep -q 'Harness 已接收' <<<"$page"
 if grep -q 'trafPanel' <<<"$page"; then fail "the duplicate traffic log is still in the page"; fi
@@ -282,7 +292,7 @@ pass "index.html embedded, relative URLs, trailing-slash guard, chat feed + rost
 say "A2A boundary: agent card + message/send"
 card="$(curl -fsS "http://127.0.0.1:$AGENTBUS_WEB_PORT/a2a/bob/.well-known/agent-card.json")"
 grep -q '"name": *"bob"' <<<"$card"
-resp="$(curl -fsS -X POST "http://127.0.0.1:$AGENTBUS_WEB_PORT/a2a/bob" \
+resp="$(curl -fsS -X POST -H 'Content-Type: application/json' "http://127.0.0.1:$AGENTBUS_WEB_PORT/a2a/bob" \
   -d '{"jsonrpc":"2.0","id":7,"method":"message/send","params":{"message":{"messageId":"ext-1","kind":"message","role":"user","parts":[{"kind":"text","text":"external A2A client pinging bob"}],"metadata":{"agentbus":{"from":"ext-client","kind":"chat"}}}}}')"
 grep -q '"jsonrpc":"2.0"' <<<"$resp"
 out="$(hook UserPromptSubmit e2e-a)"
@@ -290,7 +300,7 @@ grep -q 'external A2A client pinging bob' <<<"$out"
 pass "A2A message/send delivered to bob"
 
 say "A2A: unsupported method returns JSON-RPC error"
-resp="$(curl -fsS -X POST "http://127.0.0.1:$AGENTBUS_WEB_PORT/a2a/bob" \
+resp="$(curl -fsS -X POST -H 'Content-Type: application/json' "http://127.0.0.1:$AGENTBUS_WEB_PORT/a2a/bob" \
   -d '{"jsonrpc":"2.0","id":8,"method":"message/stream","params":{}}')"
 grep -q -- '-32601' <<<"$resp"
 pass "A2A subset enforced"
@@ -323,8 +333,8 @@ pass "bob left; immediate reuse renamed to $dup"
 say "pid-based reap: dead pid vanishes from roster"
 deadpid=999999999
 "$BIN" register --session sid:e2e-d --name ghost --pid "$deadpid" --print-name >/dev/null
-"$BIN" who >/dev/null   # any op triggers lazy reap
-who="$("$BIN" who)"
+"$BIN" prune --idle 24h >/dev/null   # forces an immediate reap pass (lazy reap throttles at 5s)
+who="$("$BIN" who --all)"
 if grep -q 'ghost' <<<"$who"; then
   echo "FATAL: dead-pid session still listed"; exit 1
 fi
@@ -380,11 +390,16 @@ grep -q 'ping for agy mid-turn' <<<"$out"
 out="$(agy_hook Stop e2e-agy-1 ',"terminationReason":"NO_TOOL_CALL"')"
 grep -q '"decision":"continue"' <<<"$out"
 grep -q 'please answer before stopping' <<<"$out"
-# USER_CANCELED Stop does not force continuation
+# USER_CANCELED and continuationActive Stop do not force continuation
 "$BIN" send --session sid:e2e-b --kind urgent agy-e2e "cancel check" >/dev/null
 out="$(agy_hook Stop e2e-agy-1 ',"terminationReason":"USER_CANCELED"')"
 [ "$out" = "{}" ]
-pass "Antigravity hook protocol (SessionStart, PreInvocation, Stop) works"
+out="$(agy_hook Stop e2e-agy-1 ',"terminationReason":"NO_TOOL_CALL","continuationActive":true')"
+[ "$out" = "{}" ]
+# Active Antigravity runtime beats inherited CLAUDE_SESSION_ID
+agyName="$(ANTIGRAVITY_AGENT=1 ANTIGRAVITY_CONVERSATION_ID=e2e-agy-1 CLAUDE_SESSION_ID=stale-claude "$BIN" register --print-name)"
+[ "$agyName" = "agy-e2e" ]
+pass "Antigravity hook protocol (SessionStart, PreInvocation, Stop, continuationActive, env precedence) works"
 
 say "agy session that missed its SessionStart recovers from inside the session"
 # No SessionStart ever ran for these conversations: the plugin was installed
@@ -413,6 +428,9 @@ out="$(printf '{"hookEventName":"PreInvocation","conversationId":"e2e-agy-first"
 grep -q '"injectSteps"' <<<"$out"
 grep -q "You are 'agy-first'" <<<"$out"
 grep -q "on a local bus shared with other AI agent sessions" <<<"$out"
+if grep -q "peer message" <<<"$out"; then
+  echo "FATAL: join summary must not be wrapped as a peer message"; exit 1
+fi
 # (`who`, not `peers`: the hook above mapped this test's own process tree to
 # the session, and peers hides the caller's own session)
 out="$("$BIN" who --all)"
@@ -422,6 +440,70 @@ out="$(printf '{"hookEventName":"PreInvocation","conversationId":"e2e-agy-first"
   | AGENTBUS_AGENT=antigravity "$BIN" hook)"
 grep -q "mail after a late join" <<<"$out"
 pass "a session whose first hook is PreInvocation registers, gets the join summary and its mail"
+
+say "v0.4.0: trailing CLI flags, repo-scoped broadcast + --global, file overlap, PreCompact, prune, doctor --probe"
+# Trailing flags work as documented in usage()
+"$BIN" register --session sid:e2e-repo-a1 --name repo-a1 --cwd "$WT_AUTH" --print-name >/dev/null
+"$BIN" register --session sid:e2e-repo-a2 --name repo-a2 --cwd "$WT_TESTS" --print-name >/dev/null
+"$BIN" register --session sid:e2e-repo-b1 --name repo-b1 --cwd "$REPO_B" --print-name >/dev/null
+hook UserPromptSubmit e2e-repo-a1 "$WT_AUTH" >/dev/null
+hook UserPromptSubmit e2e-repo-a2 "$WT_TESTS" >/dev/null
+hook UserPromptSubmit e2e-repo-b1 "$REPO_B" >/dev/null
+
+# Repo-scoped broadcast skips repo-b1 by default; --global reaches it
+out="$(cd "$WT_AUTH" && "$BIN" send all "repo-a only broadcast" --session sid:e2e-repo-a1)"
+grep -q 'skipped; pass --global' <<<"$out"
+out="$(hook PostToolUse e2e-repo-a2 "$WT_TESTS")"
+grep -q 'repo-a only broadcast' <<<"$out"
+out="$(hook PostToolUse e2e-repo-b1 "$REPO_B")"
+[ -z "$out" ]
+out="$(cd "$WT_AUTH" && "$BIN" send all "global broadcast" --global --session sid:e2e-repo-a1)"
+! grep -q 'skipped' <<<"$out"
+out="$(hook PostToolUse e2e-repo-b1 "$REPO_B")"
+grep -q 'global broadcast' <<<"$out"
+# Trailing flags on reply and ask
+"$BIN" reply "trailing flag reply" --to repo-a1 --session sid:e2e-repo-a2 >/dev/null
+out="$(hook PostToolUse e2e-repo-a1 "$WT_AUTH")"
+grep -q 'trailing flag reply' <<<"$out"
+out="$("$BIN" ask repo-a2 "trailing wait check" --wait 0 --session sid:e2e-repo-a1)"
+grep -q 'queued for' <<<"$out"
+pass "trailing CLI flags and repo-scoped broadcast (+ --global) work"
+
+# Passive file-edit overlap detection
+out="$(printf '{"hook_event_name":"PreToolUse","session_id":"e2e-repo-a1","cwd":"%s","tool_name":"Edit","tool_input":{"file_path":"%s/auth.go"}}' "$WT_AUTH" "$WT_AUTH" \
+  | AGENTBUS_SESSION_ID=sid:e2e-repo-a1 "$BIN" hook)"
+[ -z "$out" ]
+out="$(printf '{"hook_event_name":"PreToolUse","session_id":"e2e-repo-a2","cwd":"%s","tool_name":"Edit","tool_input":{"file_path":"%s/auth.go"}}' "$WT_AUTH" "$WT_AUTH" \
+  | AGENTBUS_SESSION_ID=sid:e2e-repo-a2 "$BIN" hook)"
+grep -q '\[agentbus\] overlap: repo-a1 edited auth.go' <<<"$out"
+pass "passive file-edit overlap detection warns second peer with zero noise on first edit"
+
+# Compaction survival (PreCompact and SessionStart source=compact)
+"$BIN" announce --session sid:e2e-repo-a1 "refactoring auth middleware" >/dev/null
+out="$(printf '{"hook_event_name":"PreCompact","session_id":"e2e-repo-a1","cwd":"%s"}' "$WT_AUTH" \
+  | AGENTBUS_SESSION_ID=sid:e2e-repo-a1 "$BIN" hook)"
+grep -q "\[agentbus\] identity: you are 'repo-a1'; scope: refactoring auth middleware; peers in repo: [1-9][0-9]*; unread:" <<<"$out"
+out="$(printf '{"hook_event_name":"SessionStart","session_id":"e2e-repo-a1","cwd":"%s","source":"compact"}' "$WT_AUTH" \
+  | AGENTBUS_SESSION_ID=sid:e2e-repo-a1 "$BIN" hook)"
+grep -q "\[agentbus\] identity: you are 'repo-a1'; scope: refactoring auth middleware" <<<"$out"
+pass "PreCompact and SessionStart(compact) emit compact identity refresher"
+
+# agentbus prune --all evicts idle sessions and keeps working ones
+hook Stop e2e-repo-b1 "$REPO_B" >/dev/null
+out="$("$BIN" prune --all)"
+grep -q 'pruned [1-9][0-9]* idle session(s)' <<<"$out"
+who_all="$("$BIN" who --all)"
+if grep -q '^repo-b1 ' <<<"$who_all"; then
+  echo "FATAL: pruned idle session repo-b1 still listed"; exit 1
+fi
+grep -q '^repo-a2 ' <<<"$who_all"
+pass "prune --all evicts idle sessions while keeping working sessions"
+
+# doctor --probe reports live identity and daemon ping
+out="$(PATH="$ROOT:$PATH" "$BIN" doctor --probe)"
+grep -q '\[ok\] identity: harness=' <<<"$out"
+grep -q 'probe: procinfo' <<<"$out"
+pass "doctor --probe reports live identity and diagnostics"
 
 say "doctor warns about a stale agentbus build on PATH"
 mkdir -p "$AGENTBUS_HOME/fakebin"

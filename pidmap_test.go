@@ -45,3 +45,39 @@ func writeTestPidMap(path, key string) error {
 	}
 	return os.WriteFile(path, []byte(key+"\n"), 0o600)
 }
+
+func TestPrunePidMapRemovesDeadEntries(t *testing.T) {
+	home := t.TempDir()
+	recordPidMapFor(home, "sid:live-1", 101, "1000", filepath.Join(home, "repo-live"))
+	recordPidMapFor(home, "sid:dead-1", 202, "2000", filepath.Join(home, "repo-dead"))
+	if err := writeFileAtomic(filepath.Join(home, "pidmap", ".last-prune"), []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	removed := prunePidMap(home, func(pid int, start string) bool {
+		return pid == 101 && start == "1000"
+	})
+	if removed != 2 {
+		t.Fatalf("removed %d entries, want 2 (dead legacy file + dead .d dir)", removed)
+	}
+	if got := lookupPidMapFor(home, 101, "1000", filepath.Join(home, "repo-live")); got != "sid:live-1" {
+		t.Fatalf("live entry should remain, got %q", got)
+	}
+	if got := lookupPidMapFor(home, 202, "2000", filepath.Join(home, "repo-dead")); got != "" {
+		t.Fatalf("dead entry should be pruned, got %q", got)
+	}
+}
+
+func TestHasExplicitSessionEnv(t *testing.T) {
+	clearSessionEnvs(t)
+	if hasExplicitSessionEnv() {
+		t.Fatal("expected false with no session env")
+	}
+	t.Setenv("CLAUDE_SESSION_ID", "zcode-hook-only")
+	if hasExplicitSessionEnv() {
+		t.Fatal("CLAUDE_SESSION_ID alone should not skip pidmap (ZCode Bash lacks it)")
+	}
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "claude-1")
+	if !hasExplicitSessionEnv() {
+		t.Fatal("CLAUDE_CODE_SESSION_ID should skip pidmap")
+	}
+}

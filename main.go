@@ -14,7 +14,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -70,6 +72,8 @@ func run(args []string) int {
 		return cmdMcp(rest)
 	case "inbox":
 		return cmdInbox(rest)
+	case "prune":
+		return cmdPrune(rest)
 	case "leave":
 		return cmdLeave(rest)
 	case "log":
@@ -106,14 +110,16 @@ Usage:
   agentbus announce "fixing auth in wt-auth" # publish your status
   agentbus send <name|all> "message"         # queue a peer / broadcast message
                                              #   --kind chat|request|reply|notice|urgent
+                                             #   --global (broadcast across all repos)
   agentbus receipt <message-id> [--json]     # per-recipient delivery acceptance
   agentbus ask <name> "question" [--wait 120] # send a request and wait for the reply
                                              #   --wait 0 returns immediately
   agentbus reply "message" [--to <name>]     # answer the latest peer message
-  agentbus notify <name|all> "information"   # one-way notice (no reply expected)
+  agentbus notify <name|all> "information"   # one-way notice (--global for all repos)
   agentbus primer                            # print the session contract a harness
                                              # should load (system prompt / AGENTS.md)
   agentbus inbox [--wait 60] [--peek]        # read your messages
+  agentbus prune [--idle 24h | --all]        # evict stale idle sessions
   agentbus leave                             # leave the bus (automatic on exit anyway)
   agentbus log [-n 20]                       # recent bus traffic (all sessions)
   agentbus mcp                               # run as a stdio MCP server (tools for
@@ -122,7 +128,7 @@ Usage:
                                              # ones you pick (hooks/plugin/skill).
                                              # --agents claude,zcode,kimi,dsh,codex,antigravity
                                              # --uninstall removes agentbus wiring
-  agentbus status | doctor                   # daemon state / installation checks
+  agentbus status | doctor [--probe]         # daemon state / installation & live checks
   agentbus serve [--detach] | stop           # daemon lifecycle (auto-spawns anyway)
 
 Communication patterns: send (direct or broadcast via "all"), ask (request-
@@ -171,47 +177,72 @@ func sessionKey(explicit string) string {
 	return ""
 }
 
-// hookSessionKey prefers env vars (cheapest), then the hook stdin payload's
-// session_id, then the owning agent process. IDs are normalized to a single
-// "sid:" prefix so a caller that already speaks the canonical form (for
-// example the DSH plugin passing "sid:session-…") is not double-prefixed.
+// hookSessionKey resolves the stable session key. The hook payload's own
+// session_id/conversationId always wins, followed by explicit
+// AGENTBUS_SESSION_ID, then the active harness's session env (so an active
+// Antigravity runtime beats stale inherited CLAUDE_* env vars), then
+// workspace-scoped pidmap and the owning agent process. IDs are normalized to
+// a single "sid:" prefix so callers already speaking the canonical form are
+// not double-prefixed.
 func hookSessionKey(stdinSid string) string {
 	sidKey := func(v string) string {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return ""
+		}
 		if strings.HasPrefix(v, "sid:") {
 			return v
 		}
 		return "sid:" + v
 	}
-	if v := os.Getenv("AGENTBUS_SESSION_ID"); v != "" {
-		return sidKey(v)
+	if k := sidKey(stdinSid); k != "" {
+		return k
 	}
-	if stdinSid != "" {
-		return sidKey(stdinSid)
+	if k := sidKey(os.Getenv("AGENTBUS_SESSION_ID")); k != "" {
+		return k
 	}
-	if v := os.Getenv("CLAUDE_SESSION_ID"); v != "" {
-		return sidKey(v)
+	// When running inside an active Antigravity runtime, prefer its
+	// conversation ID ahead of stale inherited CLAUDE_* env vars.
+	if agyConv := sidKey(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); agyConv != "" &&
+		(os.Getenv("ANTIGRAVITY_AGENT") != "" || os.Getenv("ANTIGRAVITY_LS_ADDRESS") != "") {
+		return agyConv
 	}
-	// Claude Code exports this to Bash tool subprocesses (hooks receive the
-	// same value as session_id). Without it, CLI calls made by the agent are
-	// attributed to the human "user" because the pid fallback does not match
-	// the sid-keyed registration.
-	if v := os.Getenv("CLAUDE_CODE_SESSION_ID"); v != "" {
-		return sidKey(v)
+	// Claude Code exports CLAUDE_CODE_SESSION_ID to Bash tool subprocesses
+	// (matching session_id in hooks).
+	if k := sidKey(os.Getenv("CLAUDE_CODE_SESSION_ID")); k != "" {
+		return k
 	}
-	// Antigravity CLI exports ANTIGRAVITY_CONVERSATION_ID to run_command
-	// subprocesses (matching conversationId in its hook JSON payloads).
-	if v := os.Getenv("ANTIGRAVITY_CONVERSATION_ID"); v != "" {
-		return sidKey(v)
+	if k := sidKey(os.Getenv("CLAUDE_SESSION_ID")); k != "" {
+		return k
+	}
+	if k := sidKey(os.Getenv("ZCODE_SESSION_ID")); k != "" {
+		return k
+	}
+	if k := sidKey(os.Getenv("KIMI_SESSION_ID")); k != "" {
+		return k
+	}
+	// Fallback when ANTIGRAVITY_CONVERSATION_ID is set standalone (e.g. scripts/tests).
+	if k := sidKey(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); k != "" {
+		return k
 	}
 	if a := procinfo.Detect(); a.Pid > 0 {
 		// The agent process may be known to the hooks (sid) even when this CLI
-		// invocation is a plain Bash subprocess with no session env (ZCode).
+		// invocation is a plain Bash subprocess with no session env (ZCode/Kimi).
 		if sid := lookupPidMap(busHome(), a.Pid, a.Start); sid != "" {
 			return sid
 		}
 		return fmt.Sprintf("pid:%d:%s", a.Pid, a.Start)
 	}
 	return ""
+}
+
+// hasExplicitSessionEnv reports whether the current process already carries a
+// subprocess-inherited session environment variable, making pidmap writes
+// unnecessary on every hook call.
+func hasExplicitSessionEnv() bool {
+	return os.Getenv("AGENTBUS_SESSION_ID") != "" ||
+		os.Getenv("CLAUDE_CODE_SESSION_ID") != "" ||
+		os.Getenv("ANTIGRAVITY_CONVERSATION_ID") != ""
 }
 
 // pidMapPath is the per-agent-process identity file written by hook runs.
@@ -223,14 +254,15 @@ func pidMapPath(home string, pid int, start string) string {
 
 // recordPidMap lets a later CLI call made from inside the agent (a Bash tool
 // subprocess with no session env) recover the sid identity by walking back to
-// the agent process. ZCode exposes no session variable to its Bash tool.
+// the agent process. ZCode/Kimi expose no session variable to their Bash tool.
 func recordPidMap(home, key string) {
-	if !strings.HasPrefix(key, "sid:") {
+	if !strings.HasPrefix(key, "sid:") || hasExplicitSessionEnv() {
 		return
 	}
 	a := procinfo.Detect()
 	cwd, _ := os.Getwd()
 	recordPidMapFor(home, key, a.Pid, a.Start, cwd)
+	maybePrunePidMap(home)
 }
 
 func pidMapScopedPath(home string, pid int, start, cwd string) string {
@@ -241,22 +273,102 @@ func pidMapScopedPath(home string, pid int, start, cwd string) string {
 	return filepath.Join(home, "pidmap", fmt.Sprintf("%d-%s.d", pid, start), fmt.Sprintf("%x", sum))
 }
 
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Chmod(perm); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
 func recordPidMapFor(home, key string, pid int, start, cwd string) {
 	if pid <= 0 || start == "" || !strings.HasPrefix(key, "sid:") {
 		return
 	}
+	payload := []byte(key + "\n")
 	legacy := pidMapPath(home, pid, start)
-	if err := os.MkdirAll(filepath.Dir(legacy), 0o700); err != nil {
-		return
+	if readPidMap(legacy) != key {
+		_ = writeFileAtomic(legacy, payload, 0o600)
 	}
-	_ = os.WriteFile(legacy, []byte(key+"\n"), 0o600)
 	// A long-lived host can multiplex several sessions over one PID. Scope the
 	// authoritative mapping by workspace; the legacy file remains for old clients.
 	if scoped := pidMapScopedPath(home, pid, start, cwd); scoped != "" {
-		if err := os.MkdirAll(filepath.Dir(scoped), 0o700); err == nil {
-			_ = os.WriteFile(scoped, []byte(key+"\n"), 0o600)
+		if readPidMap(scoped) != key {
+			_ = writeFileAtomic(scoped, payload, 0o600)
 		}
 	}
+}
+
+const pidMapPruneInterval = 5 * time.Minute
+
+func maybePrunePidMap(home string) {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	dir := filepath.Join(home, "pidmap")
+	stamp := filepath.Join(dir, ".last-prune")
+	if info, err := os.Stat(stamp); err == nil && time.Since(info.ModTime()) < pidMapPruneInterval {
+		return
+	}
+	prunePidMap(home, procinfo.Alive)
+	_ = writeFileAtomic(stamp, []byte("1\n"), 0o600)
+}
+
+// prunePidMap removes pidmap files/directories belonging to dead PIDs.
+func prunePidMap(home string, alive func(pid int, start string) bool) int {
+	if alive == nil {
+		return 0
+	}
+	dir := filepath.Join(home, "pidmap")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		base := strings.TrimSuffix(name, ".d")
+		pidStr, start, ok := strings.Cut(base, "-")
+		if !ok || start == "" {
+			continue
+		}
+		pid, err := strconv.Atoi(pidStr)
+		if err != nil || pid <= 0 {
+			continue
+		}
+		if !alive(pid, start) {
+			if os.RemoveAll(filepath.Join(dir, name)) == nil {
+				removed++
+			}
+		}
+	}
+	return removed
 }
 
 func lookupPidMap(home string, pid int, start string) string {
@@ -301,6 +413,28 @@ func detectAgent() (pid int, pidStart, label string) {
 		a.Label = "unknown"
 	}
 	return a.Pid, a.Start, a.Label
+}
+
+// resolveAgentLabel picks the harness label: explicit AGENTBUS_AGENT env wins,
+// then explicit hook payload harness (agy/kimi), then active Antigravity env,
+// then procinfo detection.
+func resolveAgentLabel(detected string, agy, kimi bool) string {
+	if env := strings.TrimSpace(os.Getenv("AGENTBUS_AGENT")); env != "" {
+		return env
+	}
+	if agy {
+		return "antigravity"
+	}
+	if kimi {
+		return "kimi"
+	}
+	if os.Getenv("ANTIGRAVITY_AGENT") != "" || os.Getenv("ANTIGRAVITY_CONVERSATION_ID") != "" {
+		return "antigravity"
+	}
+	if detected == "" {
+		return "unknown"
+	}
+	return detected
 }
 
 func gitBranch(dir string) string {
@@ -378,6 +512,67 @@ func newFlagSet(name string) *flag.FlagSet {
 	return fs
 }
 
+type isBoolFlag interface {
+	IsBoolFlag() bool
+}
+
+// reorderFlags moves known flags (and their values) ahead of positional
+// arguments so commands like `agentbus reply "done" --to bob` and
+// `agentbus ask bob "hi?" --wait 60` work with Go's flag package. Scanning
+// stops at "--", preserving everything after it as positional arguments.
+func reorderFlags(fs *flag.FlagSet, args []string) []string {
+	known := map[string]bool{}
+	bools := map[string]bool{}
+	fs.VisitAll(func(f *flag.Flag) {
+		known[f.Name] = true
+		if bf, ok := f.Value.(isBoolFlag); ok && bf.IsBoolFlag() {
+			bools[f.Name] = true
+		}
+	})
+	var flags, pos []string
+	sawDashDash := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			sawDashDash = true
+			pos = append(pos, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(a, "-") && a != "-" {
+			raw := strings.TrimPrefix(strings.TrimPrefix(a, "-"), "-")
+			name := raw
+			hasEq := false
+			if eq := strings.IndexByte(raw, '='); eq >= 0 {
+				name = raw[:eq]
+				hasEq = true
+			}
+			if known[name] {
+				flags = append(flags, a)
+				if !hasEq && !bools[name] && i+1 < len(args) {
+					i++
+					flags = append(flags, args[i])
+				}
+				continue
+			}
+			// Keep unknown flags before positional args in the flag list so
+			// fs.Parse still reports them as bad flags.
+			if len(pos) == 0 {
+				flags = append(flags, a)
+				continue
+			}
+		}
+		pos = append(pos, a)
+	}
+	if sawDashDash {
+		out := make([]string, 0, len(flags)+1+len(pos))
+		out = append(out, flags...)
+		out = append(out, "--")
+		out = append(out, pos...)
+		return out
+	}
+	return append(flags, pos...)
+}
+
 func fail(format string, a ...any) int {
 	fmt.Fprintf(os.Stderr, "agentbus: "+format+"\n", a...)
 	return 1
@@ -420,6 +615,9 @@ func cmdStop(args []string) int {
 	deadline := time.Now().Add(2 * time.Second)
 	for client.Alive(home) && time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond)
+	}
+	if client.Alive(home) {
+		return fail("daemon still running after shutdown timeout (%s)", client.SocketPath(home))
 	}
 	fmt.Println("[agentbus] daemon stopped")
 	return 0
@@ -473,6 +671,7 @@ func kimiFirstRoster(home, key, cwd string) {
 		cwd, _ = os.Getwd()
 	}
 	pid, pidStart, label := detectAgent()
+	label = resolveAgentLabel(label, false, true)
 	repo := gitRepo(cwd)
 	resp, err := client.Call(home, true, proto.Request{
 		Op: "register", ID: key, Want: os.Getenv("AGENTBUS_NAME"), Agent: label, Cwd: cwd,
@@ -487,17 +686,23 @@ func kimiFirstRoster(home, key, cwd string) {
 }
 
 type hookInput struct {
-	EventName          string   `json:"hook_event_name"`
-	SessionID          string   `json:"session_id"`
-	Cwd                string   `json:"cwd"`
-	ClientType         string   `json:"client_type"`
-	AgentState         string   `json:"agentbus_state"`
-	WaitMs             int      `json:"wait_ms"`
-	AgyEventName       string   `json:"hookEventName"`
-	ConversationID     string   `json:"conversationId"`
-	WorkspacePaths     []string `json:"workspacePaths"`
-	TerminationReason  string   `json:"terminationReason"`
-	ContinuationActive bool     `json:"continuationActive"`
+	EventName          string          `json:"hook_event_name"`
+	SessionID          string          `json:"session_id"`
+	Cwd                string          `json:"cwd"`
+	ClientType         string          `json:"client_type"`
+	AgentState         string          `json:"agentbus_state"`
+	WaitMs             int             `json:"wait_ms"`
+	Source             string          `json:"source"`
+	Trigger            string          `json:"trigger"`
+	ToolName           string          `json:"tool_name"`
+	ToolNameCC         string          `json:"toolName"`
+	ToolInput          json.RawMessage `json:"tool_input"`
+	ToolInputCC        json.RawMessage `json:"toolInput"`
+	AgyEventName       string          `json:"hookEventName"`
+	ConversationID     string          `json:"conversationId"`
+	WorkspacePaths     []string        `json:"workspacePaths"`
+	TerminationReason  string          `json:"terminationReason"`
+	ContinuationActive bool            `json:"continuationActive"`
 }
 
 func nativeDeliveryForHook(h hookInput) *proto.Delivery {
@@ -555,29 +760,32 @@ func cmdHook(args []string) int {
 	// reason on stderr (no JSON envelope).
 	kimi := h.ClientType == "kimi_code_cli"
 	native := nativeDeliveryForHook(h)
+	agentLabel := hookAgent(agy, kimi)
 	asyncWatch := len(args) == 1 && args[0] == "--async-watch"
 	if asyncWatch {
 		if eventName != "UserPromptSubmit" {
 			return 0
 		}
-		msgs := pollForHook(home, key, bus.StateWorking, hookPollOptions{waitMs: 540000, activeOnly: true, cwd: cwd})
-		if len(msgs) > 0 {
-			fmt.Print(hookContextJSON(eventName, incomingText(msgs)))
+		// Do not force StateWorking here: the synchronous UserPromptSubmit hook
+		// already marks the turn working, and setting StateWorking from an async
+		// hook can race with a fast Stop and leave a finished turn stuck working.
+		msgs, joined := pollForHook(home, key, "", hookPollOptions{waitMs: 540000, activeOnly: true, agent: agentLabel, cwd: cwd})
+		if text := formatHookOutput(joined, msgs, ""); text != "" {
+			fmt.Print(hookContextJSON(eventName, text))
 		}
 		return 0
 	}
 	switch eventName {
 	case "SessionStart":
 		pid, pidStart, label := detectAgent()
-		if agy && label == "unknown" {
-			label = "antigravity"
-		}
+		label = resolveAgentLabel(label, agy, kimi)
 		if cwd == "" {
 			cwd, _ = os.Getwd()
 		}
+		repo := gitRepo(cwd)
 		resp, err := client.Call(home, true, proto.Request{
 			Op: "register", ID: key, Want: os.Getenv("AGENTBUS_NAME"), Agent: label, Cwd: cwd,
-			Repo: gitRepo(cwd), Branch: gitBranch(cwd), Pid: pid, PidStart: pidStart, Delivery: native,
+			Repo: repo, Branch: gitBranch(cwd), Pid: pid, PidStart: pidStart, Delivery: native,
 			// A freshly started session sits at the prompt until its first
 			// prompt arrives; that is idle, not "in progress".
 			State: bus.StateIdle,
@@ -586,38 +794,65 @@ func cmdHook(args []string) int {
 			hookFail(home, err, resp)
 			return agyEmpty()
 		}
+		summary := joinSummary(resp, cwd, repo)
+		if strings.EqualFold(h.Source, "compact") {
+			if ref := compactRefresherText(home, key, cwd, repo, resp.Name, agentLabel, native); ref != "" {
+				summary = ref
+			}
+		}
 		if agy {
-			fmt.Print(agyInjectJSON(joinSummary(resp, cwd, gitRepo(cwd))))
+			fmt.Print(agyInjectJSON(summary))
 		} else if !kimi {
-			fmt.Print(hookContextJSON("SessionStart", joinSummary(resp, cwd, gitRepo(cwd))))
+			fmt.Print(hookContextJSON("SessionStart", summary))
+		}
+	case "PreCompact", "PreCompress":
+		ref := compactRefresherText(home, key, cwd, "", "", agentLabel, native)
+		if ref == "" {
+			return agyEmpty()
+		}
+		if agy {
+			fmt.Print(agyInjectJSON(ref))
+		} else if kimi {
+			fmt.Print(ref)
+		} else {
+			fmt.Print(hookContextJSON(eventName, ref))
 		}
 	case "UserPromptSubmit":
 		if kimi {
 			kimiFirstRoster(home, key, cwd)
 		}
-		if msgs := pollForHook(home, key, bus.StateWorking, hookPollOptions{delivery: native, cwd: cwd}); len(msgs) > 0 {
+		msgs, joined := pollForHook(home, key, bus.StateWorking, hookPollOptions{delivery: native, agent: agentLabel, cwd: cwd})
+		if text := formatHookOutput(joined, msgs, ""); text != "" {
 			if kimi {
-				fmt.Print(incomingText(msgs))
+				fmt.Print(text)
+			} else if agy {
+				fmt.Print(agyInjectJSON(text))
 			} else {
-				fmt.Print(hookContextJSON(eventName, incomingText(msgs)))
-			}
-		}
-	case "PreInvocation", "PostInvocation":
-		if msgs := pollForHook(home, key, bus.StateWorking, hookPollOptions{delivery: native, agent: hookAgent(agy), cwd: cwd}); len(msgs) > 0 {
-			if agy {
-				fmt.Print(agyInjectJSON(incomingText(msgs)))
-			} else {
-				fmt.Print(hookContextJSON(eventName, incomingText(msgs)))
+				fmt.Print(hookContextJSON(eventName, text))
 			}
 		} else {
 			return agyEmpty()
 		}
-	case "PreToolUse", "PostToolUse", "PostToolUseFailure", "PostToolBatch":
+	case "PreInvocation", "PostInvocation":
+		msgs, joined := pollForHook(home, key, bus.StateWorking, hookPollOptions{delivery: native, agent: agentLabel, cwd: cwd})
+		if text := formatHookOutput(joined, msgs, ""); text != "" {
+			if agy {
+				fmt.Print(agyInjectJSON(text))
+			} else {
+				fmt.Print(hookContextJSON(eventName, text))
+			}
+		} else {
+			return agyEmpty()
+		}
+	case "PreToolUse", "PostToolUse", "PostToolUseFailure", "PostToolBatch", "BeforeTool":
 		// Kimi treats tool events as observation-only: refresh presence and the
 		// native delivery endpoint without consuming mail that stdout cannot show.
 		if kimi {
 			peek := false
 			_, _ = client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &peek, State: bus.StateWorking, Delivery: native})
+			if eventName == "PreToolUse" || eventName == "PostToolUse" || eventName == "BeforeTool" {
+				_ = touchToolFile(home, key, h, cwd)
+			}
 			return 0
 		}
 		if agy {
@@ -625,10 +860,18 @@ func cmdHook(args []string) int {
 			// mid-turn delivery before every model call.
 			peek := false
 			_, _ = client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &peek, State: bus.StateWorking, Delivery: native})
+			if eventName == "PreToolUse" || eventName == "PostToolUse" || eventName == "BeforeTool" {
+				_ = touchToolFile(home, key, h, cwd)
+			}
 			return agyEmpty()
 		}
-		if msgs := pollForHook(home, key, bus.StateWorking, hookPollOptions{delivery: native}); len(msgs) > 0 {
-			fmt.Print(hookContextJSON(eventName, incomingText(msgs)))
+		msgs, joined := pollForHook(home, key, bus.StateWorking, hookPollOptions{delivery: native, agent: agentLabel, cwd: cwd})
+		warn := ""
+		if eventName == "PreToolUse" || eventName == "PostToolUse" || eventName == "BeforeTool" {
+			warn = touchToolFile(home, key, h, cwd)
+		}
+		if text := formatHookOutput(joined, msgs, warn); text != "" {
+			fmt.Print(hookContextJSON(eventName, text))
 		}
 	case "TurnStarted":
 		peek := false
@@ -673,15 +916,16 @@ func cmdHook(args []string) int {
 		if err != nil || !resp.Ok || len(resp.Messages) == 0 {
 			return agyEmpty()
 		}
-		if agy && isAgyNonContinuableStop(h.TerminationReason) {
+		if agy && (h.ContinuationActive || isAgyNonContinuableStop(h.TerminationReason)) {
 			return agyEmpty()
 		}
 		if !shouldWakeIdle(resp.Messages, resp.Name) {
 			return agyEmpty()
 		}
 		take := true
-		resp, err = client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &take, Delivery: native})
+		resp, err = client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &take, State: bus.StateWorking, Delivery: native})
 		if err != nil || !resp.Ok || len(resp.Messages) == 0 {
+			_, _ = client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &peek, State: bus.StateIdle, Delivery: native})
 			return agyEmpty()
 		}
 		if kimi {
@@ -698,6 +942,7 @@ func cmdHook(args []string) int {
 			_ = os.Remove(kimiRosterMarker(home, key))
 		}
 		_, _ = client.Call(home, true, proto.Request{Op: "leave", ID: key})
+		return agyEmpty()
 	default:
 		return agyEmpty()
 	}
@@ -706,11 +951,184 @@ func cmdHook(args []string) int {
 
 func isAgyNonContinuableStop(reason string) bool {
 	switch reason {
-	case "USER_CANCELED", "ERROR", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED":
+	case "USER_CANCELED", "ERROR", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED",
+		"TERMINAL_STEP_TYPE", "TERMINAL_CUSTOM_HOOK", "INJECTED_RESPONSE":
 		return true
 	default:
 		return false
 	}
+}
+
+var fileEditTools = map[string]bool{
+	"Edit":                       true,
+	"Write":                      true,
+	"MultiEdit":                  true,
+	"NotebookEdit":               true,
+	"replace_file_content":       true,
+	"multi_replace_file_content": true,
+	"write_to_file":              true,
+	"edit_file":                  true,
+	"write_file":                 true,
+	"apply_patch":                true,
+	"StrReplaceFile":             true,
+	"WriteFile":                  true,
+}
+
+func isFileEditTool(name string) bool {
+	return fileEditTools[name]
+}
+
+// extractToolFilePath pulls the target file path from a file-editing tool's
+// JSON input payload and resolves relative paths against cwd.
+func extractToolFilePath(toolName string, raw json.RawMessage, cwd string) string {
+	if len(raw) == 0 || !isFileEditTool(toolName) {
+		return ""
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return ""
+	}
+	path := ""
+	for _, k := range []string{"file_path", "path", "TargetFile", "target_file", "notebook_path", "Path"} {
+		if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
+			path = strings.TrimSpace(v)
+			break
+		}
+	}
+	if path == "" && toolName == "apply_patch" {
+		for _, k := range []string{"patch", "input"} {
+			if v, ok := m[k].(string); ok {
+				for _, line := range strings.Split(v, "\n") {
+					line = strings.TrimSpace(line)
+					for _, prefix := range []string{"*** Update File: ", "*** Add File: ", "*** Delete File: "} {
+						if strings.HasPrefix(line, prefix) {
+							path = strings.TrimSpace(strings.TrimPrefix(line, prefix))
+							break
+						}
+					}
+					if path != "" {
+						break
+					}
+				}
+			}
+			if path != "" {
+				break
+			}
+		}
+	}
+	if path == "" {
+		return ""
+	}
+	if !filepath.IsAbs(path) {
+		base := cwd
+		if base == "" {
+			base, _ = os.Getwd()
+		}
+		if base != "" {
+			path = filepath.Join(base, path)
+		}
+	}
+	return filepath.Clean(path)
+}
+
+func touchToolFile(home, key string, h hookInput, cwd string) string {
+	toolName := h.ToolName
+	if toolName == "" {
+		toolName = h.ToolNameCC
+	}
+	toolInput := h.ToolInput
+	if len(toolInput) == 0 {
+		toolInput = h.ToolInputCC
+	}
+	absPath := extractToolFilePath(toolName, toolInput, cwd)
+	if absPath == "" {
+		return ""
+	}
+	resp, err := client.Call(home, true, proto.Request{Op: "touch", ID: key, Path: absPath})
+	if err != nil || !resp.Ok || len(resp.Overlaps) == 0 {
+		return ""
+	}
+	return overlapWarning(resp.Overlaps, cwd)
+}
+
+func formatHookOutput(joined string, msgs []bus.Msg, extra string) string {
+	var parts []string
+	if s := strings.TrimSpace(joined); s != "" {
+		parts = append(parts, s)
+	}
+	if len(msgs) > 0 {
+		if s := strings.TrimSpace(incomingText(msgs)); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	if s := strings.TrimSpace(extra); s != "" {
+		parts = append(parts, s)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.Join(parts, "\n") + "\n"
+}
+
+func compactRefresherText(home, key, cwd, repo, knownName, agent string, delivery *proto.Delivery) string {
+	peek := false
+	pollResp, err := client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &peek, Delivery: delivery})
+	if err != nil {
+		return ""
+	}
+	if !pollResp.Ok && strings.Contains(pollResp.Error, "unknown session") {
+		if reg, rCwd, rRepo := registerForgotten(home, key, "", cwd, agent, delivery); reg != nil {
+			knownName = reg.Name
+			if cwd == "" {
+				cwd = rCwd
+			}
+			if repo == "" {
+				repo = rRepo
+			}
+			pollResp, err = client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &peek, Delivery: delivery})
+			if err != nil {
+				return ""
+			}
+		}
+	}
+	if !pollResp.Ok {
+		return ""
+	}
+	name := pollResp.Name
+	if name == "" {
+		name = knownName
+	}
+	if name == "" {
+		return ""
+	}
+	unread := len(pollResp.Messages)
+	status := ""
+	myRepo := repo
+	myCwd := cwd
+	repoPeers := 0
+	if whoResp, err := client.Call(home, true, proto.Request{Op: "who"}); err == nil && whoResp.Ok {
+		for _, s := range whoResp.Sessions {
+			if s.ID == key {
+				status = s.Status
+				if myRepo == "" {
+					myRepo = s.Repo
+				}
+				if myCwd == "" {
+					myCwd = s.Cwd
+				}
+				break
+			}
+		}
+		for _, s := range whoResp.Sessions {
+			if s.ID == key || !s.Working {
+				continue
+			}
+			if (myRepo != "" && s.Repo == myRepo) || (myRepo == "" && myCwd != "" && samePath(myCwd, s.Cwd)) {
+				repoPeers++
+			}
+		}
+	}
+	return compactRefresher(name, status, repoPeers, unread)
 }
 
 // wakeMode interprets AGENTBUS_WAKE. Default ("request") wakes an idle session
@@ -752,10 +1170,10 @@ type hookPollOptions struct {
 }
 
 // pollForHook polls once and reports the turn state in the same round-trip;
-// if the daemon forgot us (state wiped), it silently re-registers and retries.
-// The re-register hands back the join summary with the mail, because a
-// session the bus did not know never got it from a SessionStart.
-func pollForHook(home, key, state string, options ...hookPollOptions) []bus.Msg {
+// if the daemon forgot us (state wiped or missed SessionStart), it silently
+// re-registers and retries, returning the join summary separately so it is
+// never wrapped inside a fake peer-message block.
+func pollForHook(home, key, state string, options ...hookPollOptions) ([]bus.Msg, string) {
 	var opt hookPollOptions
 	if len(options) > 0 {
 		opt = options[0]
@@ -767,21 +1185,23 @@ func pollForHook(home, key, state string, options ...hookPollOptions) []bus.Msg 
 	resp, err := client.Call(home, true, req)
 	if err != nil {
 		hookFail(home, err, resp)
-		return nil
+		return nil, ""
 	}
 	if resp.Ok {
-		return resp.Messages
+		return resp.Messages, ""
 	}
 	if strings.Contains(resp.Error, "unknown session") {
-		if reg := registerForgotten(home, key, state, opt.cwd, opt.agent, opt.delivery); reg != nil {
+		if reg, cwd, repo := registerForgotten(home, key, state, opt.cwd, opt.agent, opt.delivery); reg != nil {
+			joined := joinSummary(*reg, cwd, repo)
 			if resp, err = client.Call(home, true, req); err == nil && resp.Ok {
-				return append([]bus.Msg{joinMsg(*reg, opt.cwd)}, resp.Messages...)
+				return resp.Messages, joined
 			}
+			return nil, joined
 		}
-		return nil
+		return nil, ""
 	}
 	hookFail(home, nil, resp)
-	return nil
+	return nil, ""
 }
 
 // registerForgotten brings a session online when the bus does not know it:
@@ -790,40 +1210,36 @@ func pollForHook(home, key, state string, options ...hookPollOptions) []bus.Msg 
 // Every later hook and CLI call of such a session fails with "unknown
 // session", so without this it stays offline until it is restarted. *agent*
 // names the harness when the caller already knows it; empty means detect it.
-func registerForgotten(home, key, state, cwd, agent string, delivery *proto.Delivery) *proto.Response {
+func registerForgotten(home, key, state, cwd, agent string, delivery *proto.Delivery) (*proto.Response, string, string) {
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
 	pid, pidStart, label := detectAgent()
-	if agent != "" {
+	label = resolveAgentLabel(label, agent == "antigravity", agent == "kimi")
+	if agent != "" && strings.TrimSpace(os.Getenv("AGENTBUS_AGENT")) == "" {
 		label = agent
 	}
+	repo := gitRepo(cwd)
 	reg, err := client.Call(home, true, proto.Request{
 		Op: "register", ID: key, Want: os.Getenv("AGENTBUS_NAME"), Agent: label,
-		Cwd: cwd, Repo: gitRepo(cwd), Branch: gitBranch(cwd),
+		Cwd: cwd, Repo: repo, Branch: gitBranch(cwd),
 		Pid: pid, PidStart: pidStart, State: state, Delivery: delivery,
 	})
 	if err != nil || !reg.Ok {
-		return nil
+		return nil, cwd, repo
 	}
-	return &reg
-}
-
-// joinMsg wraps the join summary as a notice so a session registered late
-// meets the same contract a SessionStart hands out.
-func joinMsg(resp proto.Response, cwd string) bus.Msg {
-	return bus.Msg{
-		From: "agentbus", To: resp.Name, Kind: bus.KindNotice, Ts: time.Now().Unix(),
-		Body: joinSummary(resp, cwd, gitRepo(cwd)),
-	}
+	return &reg, cwd, repo
 }
 
 // hookAgent is the harness label for a hook payload that already identifies
-// itself as Antigravity's, so the label does not depend on what a walk up the
-// process tree finds.
-func hookAgent(agy bool) string {
+// itself (Antigravity or Kimi), so the label does not depend on what a walk
+// up the process tree finds.
+func hookAgent(agy, kimi bool) string {
 	if agy {
 		return "antigravity"
+	}
+	if kimi {
+		return "kimi"
 	}
 	return ""
 }
@@ -845,7 +1261,7 @@ func callAs(key string, req proto.Request) (proto.Response, error) {
 	if err != nil || resp.Ok || !agySession(key) || !strings.Contains(resp.Error, "unknown session") {
 		return resp, err
 	}
-	if registerForgotten(home, key, "", "", "antigravity", nil) == nil {
+	if reg, _, _ := registerForgotten(home, key, "", "", "antigravity", nil); reg == nil {
 		return resp, err
 	}
 	return client.Call(home, true, req)
@@ -862,7 +1278,7 @@ func ensureAgy(key string) {
 	peek := false
 	resp, err := client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &peek})
 	if err == nil && !resp.Ok && strings.Contains(resp.Error, "unknown session") {
-		registerForgotten(home, key, "", "", "antigravity", nil)
+		_, _, _ = registerForgotten(home, key, "", "", "antigravity", nil)
 	}
 }
 
@@ -895,7 +1311,7 @@ func cmdRegister(args []string) int {
 	pidStart := fs.String("pid-start", "", "override agent pid starttime (testing)")
 	printName := fs.Bool("print-name", false, "print only the resolved name (for scripts)")
 	asJSON := fs.Bool("json", false, "")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		return fail("bad flags: %v", err)
 	}
 	key := sessionKey(*session)
@@ -903,6 +1319,7 @@ func cmdRegister(args []string) int {
 		return fail("no agent session detected; run inside an agent session or pass --session <key>")
 	}
 	pid, pstart, label := detectAgent()
+	label = resolveAgentLabel(label, false, false)
 	if *pidF != 0 {
 		pid, pstart = *pidF, *pidStart
 	}
@@ -913,9 +1330,10 @@ func cmdRegister(args []string) int {
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
+	repo := gitRepo(cwd)
 	resp, err := client.Call(busHome(), true, proto.Request{
 		Op: "register", ID: key, Want: *name, Agent: label, Cwd: cwd,
-		Repo: gitRepo(cwd), Branch: gitBranch(cwd), Pid: pid, PidStart: pstart,
+		Repo: repo, Branch: gitBranch(cwd), Pid: pid, PidStart: pstart,
 	})
 	if err != nil {
 		return fail("%v", err)
@@ -931,7 +1349,7 @@ func cmdRegister(args []string) int {
 		printJSON(resp)
 		return 0
 	}
-	fmt.Print(joinSummary(resp, cwd, gitRepo(cwd)))
+	fmt.Print(joinSummary(resp, cwd, repo))
 	return 0
 }
 
@@ -941,7 +1359,7 @@ func cmdWho(args []string) int {
 	verbose2 := fs.Bool("verbose", false, "")
 	asJSON := fs.Bool("json", false, "")
 	all := fs.Bool("all", false, "include idle sessions (alive but not inside a turn)")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		return fail("bad flags: %v", err)
 	}
 	resp, err := client.Call(busHome(), true, proto.Request{Op: "who"})
@@ -1000,7 +1418,7 @@ func cmdPeers(args []string) int {
 	cwdF := fs.String("cwd", "", "workspace directory (default: $PWD)")
 	asJSON := fs.Bool("json", false, "")
 	all := fs.Bool("all", false, "include idle sessions (alive but not inside a turn)")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		return fail("bad flags: %v", err)
 	}
 	cwd := *cwdF
@@ -1084,7 +1502,7 @@ func cmdPeers(args []string) int {
 func cmdState(args []string) int {
 	fs := newFlagSet("state")
 	session := fs.String("session", "", "session key override")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		return fail("bad flags: %v", err)
 	}
 	if fs.NArg() < 1 {
@@ -1109,7 +1527,7 @@ func cmdState(args []string) int {
 func cmdAnnounce(args []string) int {
 	fs := newFlagSet("announce")
 	session := fs.String("session", "", "session key override")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		return fail("bad flags: %v", err)
 	}
 	if fs.NArg() < 1 {
@@ -1148,8 +1566,9 @@ func cmdSend(args []string) int {
 	kind := fs.String("kind", "chat", "chat|request|reply|notice|urgent")
 	kindAlias := fs.String("type", "", "alias for --kind")
 	replyTo := fs.String("reply-to", "", "messageId this replies to")
+	global := fs.Bool("global", false, "broadcast across all repos (default for 'all' is same repo)")
 	asJSON := fs.Bool("json", false, "")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		return fail("bad flags: %v", err)
 	}
 	if fs.NArg() < 2 {
@@ -1162,12 +1581,18 @@ func cmdSend(args []string) int {
 	if err := guardBody(body); err != nil {
 		return fail("%v", err)
 	}
-	req := proto.Request{Op: "send", To: to, Body: body, Kind: *kind, ReplyTo: *replyTo}
-	if key := sessionKey(*session); key != "" {
+	req := proto.Request{Op: "send", To: to, Body: body, Kind: *kind, ReplyTo: *replyTo, Global: *global}
+	isBroadcast := strings.EqualFold(to, "all") || strings.EqualFold(to, "#all")
+	if *from != "" && *session == "" {
+		req.From = *from
+	} else if key := sessionKey(*session); key != "" {
 		ensureAgy(key)
 		req.ID = key
-	} else if *from != "" {
-		req.From = *from
+	}
+	if isBroadcast && !*global && req.ID == "" {
+		if cwd, err := os.Getwd(); err == nil {
+			req.Repo = gitRepo(cwd)
+		}
 	}
 	resp, err := client.Call(busHome(), true, req)
 	if err != nil {
@@ -1180,14 +1605,18 @@ func cmdSend(args []string) int {
 		printJSON(resp)
 		return 0
 	}
+	skipNote := ""
+	if resp.Skipped > 0 {
+		skipNote = fmt.Sprintf(" (%d in other repos skipped; pass --global to include)", resp.Skipped)
+	}
 	switch {
 	case resp.Dup:
 		fmt.Println("[agentbus] identical message sent moments ago — suppressed")
-	case to == "all" || to == "#all":
+	case isBroadcast:
 		if strings.EqualFold(*kind, "request") {
-			fmt.Printf("[agentbus] broadcast request queued for %d session(s) — replies are optional and it will not wake idle sessions\n", resp.Recipients)
+			fmt.Printf("[agentbus] broadcast request queued for %d session(s)%s — replies are optional and it will not wake idle sessions\n", resp.Recipients, skipNote)
 		} else {
-			fmt.Printf("[agentbus] broadcast queued for %d session(s)\n", resp.Recipients)
+			fmt.Printf("[agentbus] broadcast queued for %d session(s)%s\n", resp.Recipients, skipNote)
 		}
 	case strings.EqualFold(*kind, "request"):
 		fmt.Printf("[agentbus] request %s queued for '%s' (a reply is expected; native push wakes an idle peer when available)\n", resp.MsgID, strings.ToLower(to))
@@ -1200,7 +1629,7 @@ func cmdSend(args []string) int {
 func cmdReceipt(args []string) int {
 	fs := newFlagSet("receipt")
 	asJSON := fs.Bool("json", false, "")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		return fail("bad flags: %v", err)
 	}
 	if fs.NArg() != 1 {
@@ -1245,7 +1674,7 @@ func cmdAsk(args []string) int {
 	fs := newFlagSet("ask")
 	session := fs.String("session", "", "session key override")
 	waitS := fs.Int("wait", 120, "seconds to wait for the reply")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		return fail("bad flags: %v", err)
 	}
 	if fs.NArg() < 2 {
@@ -1291,7 +1720,7 @@ func cmdReply(args []string) int {
 	fs := newFlagSet("reply")
 	session := fs.String("session", "", "session key override")
 	to := fs.String("to", "", "reply to this peer (default: the most recent peer message)")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		return fail("bad flags: %v", err)
 	}
 	if fs.NArg() < 1 {
@@ -1329,7 +1758,8 @@ func cmdNotify(args []string) int {
 	fs := newFlagSet("notify")
 	session := fs.String("session", "", "session key override")
 	from := fs.String("from", "", "sender name override")
-	if err := fs.Parse(args); err != nil {
+	global := fs.Bool("global", false, "broadcast across all repos (default for 'all' is same repo)")
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		return fail("bad flags: %v", err)
 	}
 	if fs.NArg() < 2 {
@@ -1339,12 +1769,18 @@ func cmdNotify(args []string) int {
 	if err := guardBody(body); err != nil {
 		return fail("%v", err)
 	}
-	req := proto.Request{Op: "send", To: to, Body: body, Kind: "notice"}
-	if key := sessionKey(*session); key != "" {
+	req := proto.Request{Op: "send", To: to, Body: body, Kind: "notice", Global: *global}
+	isBroadcast := strings.EqualFold(to, "all") || strings.EqualFold(to, "#all")
+	if *from != "" && *session == "" {
+		req.From = *from
+	} else if key := sessionKey(*session); key != "" {
 		ensureAgy(key)
 		req.ID = key
-	} else if *from != "" {
-		req.From = *from
+	}
+	if isBroadcast && !*global && req.ID == "" {
+		if cwd, err := os.Getwd(); err == nil {
+			req.Repo = gitRepo(cwd)
+		}
 	}
 	resp, err := client.Call(busHome(), true, req)
 	if err != nil {
@@ -1353,7 +1789,11 @@ func cmdNotify(args []string) int {
 	if !resp.Ok {
 		return fail("%s", resp.Error)
 	}
-	fmt.Printf("[agentbus] notice queued for %d session(s)\n", resp.Recipients)
+	skipNote := ""
+	if resp.Skipped > 0 {
+		skipNote = fmt.Sprintf(" (%d in other repos skipped; pass --global to include)", resp.Skipped)
+	}
+	fmt.Printf("[agentbus] notice queued for %d session(s)%s\n", resp.Recipients, skipNote)
 	return 0
 }
 
@@ -1372,7 +1812,7 @@ func cmdInbox(args []string) int {
 	waitS := fs.Int("wait", 0, "long-poll up to N seconds")
 	peek := fs.Bool("peek", false, "read without marking delivered")
 	asJSON := fs.Bool("json", false, "")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		return fail("bad flags: %v", err)
 	}
 	key := sessionKey(*session)
@@ -1405,10 +1845,62 @@ func cmdInbox(args []string) int {
 	return 0
 }
 
+func parseIdleDuration(raw string) (int64, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 24 * 3600, nil
+	}
+	if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		if n < 0 {
+			return 0, fmt.Errorf("--idle must be >= 0")
+		}
+		return n, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("invalid --idle duration %q (use e.g. 24h, 30m, or seconds)", raw)
+	}
+	if d < 0 {
+		return 0, fmt.Errorf("--idle must be >= 0")
+	}
+	return int64(d.Seconds()), nil
+}
+
+func cmdPrune(args []string) int {
+	fs := newFlagSet("prune")
+	idle := fs.String("idle", "24h", "evict idle sessions older than this duration (e.g. 24h, 30m, or seconds)")
+	all := fs.Bool("all", false, "evict all currently idle sessions")
+	asJSON := fs.Bool("json", false, "")
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
+		return fail("bad flags: %v", err)
+	}
+	var maxIdleSec int64
+	if !*all {
+		sec, err := parseIdleDuration(*idle)
+		if err != nil {
+			return fail("%v", err)
+		}
+		maxIdleSec = sec
+	}
+	resp, err := client.Call(busHome(), true, proto.Request{Op: "prune", MaxIdleSec: maxIdleSec})
+	if err != nil {
+		return fail("%v", err)
+	}
+	if !resp.Ok {
+		return fail("%s", resp.Error)
+	}
+	if *asJSON {
+		printJSON(resp)
+		return 0
+	}
+	fmt.Printf("[agentbus] pruned %d idle session(s)\n", resp.Pruned)
+	return 0
+}
+
 func cmdLeave(args []string) int {
 	fs := newFlagSet("leave")
 	session := fs.String("session", "", "session key override")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		return fail("bad flags: %v", err)
 	}
 	key := sessionKey(*session)
@@ -1429,7 +1921,7 @@ func cmdLeave(args []string) int {
 func cmdLog(args []string) int {
 	fs := newFlagSet("log")
 	n := fs.Int("n", 20, "number of messages")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		return fail("bad flags: %v", err)
 	}
 	resp, err := client.Call(busHome(), true, proto.Request{Op: "log", N: *n})
@@ -1450,6 +1942,11 @@ func cmdLog(args []string) int {
 }
 
 func cmdDoctor(args []string) int {
+	fs := newFlagSet("doctor")
+	probe := fs.Bool("probe", false, "run live identity, hook-env, and daemon latency probe")
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
+		return fail("bad flags: %v", err)
+	}
 	home := busHome()
 	ok := true
 	note := func(good bool, format string, a ...any) {
@@ -1477,24 +1974,76 @@ func cmdDoctor(args []string) int {
 			started = true
 		}
 	}
-	if client.Alive(home) {
+	pingStart := time.Now()
+	pingResp, pingErr := client.Call(home, false, proto.Request{Op: "ping"})
+	pingRTT := time.Since(pingStart)
+	if pingErr == nil && pingResp.Ok {
 		extra := ""
 		if started {
 			extra = " (just auto-started)"
 		}
-		note(true, "daemon: reachable at %s%s", client.SocketPath(home), extra)
+		note(true, "daemon: reachable at %s%s (ping %s)", client.SocketPath(home), extra, pingRTT.Round(100*time.Microsecond))
 	} else {
 		note(false, "daemon: NOT reachable at %s (see %s)", client.SocketPath(home), filepath.Join(home, "daemon.log"))
 	}
-	if resp, err := client.Call(home, true, proto.Request{Op: "who"}); err == nil && resp.Ok {
-		note(true, "sessions: %d live", len(resp.Sessions))
+	daemonVersion := pingResp.Version
+	if st, err := client.Call(home, true, proto.Request{Op: "status"}); err == nil && st.Ok {
+		if st.Version != "" {
+			daemonVersion = st.Version
+		}
+		working, idle := bus.CountWorking(st.Sessions)
+		note(true, "sessions: %d live (%d working, %d idle)", len(st.Sessions), working, idle)
+		if daemonVersion != "" && daemonVersion != server.Version {
+			fmt.Printf("[warn] daemon version drift: daemon is v%s, CLI is v%s — restart with `agentbus stop && agentbus serve --detach`\n",
+				daemonVersion, server.Version)
+		}
 	}
+
+	procPid, _, procLabel := detectAgent()
+	resolvedLabel := resolveAgentLabel(procLabel, false, false)
+	resolvedKey := hookSessionKey("")
+	sessDisplay := resolvedKey
+	if sessDisplay == "" {
+		sessDisplay = "none (human)"
+	}
+	pingDisplay := "unreachable"
+	if pingErr == nil && pingResp.Ok {
+		pingDisplay = pingRTT.Round(100 * time.Microsecond).String()
+	}
+	fmt.Printf("[ok] identity: harness=%s session=%s ping=%s\n", resolvedLabel, sessDisplay, pingDisplay)
+	if *probe {
+		fmt.Printf("     probe: procinfo pid=%d label=%s\n", procPid, procLabel)
+		var setEnvs []string
+		for _, k := range []string{
+			"AGENTBUS_SESSION_ID", "AGENTBUS_AGENT", "ANTIGRAVITY_CONVERSATION_ID",
+			"ANTIGRAVITY_AGENT", "ANTIGRAVITY_LS_ADDRESS", "CLAUDE_CODE_SESSION_ID",
+			"CLAUDE_SESSION_ID", "ZCODE_SESSION_ID", "KIMI_SESSION_ID",
+		} {
+			if os.Getenv(k) != "" {
+				setEnvs = append(setEnvs, k)
+			}
+		}
+		if len(setEnvs) == 0 {
+			fmt.Println("     probe: session env vars: (none)")
+		} else {
+			fmt.Printf("     probe: session env vars: %s\n", strings.Join(setEnvs, ", "))
+		}
+		if resolvedKey != "" && pingErr == nil && pingResp.Ok {
+			peek := false
+			if pr, err := client.Call(home, false, proto.Request{Op: "poll", ID: resolvedKey, Ack: &peek}); err == nil && pr.Ok {
+				fmt.Printf("     probe: registered as '%s' (%d unread)\n", pr.Name, len(pr.Messages))
+			} else {
+				fmt.Println("     probe: not currently registered on daemon")
+			}
+		}
+	}
+
 	if web.ServeHTTPCheck() {
 		fmt.Printf("[ok] web: http://%s/ (code-server: /proxy/%s/)\n", web.Addr(), strings.TrimPrefix(web.Addr(), "127.0.0.1:"))
 	} else if os.Getenv("AGENTBUS_WEB") == "0" {
 		fmt.Println("[--] web: disabled (AGENTBUS_WEB=0)")
 	} else {
-		fmt.Printf("[!!] web: not reachable on %s (port busy? see AGENTBUS_WEB_PORT)\n", web.Addr())
+		note(false, "web: not reachable on %s (port busy? see AGENTBUS_WEB_PORT)", web.Addr())
 	}
 
 	userHome, _ := os.UserHomeDir()
@@ -1518,6 +2067,11 @@ func cmdDoctor(args []string) int {
 		filepath.Join(userHome, ".claude", "skills", "agentbus", "SKILL.md"),
 		filepath.Join(userHome, ".kimi-code", "skills", "agentbus", "SKILL.md"),
 		filepath.Join(userHome, ".kimi", "skills", "agentbus", "SKILL.md"),
+		filepath.Join(userHome, ".codex", "skills", "agentbus", "SKILL.md"),
+		filepath.Join(userHome, ".gemini", "config", "plugins", "agentbus", "skills", "agentbus", "SKILL.md"),
+	}
+	if codexHome := strings.TrimSpace(os.Getenv("CODEX_HOME")); codexHome != "" {
+		skillPaths = append(skillPaths, filepath.Join(codexHome, "skills", "agentbus", "SKILL.md"))
 	}
 	found := false
 	for _, p := range skillPaths {
@@ -1532,8 +2086,9 @@ func cmdDoctor(args []string) int {
 	if p, err := exec.LookPath("agentbus"); err == nil {
 		fmt.Printf("[ok] PATH: agentbus resolves to %s\n", p)
 		shadowCheck(os.Stdout, p, self)
+		npmShadowCheck(os.Stdout, p, userHome)
 	} else {
-		fmt.Printf("[!!] PATH: agentbus not found — hooks must be able to run `agentbus`; add %s to PATH\n", filepath.Dir(self))
+		note(false, "PATH: agentbus not found — hooks must be able to run `agentbus`; add %s to PATH", filepath.Dir(self))
 	}
 
 	if ok {
@@ -1541,6 +2096,46 @@ func cmdDoctor(args []string) int {
 		return 0
 	}
 	return 1
+}
+
+func isJSWrapper(path string) bool {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		real = path
+	}
+	ext := strings.ToLower(filepath.Ext(real))
+	if ext == ".js" || ext == ".mjs" || ext == ".cjs" {
+		return true
+	}
+	f, err := os.Open(real)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	buf := make([]byte, 128)
+	n, _ := f.Read(buf)
+	head := string(buf[:n])
+	return strings.HasPrefix(head, "#!") && strings.Contains(head, "node")
+}
+
+// npmShadowCheck warns when PATH resolves to an npm JS wrapper while a native
+// Go binary already exists at ~/.local/bin/agentbus.
+func npmShadowCheck(w io.Writer, resolved, userHome string) {
+	if userHome == "" || !isJSWrapper(resolved) {
+		return
+	}
+	localNative := filepath.Join(userHome, ".local", "bin", "agentbus")
+	info, err := os.Stat(localNative)
+	if err != nil || info.IsDir() || isJSWrapper(localNative) {
+		return
+	}
+	resReal, _ := filepath.EvalSymlinks(resolved)
+	natReal, _ := filepath.EvalSymlinks(localNative)
+	if resReal != "" && resReal == natReal {
+		return
+	}
+	fmt.Fprintf(w, "[warn] PATH: %s is an npm JS wrapper while native Go binary exists at %s — put ~/.local/bin earlier on PATH or remove the global npm wrapper to avoid Node startup overhead on every hook\n",
+		tilde(resolved), tilde(localNative))
 }
 
 // staleBuilds describes other agentbus binaries on PATH whose version differs

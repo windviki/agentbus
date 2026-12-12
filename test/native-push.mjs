@@ -114,6 +114,7 @@ try {
   console.log('PASS Kimi Server API: steer, idle prompt, idempotent prompt id, delivery receipt')
 
   hook('codex-target', 'SessionStart', { AGENTBUS_NAME: 'codex-target', AGENTBUS_AGENT: 'codex' })
+  hook('codex-target', 'UserPromptSubmit', { AGENTBUS_NAME: 'codex-target', AGENTBUS_AGENT: 'codex' })
   const watcherInput = JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 'codex-target', cwd: '/tmp' })
   const watcher = spawn(bin, ['hook', '--async-watch'], {
     env: { ...baseEnv, AGENTBUS_SESSION_ID: 'codex-target', AGENTBUS_NAME: 'codex-target', AGENTBUS_AGENT: 'codex' },
@@ -132,7 +133,18 @@ try {
   if (code !== 0 || !watcherOut.includes('codex async message') || !watcherOut.includes('additionalContext')) {
     throw new Error(`Codex async watcher failed (${code}): ${watcherOut} ${watcherErr}`)
   }
-  console.log('PASS Codex async hook: active turn receives context without a tool boundary')
+  // A late async-watch after Stop must not flip the finished turn back to working.
+  hook('codex-target', 'Stop', { AGENTBUS_NAME: 'codex-target', AGENTBUS_AGENT: 'codex' })
+  cli(['hook', '--async-watch'], {
+    input: watcherInput,
+    env: { AGENTBUS_SESSION_ID: 'codex-target', AGENTBUS_NAME: 'codex-target', AGENTBUS_AGENT: 'codex' },
+  })
+  const whoAfterStop = JSON.parse(cli(['who', '--all', '--json']))
+  const codexSess = whoAfterStop.sessions.find((s) => s.name === 'codex-target')
+  if (!codexSess || codexSess.working) {
+    throw new Error(`Codex session should remain idle after Stop + late async-watch: ${JSON.stringify(codexSess)}`)
+  }
+  console.log('PASS Codex async hook: active turn receives context without a tool boundary and respects Stop')
   console.log('ALL NATIVE PUSH TESTS PASSED')
 } catch (error) {
   console.error(error)
