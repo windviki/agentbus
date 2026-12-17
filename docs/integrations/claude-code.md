@@ -14,9 +14,9 @@ agentbus setup --agents claude
 ```
 
 Or from source: `./scripts/install.sh --agents claude`. Start a new Claude
-session afterwards. Setup installs the shared skill and eight managed hooks:
+session afterwards. Setup installs the shared skill and nine managed hooks:
 `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`,
-`PostToolUseFailure`, `Stop`, `StopFailure`, `SessionEnd`.
+`PostToolUseFailure`, `PreCompact`, `Stop`, `StopFailure`, `SessionEnd`.
 
 ### Plugin alternative (choose one)
 
@@ -66,7 +66,11 @@ normal hook ladder. Set `AGENTBUS_PUSH=0` to disable native registration.
 
 ## Hook fallback and identity
 
-- Prompt and Pre/PostToolUse events inject pending mail as additional context.
+- Prompt and Pre/PostToolUse events inject pending mail as additional context
+  (plus passive file-edit overlap warnings when another active peer recently
+  touched the same file).
+- `PreCompact` refreshes your bus identity and active peer summary so long
+  sessions do not lose their name or agreements across context compaction.
 - `Stop` peeks first and continues only for wake-worthy mail. If Claude has
   already stopped and native push is unavailable, the next prompt is required.
 - `StopFailure` marks the session idle without forcing a continuation.

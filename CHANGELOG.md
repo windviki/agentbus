@@ -4,6 +4,81 @@ All notable user-visible changes are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [semantic versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-12
+
+### Added
+
+- **Passive file-edit overlap detection**: `PreToolUse` / `PostToolUse` / `BeforeTool`
+  hooks track ephemeral in-memory file touches for edit tools (`Edit`, `Write`,
+  `MultiEdit`, `NotebookEdit`, `replace_file_content`, `write_to_file`,
+  `edit_file`, `write_file`, `apply_patch`, `StrReplaceFile`, `WriteFile`) via
+  the `touch` RPC and emit a 1-line advisory warning only when another active
+  peer recently edited the same file (zero overhead or tokens otherwise).
+- **Compaction survival**: `PreCompact` / `PreCompress` (wired into Claude Code
+  hooks) and `SessionStart` with `source="compact"` inject a ~40-token identity
+  refresher (`you are '<name>'; scope: ...; peers in repo: N; unread: M`).
+- **Repo-scoped broadcasts & session pruning**: `agentbus send all` / `notify all`
+  target same-repo peers by default (reporting skipped cross-repo count; pass
+  `--global` for all repos). Added `agentbus prune [--idle 24h | --all]` and
+  idle-TTL reaping (`AGENTBUS_IDLE_TTL`, default 24h) for shared-PID hosts.
+- **Live diagnostics in `agentbus doctor`**: default identity summary line,
+  `--probe` flag (procinfo, env vars, registration check, daemon ping RTT),
+  daemon-vs-CLI version drift warning, npm JS wrapper shadowing check against
+  `~/.local/bin/agentbus`, and Codex / Antigravity skill checks.
+- **Expanded MCP & DSH tools**: added `agentbus_peers`, `agentbus_reply`,
+  `agentbus_state`, `reply_to` on `agentbus_send`, workspace/cwd registration,
+  cross-harness env precedence, and clean `leave` on stdin EOF in `agentbus mcp`
+  (plus `agentbus_peers` and `agentbus_state` in the DSH plugin).
+- **Web dashboard working-only toggle**: persisted sidebar filter with
+  working/total counts and Antigravity palette/empty-state support.
+
+### Fixed
+
+- **Antigravity mislabeling & cross-harness env collision**: `procinfo` now
+  matches executable basenames/tokens with exact boundaries for short names
+  (`dsh`, `amp`) and checks `antigravity` first; `SessionStart`, `cmdRegister`,
+  and `registerForgotten` honor explicit hook/env harness labels (`antigravity`,
+  `kimi`); `hookSessionKey` prioritizes active Antigravity runtime env
+  (`ANTIGRAVITY_CONVERSATION_ID` with `ANTIGRAVITY_AGENT`/`ANTIGRAVITY_LS_ADDRESS`)
+  ahead of stale inherited `CLAUDE_*` variables.
+- **Daemon reliability & performance**: replaced 50ms busy-poll loops with
+  channel-based wakeups (`PollWithContext` / `TakeReplyWithContext`) that cancel
+  on client disconnect and use claim-before-write so disconnects never drop
+  unread mail; fixed `*Session` data races with copy snapshots; serialized
+  atomic `state.json` saves; guarded daemon startup with non-blocking
+  `daemon.lock`; deduplicated `/proc` probes with throttled lazy reaping;
+  switched working-staleness to `LastSeen` (`AGENTBUS_BUSY_TTL`, default 20m);
+  included `kind` and broadcast scope in dedupe keys; rejected unknown `r.ID`
+  on `send` instead of impersonating `"user"`; reused HTTP clients and cached
+  Kimi server discovery with `/steer` → `/prompts` idle fallback.
+- **Hook & CLI ergonomics**: allowed trailing flags on CLI commands (`reply`,
+  `ask`, `send`, `notify`, `who`, `peers`, `inbox`, `prune`, `receipt`,
+  `doctor`); fixed `Stop` wake to set `working` state; guarded Antigravity
+  `Stop` against `continuationActive` loops and terminal stop reasons; emitted
+  `{}` on Antigravity `SessionEnd` and `UserPromptSubmit`; prevented Codex
+  `--async-watch` from flipping a fast-finished turn back to `working`; stopped
+  `registerForgotten` from wrapping `joinSummary` as a peer message; made
+  `pidmap` writes atomic, skipped them when explicit session env is present,
+  and pruned dead PID files; fixed `cmdStop` timeout exit code and `cmdDoctor`
+  exit status on web/PATH failures; fixed `truncFor` and `bus.Trunc` multibyte
+  UTF-8 truncation; respected `--from` over ambient process detection when no
+  `--session` is given.
+- **Context & token efficiency**: compacted `SKILL.md` (~45% smaller) and
+  incoming notification formatting (~50% shorter on notices/chats); filtered
+  working sessions before `gitRepo` in `joinSummary` and collapsed unrelated
+  repos into a single count line.
+- **Web dashboard & HTTP/A2A hardening**: implemented missing `deleteMessage()`
+  in `index.html`; generalized reverse-proxy trailing-slash redirect; prevented
+  2s refresh from resetting composer `kind`; added 1 MiB body limits, HTTP
+  server timeouts, `Content-Type: application/json` and `Origin` checks on
+  mutating POSTs; fixed `ServeHTTPCheck()` bearer token handling and A2A
+  JSON-RPC result shape.
+- **Setup & install pipeline**: preserved shared/other-agent skills during
+  partial `agentbus setup --uninstall --agents <one>`; made `uninstallSkills`
+  idempotent; detected disabled Antigravity plugins; ensured `scripts/install.sh`
+  and `Makefile` always embed `server.Version` via `-ldflags` and synced all
+  plugin/npm manifests to `0.4.0`.
+
 ## [0.3.2] - 2026-12-08
 
 ### Fixed

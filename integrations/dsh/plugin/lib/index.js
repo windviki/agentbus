@@ -17,8 +17,8 @@
  *   agent/disposed       -> `agentbus leave`
  *   per-agent watcher    -> long-poll; steer active turns, wake for idle request/urgent
  *
- * Plus native tools: agentbus_who / send / ask / reply / announce / inbox /
- * receipt / primer. Nothing in the host is blocked on the bus: every spawn is guarded,
+ * Plus native tools: agentbus_who / peers / send / ask / reply / announce /
+ * inbox / receipt / state / primer. Nothing in the host is blocked on the bus: every spawn is guarded,
  * time-bounded and failure-tolerant (a throw inside a plugin callback would
  * take the whole Host down).
  */
@@ -352,6 +352,25 @@ export function apply(ctx) {
     }))
 
     register(defineTool({
+      name: 'agentbus_peers',
+      description: 'List AI agent sessions working in the same worktree/repository right now (conflict-relevant peers). ' +
+        'Pass all=true to include idle peers.',
+      parameters: {
+        all: { type: 'boolean', description: 'include idle sessions in the same repo/worktree' },
+        cwd: { type: 'string', description: 'optional directory to scope peer lookup (default: session cwd)' },
+      },
+      output: outputText,
+      timeoutMs: 15000,
+      execute: async (args, exec) => {
+        const cliArgs = ['peers']
+        const cwd = args?.cwd || toolAgent(exec)?.session?.header?.cwd || ''
+        if (cwd) cliArgs.push('--cwd', String(cwd))
+        if (args?.all) cliArgs.push('--all')
+        return cliResultText(await runCli(cliArgs, toolAgent(exec), { timeoutMs: 10000 }))
+      },
+    }))
+
+    register(defineTool({
       name: 'agentbus_announce',
       description: 'Publish/update your session status so other parallel agents can see what you are doing, ' +
         'e.g. "fixing auth flow in worktree wt-auth". Announce once your scope is known.',
@@ -462,6 +481,20 @@ export function apply(ctx) {
       timeoutMs: 15000,
       execute: async (args, exec) => cliResultText(await runCli(
         ['receipt', String(args.message_id)], toolAgent(exec),
+      )),
+    }))
+
+    register(defineTool({
+      name: 'agentbus_state',
+      description: 'Report this session\'s turn state ("working" or "idle") on the bus. ' +
+        'Lifecycle hooks update this automatically; call explicitly only if needed.',
+      parameters: {
+        state: { type: 'string', required: true, enum: ['working', 'idle'], description: 'session turn state' },
+      },
+      output: outputText,
+      timeoutMs: 15000,
+      execute: async (args, exec) => cliResultText(await runCli(
+        ['state', String(args.state)], toolAgent(exec),
       )),
     }))
 

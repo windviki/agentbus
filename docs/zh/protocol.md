@@ -15,20 +15,21 @@
 
 ```
 agentbus hook [--async-watch]           # 生命周期入口；异步模式供 Codex 使用
-agentbus setup [--yes] [--agents claude,zcode,kimi,dsh,codex|all|none]
+agentbus setup [--yes] [--agents claude,zcode,kimi,dsh,codex,antigravity|all|none]
                                         # [--dry-run] [--uninstall] [--json]
 agentbus register [--name bob] [--agent dsh] [--cwd DIR] [--print-name] [--json]
 agentbus who [--all] [-v|--json]       # 正在工作；--all 含空闲
 agentbus peers [--cwd DIR] [--all] [--json]
 agentbus state working|idle
 agentbus announce "<status>"
-agentbus send [--json] <name|all> "<msg>" [--kind chat|request|reply|notice|urgent]
+agentbus send [--json] [--global] <name|all> "<msg>" [--kind chat|request|reply|notice|urgent]
                                         # [--reply-to ID]
 agentbus receipt <message-id> [--json] # 逐收件人投递回执
 agentbus ask <name> "<question>" [--wait 120] # --wait 0 = 异步
 agentbus reply "<msg>" [--to <name>]
-agentbus notify <name|all> "<info>"
+agentbus notify [--global] <name|all> "<info>"
 agentbus inbox [--wait 60] [--peek] [--json]
+agentbus prune [--idle N]               # 清理陈旧空闲会话
 agentbus leave
 agentbus log [-n 20]
 agentbus primer
@@ -51,7 +52,8 @@ Go flag 放在位置参数之前。`--session <key>` 可覆盖身份。
 |---|---|---|
 | `SessionStart` | idle | 注册 + 原生端点；支持时注入 primer + 名册 |
 | `UserPromptSubmit` | working | poll(ack)；消息以 `additionalContext` 输出（Kimi 为纯文本） |
-| `PreToolUse`、`PostToolUse`、`PostToolUseFailure`、`PostToolBatch` | working | 同上；Kimi 工具事件 observation-only，只 peek |
+| `PreToolUse`、`PostToolUse`、`PostToolUseFailure`、`PostToolBatch` | working | 同上，并附带被动文件冲突提醒（仅另一对端刚编辑过同一文件时提示）；Kimi 工具事件 observation-only，只 peek |
+| `PreCompact` | 不变 | Claude Code 压缩恢复：重新注入精简的总线身份与对端摘要 |
 | `TurnStarted` | working | Kimi/API turn 开始；peek + 刷新端点，无输出 |
 | `Stop` | idle | 先 peek，只对可唤醒消息消费并继续（`decision:block`；Kimi exit 2 + stderr） |
 | `StopFailure`、`Interrupt` | idle | 标记 idle，不强制续跑 |
@@ -122,7 +124,8 @@ wire 中的 `delivery` 为 `{driver, address?, native_id?, wake?, token?}`。tok
 }
 ```
 
-广播 `to="all"` 向除 sender 外的每个在线会话各投一份，各自独立占用与回执。
+广播 `to="all"` 默认仅发给同仓库的在线对端（加 `--global` / `global: true` 才跨
+仓库广播），为除 sender 外的每个匹配会话各投一份，各自独立占用与回执。
 `user` 与 `user-web` 是全局日志/看板中的虚拟人类收件人。`ask` 只消费来自目标
 peer 且 `replyTo` 匹配的答复（空 replyTo 仅为旧版兼容）；其他消息保留排队。
 
@@ -184,11 +187,14 @@ A2A 排队后同步返回，不代表模型已处理。streaming/tasks/artifacts
 | 工具 | 参数 | CLI |
 |---|---|---|
 | `agentbus_who` | `all?` | `who` |
+| `agentbus_peers` | `all?, cwd?` | `peers` |
 | `agentbus_announce` | `status` | `announce` |
-| `agentbus_send` | `to, body, kind?` | `send` |
+| `agentbus_send` | `to, body, kind?, global?` | `send` |
 | `agentbus_ask` | `to, body, wait_seconds?` | `ask` |
+| `agentbus_reply` | `body, to?` | `reply` |
 | `agentbus_inbox` | `peek?, wait_seconds?` | `inbox` |
 | `agentbus_receipt` | `message_id` | `receipt` |
+| `agentbus_state` | `state` | `state` |
 
 身份由 `/proc` 祖先链决定；同一 agent 进程的工具调用共享信箱。
 

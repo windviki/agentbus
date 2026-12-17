@@ -95,8 +95,11 @@ func TestClaudeHooksIdempotentAndReversible(t *testing.T) {
 		}
 	}
 	data, _ := os.ReadFile(path)
-	if n := strings.Count(string(data), agentbusMarker); n != 8 {
-		t.Fatalf("agentbus hooks = %d, want 8\n%s", n, data)
+	if n := strings.Count(string(data), agentbusMarker); n != 9 {
+		t.Fatalf("agentbus hooks = %d, want 9\n%s", n, data)
+	}
+	if !strings.Contains(string(data), `"PreCompact"`) {
+		t.Fatalf("PreCompact hook was not wired:\n%s", data)
 	}
 	if !strings.Contains(string(data), "echo custom") {
 		t.Fatal("custom hook was removed")
@@ -436,6 +439,111 @@ func TestAntigravityPluginIdempotentAndReversible(t *testing.T) {
 	}
 	if fileExists(filepath.Join(dest, "hooks.json")) {
 		t.Fatal("uninstall left hooks.json")
+	}
+}
+
+func TestAntigravityDisabledPluginDetection(t *testing.T) {
+	home := testHome(t)
+	if err := os.MkdirAll(filepath.Join(home, ".gemini", "antigravity-cli"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	spec := discoverAgents(home)[5]
+	if a := wireAntigravity(spec, home, true); a.Warning != "" {
+		t.Fatal(a.Warning)
+	}
+	if !agentConfigured(spec, home) {
+		t.Fatal("expected configured before config.json disables it")
+	}
+	cfgPath := filepath.Join(home, ".gemini", "config", "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"plugins":{"agentbus":{"enabled":false}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if agentConfigured(spec, home) {
+		t.Fatal("disabled antigravity plugin must not report configured")
+	}
+	if a := wireAntigravity(spec, home, true); !strings.Contains(a.Note, "disabled") {
+		t.Fatalf("expected disabled note on re-run, got: %+v", a)
+	}
+	if err := os.WriteFile(cfgPath, []byte(`{"plugins":{"agentbus":{"enabled":true}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !agentConfigured(spec, home) {
+		t.Fatal("re-enabled antigravity plugin should report configured")
+	}
+}
+
+func TestPartialUninstallPreservesSharedAndOtherSkills(t *testing.T) {
+	home := testHome(t)
+	for _, d := range []string{".claude", ".kimi-code", ".gemini/antigravity-cli"} {
+		if err := os.MkdirAll(filepath.Join(home, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	specs := discoverAgents(home)
+	installSkills(home)
+	wireClaude(specs[0], true)
+	wireKimi(specs[2], home, true)
+	wireAntigravity(specs[5], home, true)
+
+	sharedSkill := filepath.Join(home, ".agents", "skills", "agentbus", "SKILL.md")
+	claudeSkill := filepath.Join(home, ".claude", "skills", "agentbus", "SKILL.md")
+	kimiSkill := filepath.Join(home, ".kimi-code", "skills", "agentbus", "SKILL.md")
+
+	// Uninstalling only antigravity leaves shared + claude + kimi skills intact.
+	specs = discoverAgents(home)
+	uninstallSkills(home, specs, []agentSpec{specs[5]})
+	uninstallAgent(specs[5], home)
+	for _, p := range []string{sharedSkill, claudeSkill, kimiSkill} {
+		if !fileExists(p) {
+			t.Fatalf("partial uninstall of antigravity deleted %s", p)
+		}
+	}
+
+	// Uninstalling claude removes only claude's private skill; shared + kimi stay.
+	specs = discoverAgents(home)
+	uninstallSkills(home, specs, []agentSpec{specs[0]})
+	uninstallAgent(specs[0], home)
+	if fileExists(claudeSkill) {
+		t.Fatal("claude skill should have been removed")
+	}
+	for _, p := range []string{sharedSkill, kimiSkill} {
+		if !fileExists(p) {
+			t.Fatalf("partial uninstall of claude deleted %s", p)
+		}
+	}
+
+	// Uninstalling the last remaining configured agent (kimi) removes both kimi and shared skills.
+	specs = discoverAgents(home)
+	uninstallSkills(home, specs, []agentSpec{specs[2]})
+	uninstallAgent(specs[2], home)
+	for _, p := range []string{sharedSkill, kimiSkill} {
+		if fileExists(p) {
+			t.Fatalf("final uninstall left %s behind", p)
+		}
+	}
+}
+
+func TestUninstallSkillsIdempotent(t *testing.T) {
+	home := testHome(t)
+	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	installSkills(home)
+	specs := discoverAgents(home)
+	first := uninstallSkills(home, specs, specs)
+	if len(first) != 2 {
+		t.Fatalf("first uninstall got %d actions: %+v", len(first), first)
+	}
+	for _, a := range first {
+		if !a.Changed {
+			t.Fatalf("first uninstall should report Changed=true: %+v", a)
+		}
+	}
+	second := uninstallSkills(home, specs, specs)
+	for _, a := range second {
+		if a.Changed {
+			t.Fatalf("second uninstall must report Changed=false: %+v", a)
+		}
 	}
 }
 

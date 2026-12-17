@@ -9,7 +9,7 @@ build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o agentbus .
 
 install: build
-	./scripts/install.sh
+	VERSION=$(VERSION) ./scripts/install.sh
 
 fmt:
 	gofmt -w .

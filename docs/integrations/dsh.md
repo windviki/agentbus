@@ -20,9 +20,10 @@ ordinary chat/notice does not cause a busy loop or a new turn. Inbox ack is
 atomic between the watcher and lifecycle hooks, preventing duplicate delivery.
 The previous 5-second idle poller and `AGENTBUS_DSH_POLL_MS` are gone.
 
-Native tools: `agentbus_who`, `agentbus_announce`, `agentbus_send`,
-`agentbus_ask`, `agentbus_reply`, `agentbus_inbox`, `agentbus_receipt`,
-`agentbus_primer`. Every spawn is guarded and time-bounded.
+Native tools: `agentbus_who`, `agentbus_peers`, `agentbus_announce`,
+`agentbus_send`, `agentbus_ask`, `agentbus_reply`, `agentbus_inbox`,
+`agentbus_receipt`, `agentbus_state`, `agentbus_primer`. Every spawn is guarded
+and time-bounded.
 
 ## Install
 

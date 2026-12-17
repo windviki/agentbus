@@ -16,6 +16,7 @@
 #   ./scripts/install.sh --kimi-hooks    # alias for --agents kimi
 #   ./scripts/install.sh --dsh-plugin    # alias for --agents dsh
 #   ./scripts/install.sh --codex-hooks   # alias for --agents codex
+#   ./scripts/install.sh --agy-plugin    # alias for --agents antigravity
 #   ./scripts/install.sh --dry-run       # show the plan, write nothing
 #   ./scripts/install.sh --uninstall     # remove the wiring
 #   ./scripts/install.sh --plugin        # refresh repo plugin bundles, print paths
@@ -23,12 +24,36 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN_DEST="${AGENTBUS_BIN_DIR:-$HOME/.local/bin}"
+LDVERSION="github.com/windviki/agentbus/internal/server.Version"
 PLUGIN=0
 JSON=0
+DRY_RUN=0
+UNINSTALL=0
 SETUP_ARGS=()
 log() { if [ "$JSON" = "1" ]; then echo "$@" >&2; else echo "$@"; fi; }
 
 die() { echo "install: $*" >&2; exit 1; }
+
+resolve_version() {
+  if [ -n "${VERSION:-}" ]; then
+    echo "${VERSION#v}"
+    return
+  fi
+  if [ -f "$ROOT/npm/cli/package.json" ]; then
+    local pkg=""
+    pkg="$(sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/npm/cli/package.json" | head -n1)"
+    if [ -n "$pkg" ]; then
+      echo "$pkg"
+      return
+    fi
+  fi
+  local tag=""
+  if tag="$(git -C "$ROOT" describe --tags --abbrev=0 2>/dev/null)" && [ -n "$tag" ]; then
+    echo "${tag#v}"
+    return
+  fi
+  echo "0.1.0"
+}
 
 while [ "$#" -gt 0 ]; do
   arg="$1"
@@ -38,16 +63,18 @@ while [ "$#" -gt 0 ]; do
     --claude-hooks)  SETUP_ARGS+=(--agents claude) ;;
     --zcode-hooks)   SETUP_ARGS+=(--agents zcode) ;;
     --kimi-hooks)    SETUP_ARGS+=(--agents kimi) ;;
-    --dsh-plugin)    SETUP_ARGS+=(--agents dsh) ;;
-    --codex-hooks)   SETUP_ARGS+=(--agents codex) ;;
-    --plugin)        PLUGIN=1 ;;
-    --yes|-y)        SETUP_ARGS+=(--yes) ;;
-    --dry-run)       SETUP_ARGS+=(--dry-run) ;;
-    --uninstall)     SETUP_ARGS+=(--uninstall) ;;
-    --no-skill)      SETUP_ARGS+=(--no-skill) ;;
-    --json)          JSON=1; SETUP_ARGS+=(--json) ;;
+    --dsh-plugin)          SETUP_ARGS+=(--agents dsh) ;;
+    --codex-hooks)         SETUP_ARGS+=(--agents codex) ;;
+    --antigravity-plugin|--agy-plugin)
+                           SETUP_ARGS+=(--agents antigravity) ;;
+    --plugin)              PLUGIN=1 ;;
+    --yes|-y)              SETUP_ARGS+=(--yes) ;;
+    --dry-run)             DRY_RUN=1; SETUP_ARGS+=(--dry-run) ;;
+    --uninstall)           UNINSTALL=1; SETUP_ARGS+=(--uninstall) ;;
+    --no-skill)            SETUP_ARGS+=(--no-skill) ;;
+    --json)                JSON=1; SETUP_ARGS+=(--json) ;;
     --agents)
-      [ "$#" -gt 0 ] || die "--agents needs a value (claude,zcode,kimi,dsh,codex,all)"
+      [ "$#" -gt 0 ] || die "--agents needs a value (claude,zcode,kimi,dsh,codex,antigravity,all)"
       SETUP_ARGS+=(--agents "$1"); shift ;;
     --agents=*)      SETUP_ARGS+=(--agents "${arg#--agents=}") ;;
     -h|--help)
@@ -64,11 +91,11 @@ fi
 
 if [ "$PLUGIN" = "1" ]; then
   echo "== plugin bundles (hooks + skill in one package)"
-  for d in "$ROOT/integrations/claude-code/plugin" "$ROOT/integrations/zcode/plugin"; do
+  for d in "$ROOT/integrations/claude-code/plugin" "$ROOT/integrations/zcode/plugin" "$ROOT/integrations/antigravity/plugin"; do
     mkdir -p "$d/skills/agentbus"
     cp "$ROOT/skills/agentbus/SKILL.md" "$d/skills/agentbus/SKILL.md"
   done
-  cat <<'EOF'
+  cat <<EOF
    claude code: add the local marketplace once, then install the plugin:
                   claude plugin marketplace add "$ROOT/integrations/claude-code"
                   claude plugin install agentbus@agentbus
@@ -76,9 +103,12 @@ if [ "$PLUGIN" = "1" ]; then
                   claude --plugin-dir "$ROOT/integrations/claude-code/plugin"
    zcode:       Settings → Plugin Management → add the local marketplace
                 "$ROOT/integrations/zcode", then install "agentbus"
-   dsh:         `agentbus setup --agents dsh` installs and registers the native
+   antigravity: \`agentbus setup --agents antigravity\` installs the native plugin
+                to ~/.gemini/config/plugins/agentbus (or validate the bundle at
+                "$ROOT/integrations/antigravity/plugin" with \`agy plugin validate\`).
+   dsh:         \`agentbus setup --agents dsh\` installs and registers the native
                 plugin (recommended); see docs/integrations/dsh.md for the manual row.
-   The bundles carry the same hooks as `setup` plus the skill — use one or the other.
+   The bundles carry the same hooks as \`setup\` plus the skill — use one or the other.
 EOF
   exit 0
 fi
@@ -86,10 +116,18 @@ fi
 [ -f "$ROOT/go.mod" ] || die "run this from an agentbus source checkout"
 command -v go >/dev/null || die "Go 1.22+ is required to build from source; install Go, or use 'npm i -g @aixyzstudio/agentbus-cli'"
 
-log "== building agentbus"
+VERSION="$(resolve_version)"
+log "== building agentbus v$VERSION"
 mkdir -p "$BIN_DEST"
-(cd "$ROOT" && CGO_ENABLED=0 go build -trimpath -o "$BIN_DEST/agentbus" .)
+(cd "$ROOT" && CGO_ENABLED=0 go build -trimpath -ldflags "-X $LDVERSION=$VERSION" -o "$BIN_DEST/agentbus" .)
 log "   installed: $BIN_DEST/agentbus ($("$BIN_DEST/agentbus" version))"
+
+if [ "$DRY_RUN" = "0" ] && [ "$UNINSTALL" = "0" ]; then
+  if "$BIN_DEST/agentbus" status >/dev/null 2>&1; then
+    "$BIN_DEST/agentbus" stop >/dev/null 2>&1 || true
+    log "   restarted: stopped running daemon (will auto-start v$VERSION on next use)"
+  fi
+fi
 
 echo
 "$BIN_DEST/agentbus" setup "${SETUP_ARGS[@]}"

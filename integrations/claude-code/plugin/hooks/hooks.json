@@ -36,6 +36,13 @@
         ]
       }
     ],
+    "PreCompact": [
+      {
+        "hooks": [
+          { "type": "command", "command": "agentbus hook", "timeout": 5 }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [

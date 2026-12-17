@@ -1,12 +1,15 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 type fakeClock struct {
@@ -733,5 +736,438 @@ func TestWorkingOnlyAndSnapshotDoNotPersistDerivedState(t *testing.T) {
 		if s.Name == "bob" && s.Working {
 			t.Fatal("bob should be idle after restore")
 		}
+	}
+}
+
+func TestSessionCopyRaceSafety(t *testing.T) {
+	b, _ := newTestBus()
+	s1, _, err := b.Register("sid:a", "alice", "antigravity", "/w", "main", 1, "st")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Mutating returned pointer must not affect internal bus state or race with concurrent updates.
+	s1.Name = "mutated"
+	s1.Status = "mutated"
+	if name, ok := b.NameOf("sid:a"); !ok || name != "alice" {
+		t.Fatalf("internal session mutated via returned pointer: name=%q ok=%v", name, ok)
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			s, _, _ := b.Register("sid:a", "alice", "antigravity", "/w", "main", 1, "st")
+			_ = s.LastSeen
+			_ = s.Status
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			s, _ := b.SetState("sid:a", StateWorking)
+			_ = s.StateAt
+			s, _ = b.SetState("sid:a", StateIdle)
+			_ = s.LastSeen
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			s, _ := b.Announce("sid:a", "working on step")
+			_ = s.Status
+		}
+	}()
+	wg.Wait()
+}
+
+func TestSharedPidIdleTTLAndPrune(t *testing.T) {
+	c := newFakeClock()
+	c.pid[867463] = true // live shared language_server PID
+	b := New(Options{
+		Now:            c.Now,
+		PidAlive:       c.alive,
+		TTLSeconds:     3600,
+		IdleTTLSeconds: 24 * 3600,
+		BusyTTLSeconds: 1200,
+	})
+	b.Register("sid:1", "alice", "antigravity", "/w", "", 867463, "s1")
+	b.Register("sid:2", "bob", "antigravity", "/w", "", 867463, "s1")
+	b.SetState("sid:1", StateWorking)
+	b.SetState("sid:2", StateIdle)
+
+	// After 23h, idle bob is still present; working alice gets refreshed.
+	c.advance(23 * time.Hour)
+	b.SetState("sid:1", StateWorking)
+	if len(b.Who()) != 2 {
+		t.Fatalf("expected 2 sessions before IdleTTL, got %d", len(b.Who()))
+	}
+
+	// After 24h total, idle bob reaps even though shared PID 867463 is still alive!
+	c.advance(1 * time.Hour)
+	b.SetState("sid:1", StateWorking)
+	who := b.Who()
+	if len(who) != 1 || who[0].Name != "alice" {
+		t.Fatalf("expected only alice after bob exceeded IdleTTL, got %+v", who)
+	}
+
+	// IdleTTLSeconds=0 disables automatic idle reaping for live PIDs.
+	bNoIdle := New(Options{
+		Now:            c.Now,
+		PidAlive:       c.alive,
+		TTLSeconds:     3600,
+		IdleTTLSeconds: 0,
+	})
+	bNoIdle.Register("sid:x", "carol", "antigravity", "/w", "", 867463, "s1")
+	bNoIdle.SetState("sid:x", StateIdle)
+	c.advance(48 * time.Hour)
+	if len(bNoIdle.Who()) != 1 {
+		t.Fatal("IdleTTLSeconds=0 must disable automatic idle reaping")
+	}
+
+	// Prune on demand: selective by maxIdleSec, then evict all idle with 0.
+	bNoIdle.Register("sid:y", "dave", "antigravity", "/w", "", 867463, "s1")
+	bNoIdle.SetState("sid:y", StateIdle)
+	bNoIdle.Register("sid:z", "eve", "antigravity", "/w", "", 867463, "s1")
+	bNoIdle.SetState("sid:z", StateWorking)
+
+	c.advance(10 * time.Minute)
+	bNoIdle.SetState("sid:z", StateWorking) // eve stays actively working
+	// carol idle ~48h10m, dave idle 10m
+	if n := bNoIdle.Prune(3600); n != 1 {
+		t.Fatalf("Prune(3600) = %d, want 1 (carol only)", n)
+	}
+	if len(bNoIdle.Who()) != 2 {
+		t.Fatalf("expected dave + eve remaining, got %+v", bNoIdle.Who())
+	}
+	// Prune(0) evicts remaining idle dave, leaves working eve untouched.
+	if n := bNoIdle.Prune(0); n != 1 {
+		t.Fatalf("Prune(0) = %d, want 1 (dave only)", n)
+	}
+	rem := bNoIdle.Who()
+	if len(rem) != 1 || rem[0].Name != "eve" {
+		t.Fatalf("expected only working eve remaining, got %+v", rem)
+	}
+}
+
+func TestBusyTTLUsesLastSeenNotStateAt(t *testing.T) {
+	b, c := newTestBus() // default BusyTTLSeconds = 1200 (20m)
+	b.Register("sid:a", "alice", "claude-code", "/w", "", 1, "s1")
+	s0, _ := b.SetState("sid:a", StateWorking)
+	startAt := s0.StateAt
+
+	// Long active turn: refresh every 15m for 1 hour -> stays working with original StateAt.
+	for i := 0; i < 4; i++ {
+		c.advance(15 * time.Minute)
+		b.SetState("sid:a", StateWorking)
+		who := b.Who()[0]
+		if !who.Working {
+			t.Fatalf("iteration %d: active turn refreshing LastSeen must stay working", i)
+		}
+		if who.StateAt != startAt {
+			t.Fatalf("iteration %d: StateAt changed (%d != %d)", i, who.StateAt, startAt)
+		}
+	}
+
+	// Go silent for 21 minutes (> BusyTTLSeconds=20m) -> becomes idle even though State==working.
+	c.advance(21 * time.Minute)
+	who := b.Who()[0]
+	if who.Working {
+		t.Fatal("silent working session past 20m BusyTTL must become non-working")
+	}
+	if who.State != StateWorking || who.StateAt != startAt {
+		t.Fatalf("raw State/StateAt should be preserved: %+v", who)
+	}
+}
+
+func TestDefaultOptionsEnvOverrides(t *testing.T) {
+	t.Setenv("AGENTBUS_IDLE_TTL", "0")
+	t.Setenv("AGENTBUS_BUSY_TTL", "900")
+	opt := DefaultOptions()
+	if opt.IdleTTLSeconds != 0 {
+		t.Fatalf("IdleTTLSeconds = %d, want 0", opt.IdleTTLSeconds)
+	}
+	if opt.BusyTTLSeconds != 900 {
+		t.Fatalf("BusyTTLSeconds = %d, want 900", opt.BusyTTLSeconds)
+	}
+	if opt.ReapInterval != 5*time.Second {
+		t.Fatalf("ReapInterval = %v, want 5s", opt.ReapInterval)
+	}
+
+	t.Setenv("AGENTBUS_IDLE_TTL", "7200")
+	t.Setenv("AGENTBUS_BUSY_TTL", "bad")
+	opt = DefaultOptions()
+	if opt.IdleTTLSeconds != 7200 {
+		t.Fatalf("IdleTTLSeconds = %d, want 7200", opt.IdleTTLSeconds)
+	}
+	if opt.BusyTTLSeconds != 1200 {
+		t.Fatalf("BusyTTLSeconds = %d, want default 1200 on invalid env", opt.BusyTTLSeconds)
+	}
+}
+
+func TestPollAndTakeReplyContextCancelNeverLosesMessages(t *testing.T) {
+	b := New(Options{TTLSeconds: 3600, MsgTTLSeconds: 3600, TombTTLSeconds: 600, RatePerMinute: 20})
+	b.Register("sid:a", "alice", "", "", "", 0, "")
+	b.Register("sid:b", "bob", "", "", "", 0, "")
+
+	// Cancel PollWithContext mid-wait.
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := b.PollWithContext(ctx, "sid:b", PollOptions{Ack: true, Wait: 5 * time.Second})
+		done <- err
+	}()
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("PollWithContext did not exit promptly on cancel")
+	}
+
+	// Send after cancel: message must still be unread.
+	b.Send("alice", "bob", "must not be lost", KindRequest, "")
+	msgs, _, err := b.Poll("sid:b", false, 0)
+	if err != nil || len(msgs) != 1 || msgs[0].Body != "must not be lost" {
+		t.Fatalf("message lost after cancelled poll: %+v err=%v", msgs, err)
+	}
+
+	// Cancel TakeReplyWithContext mid-wait.
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	done2 := make(chan bool, 1)
+	go func() {
+		_, got, _ := b.TakeReplyWithContext(ctx2, "sid:a", "bob", msgs[0].ID, 5*time.Second)
+		done2 <- got
+	}()
+	time.Sleep(20 * time.Millisecond)
+	cancel2()
+	select {
+	case got := <-done2:
+		if got {
+			t.Fatal("cancelled TakeReplyWithContext should not return got=true")
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("TakeReplyWithContext did not exit promptly on cancel")
+	}
+
+	// Reply sent afterwards remains intact in alice's inbox.
+	b.Send("bob", "alice", "late reply", KindReply, msgs[0].ID)
+	reply, got, _ := b.TakeReply("sid:a", "bob", msgs[0].ID, 0)
+	if !got || reply.Body != "late reply" {
+		t.Fatalf("late reply lost: got=%v reply=%+v", got, reply)
+	}
+}
+
+func TestReapDeduplicatesPidProbesAndThrottles(t *testing.T) {
+	c := newFakeClock()
+	var probes atomic.Int64
+	alive := true
+	b := New(Options{
+		Now: c.Now,
+		PidAlive: func(pid int, start string) bool {
+			probes.Add(1)
+			return alive
+		},
+		TTLSeconds:   3600,
+		ReapInterval: 5 * time.Second,
+	})
+	// 5 sessions sharing the same (pid, start).
+	for i := 0; i < 5; i++ {
+		b.Register(idOf(i), "", "antigravity", "/w", "", 867463, "same-start")
+	}
+	probes.Store(0)
+	b.Reap() // forced pass: 5 sessions share 1 (pid, start) -> only 1 probe!
+	if got := probes.Load(); got != 1 {
+		t.Fatalf("deduplicated pid probes = %d, want 1", got)
+	}
+
+	// Within ReapInterval (5s), lazy Who() calls do NOT probe again.
+	c.advance(2 * time.Second)
+	b.Who()
+	b.Who()
+	if got := probes.Load(); got != 1 {
+		t.Fatalf("throttled Who() should not re-probe, got %d probes", got)
+	}
+
+	// Past ReapInterval (5s), Who() probes once more and sees dead PID.
+	alive = false
+	c.advance(4 * time.Second)
+	if len(b.Who()) != 0 {
+		t.Fatal("sessions should be reaped after ReapInterval elapsed")
+	}
+	if got := probes.Load(); got != 2 {
+		t.Fatalf("expected 1 additional probe after ReapInterval, got total %d", got)
+	}
+}
+
+func TestDedupeIncludesKind(t *testing.T) {
+	b, _ := newTestBus()
+	b.Register("sid:a", "alice", "", "", "", 0, "")
+	b.Register("sid:b", "bob", "", "", "", 0, "")
+
+	m1, _, dup1, err := b.Send("alice", "bob", "please check PR", KindChat, "")
+	if err != nil || dup1 {
+		t.Fatalf("first chat: err=%v dup=%v", err, dup1)
+	}
+	// Exact same kind + body is deduped.
+	_, _, dup2, _ := b.Send("alice", "bob", "please check PR", KindChat, "")
+	if !dup2 {
+		t.Fatal("identical chat resend should be deduped")
+	}
+	// Upgrading to request or urgent with the same body must NOT be suppressed.
+	m3, _, dup3, err := b.Send("alice", "bob", "please check PR", KindRequest, "")
+	if err != nil || dup3 || m3.ID == m1.ID {
+		t.Fatalf("upgrading chat to request was wrongly deduped: dup=%v id=%s err=%v", dup3, m3.ID, err)
+	}
+	m4, _, dup4, err := b.Send("alice", "bob", "please check PR", KindUrgent, "")
+	if err != nil || dup4 || m4.ID == m3.ID {
+		t.Fatalf("upgrading request to urgent was wrongly deduped: dup=%v id=%s err=%v", dup4, m4.ID, err)
+	}
+}
+
+func TestTruncUTF8(t *testing.T) {
+	cases := []struct {
+		in   string
+		n    int
+		want string
+	}{
+		{"hello", 10, "hello"},
+		{"hello", 5, "hello"},
+		{"hello", 3, "hel"},
+		{"hello", 0, ""},
+		{"hello", -5, ""},
+		{"你好世界", 6, "你好"},  // 2 * 3 bytes = 6
+		{"你好世界", 7, "你好"},  // 7 bytes fits 2 runes (6 bytes), never splits 3rd rune
+		{"你好世界", 2, ""},    // first rune is 3 bytes
+		{"ab你c", 4, "ab"},  // a(1)+b(1)=2, +你(3)=5 > 4
+		{"ab你c", 5, "ab你"}, // exact 5 bytes
+		{"a😀b", 5, "a😀"},   // a(1)+😀(4)=5
+		{"a😀b", 4, "a"},    // a(1), 😀 needs 4 more
+		{strings.Repeat("中", 17), 50, strings.Repeat("中", 16)}, // 17*3=51 > 50 -> 16*3=48 bytes
+	}
+	for _, tc := range cases {
+		got := Trunc(tc.in, tc.n)
+		if got != tc.want {
+			t.Errorf("Trunc(%q, %d) = %q (len=%d), want %q", tc.in, tc.n, got, len(got), tc.want)
+		}
+		if !utf8.ValidString(got) {
+			t.Errorf("Trunc(%q, %d) produced invalid UTF-8: %q", tc.in, tc.n, got)
+		}
+		if tc.n >= 0 && len(got) > tc.n {
+			t.Errorf("Trunc(%q, %d) exceeded byte cap: len=%d", tc.in, tc.n, len(got))
+		}
+	}
+}
+
+func TestSendScopedBroadcast(t *testing.T) {
+	b, _ := newTestBus()
+	b.Register("sid:a", "alice", "", "/repoA", "", 0, "")
+	b.Register("sid:b", "bob", "", "/repoA/wt", "", 0, "")
+	b.Register("sid:c", "carol", "", "/repoB", "", 0, "")
+	b.Register("sid:d", "dave", "", "/tmp", "", 0, "")
+	b.SetRepo("sid:a", "/repoA/.git")
+	b.SetRepo("sid:b", "/repoA/.git")
+	b.SetRepo("sid:c", "/repoB/.git")
+
+	// Repo-scoped broadcast from alice (global=false) reaches bob only, skips carol & dave.
+	_, n, skipped, dup, err := b.SendScoped("alice", "all", "api freeze", KindNotice, "", "", false)
+	if err != nil || dup || n != 1 || skipped != 2 {
+		t.Fatalf("scoped broadcast: n=%d skipped=%d dup=%v err=%v", n, skipped, dup, err)
+	}
+	if msgs, _, _ := b.Poll("sid:b", true, 0); len(msgs) != 1 {
+		t.Fatalf("bob (same repo) should receive scoped broadcast, got %d", len(msgs))
+	}
+	if msgs, _, _ := b.Poll("sid:c", true, 0); len(msgs) != 0 {
+		t.Fatalf("carol (other repo) must be skipped, got %d", len(msgs))
+	}
+	if msgs, _, _ := b.Poll("sid:d", true, 0); len(msgs) != 0 {
+		t.Fatalf("dave (no repo) must be skipped, got %d", len(msgs))
+	}
+
+	// Same text with global=true reaches all 3 peers and is NOT deduped against scoped send.
+	_, n, skipped, dup, err = b.SendScoped("alice", "all", "api freeze", KindNotice, "", "", true)
+	if err != nil || dup || n != 3 || skipped != 0 {
+		t.Fatalf("global broadcast: n=%d skipped=%d dup=%v err=%v", n, skipped, dup, err)
+	}
+	for _, id := range []string{"sid:b", "sid:c", "sid:d"} {
+		if msgs, _, _ := b.Poll(id, true, 0); len(msgs) != 1 {
+			t.Fatalf("%s did not receive global broadcast", id)
+		}
+	}
+
+	// Sender with no repo and empty repo param broadcasts to all peers.
+	_, n, skipped, _, err = b.SendScoped("dave", "all", "no repo sender", KindNotice, "", "", false)
+	if err != nil || n != 3 || skipped != 0 {
+		t.Fatalf("no-repo broadcast: n=%d skipped=%d err=%v", n, skipped, err)
+	}
+}
+
+func TestTouchFileOverlapTracking(t *testing.T) {
+	b, c := newTestBus()
+	b.Register("sid:a", "alice", "antigravity", "/repo", "", 1, "s1")
+	b.Register("sid:b", "bob", "claude-code", "/repo", "", 1, "s1")
+	b.Register("sid:c", "carol", "kimi", "/repo", "", 1, "s1")
+	b.SetState("sid:a", StateWorking)
+	b.SetState("sid:b", StateWorking)
+	b.SetState("sid:c", StateWorking)
+
+	// First touch: no overlap.
+	if ov := b.TouchFile("sid:a", "/repo/.git", "/repo/main.go"); len(ov) != 0 {
+		t.Fatalf("expected no overlap for first touch, got %+v", ov)
+	}
+
+	// Second working session touches same file 30s later -> reports alice.
+	c.advance(30 * time.Second)
+	ov := b.TouchFile("sid:b", "/repo/.git", "/repo/./main.go")
+	if len(ov) != 1 || ov[0].Session != "alice" || ov[0].Agent != "antigravity" || ov[0].Path != "/repo/main.go" || ov[0].AgeSec != 30 {
+		t.Fatalf("unexpected overlap: %+v", ov)
+	}
+
+	// When alice goes idle, her touches are cleared.
+	b.SetState("sid:a", StateIdle)
+	ov = b.TouchFile("sid:c", "/repo/.git", "/repo/main.go")
+	if len(ov) != 1 || ov[0].Session != "bob" {
+		t.Fatalf("idle alice should be cleared from overlaps, got %+v", ov)
+	}
+
+	// Snapshot/Restore does not persist ephemeral touches.
+	b2 := New(Options{Now: c.Now, PidAlive: c.alive, TTLSeconds: 3600})
+	b2.Restore(b.Snapshot())
+	if ov := b2.TouchFile("sid:c", "/repo/.git", "/repo/main.go"); len(ov) != 0 {
+		t.Fatalf("touches must not persist across snapshot/restore, got %+v", ov)
+	}
+
+	// Touch TTL expires after 10 minutes.
+	c.advance(11 * time.Minute)
+	b.SetState("sid:b", StateWorking)
+	b.SetState("sid:c", StateWorking)
+	if ov := b.TouchFile("sid:c", "/repo/.git", "/repo/main.go"); len(ov) != 0 {
+		t.Fatalf("expired touch should not overlap, got %+v", ov)
+	}
+
+	// Leave clears touches.
+	b.TouchFile("sid:b", "/repo/.git", "/repo/other.go")
+	b.Leave("sid:b")
+	if ov := b.TouchFile("sid:c", "/repo/.git", "/repo/other.go"); len(ov) != 0 {
+		t.Fatalf("left session should not overlap, got %+v", ov)
+	}
+}
+
+func TestPendingNativeFastPath(t *testing.T) {
+	b, _ := newTestBus()
+	b.Register("sid:a", "alice", "", "", "", 0, "")
+	b.Register("sid:b", "bob", "", "", "", 0, "")
+	b.SetDelivery("sid:b", Delivery{Driver: "claude", Address: "/tmp/c.sock", NativeID: "sid:b", Token: "t"})
+
+	if pending := b.PendingNative(); len(pending) != 0 {
+		t.Fatalf("expected 0 pending native, got %+v", pending)
+	}
+	b.Send("alice", "bob", "hi", KindRequest, "")
+	pending := b.PendingNative()
+	if len(pending) != 1 || pending[0].Name != "bob" {
+		t.Fatalf("expected bob in pending native, got %+v", pending)
 	}
 }

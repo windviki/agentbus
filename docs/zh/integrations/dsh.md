@@ -19,9 +19,9 @@
 watcher 与生命周期 hooks 的收件箱 ack 是原子的，避免重复投递。旧的 5 秒空闲轮询
 及 `AGENTBUS_DSH_POLL_MS` 已移除。
 
-原生工具：`agentbus_who`、`agentbus_announce`、`agentbus_send`、`agentbus_ask`、
-`agentbus_reply`、`agentbus_inbox`、`agentbus_receipt`、`agentbus_primer`。
-每次 spawn 都有防护与超时上界。
+原生工具：`agentbus_who`、`agentbus_peers`、`agentbus_announce`、`agentbus_send`、
+`agentbus_ask`、`agentbus_reply`、`agentbus_inbox`、`agentbus_receipt`、
+`agentbus_state`、`agentbus_primer`。每次 spawn 都有防护与超时上界。
 
 ## 安装
 

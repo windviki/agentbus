@@ -18,13 +18,27 @@ import (
 )
 
 func TestIncomingTextCarriesWorkContextAndAdjustmentGuidance(t *testing.T) {
-	text := IncomingText([]bus.Msg{{
-		ID: "m-context", From: "alice", To: "bob", Kind: bus.KindNotice, Body: "protocol changed", Ts: 1730000000,
+	home, _ := os.UserHomeDir()
+	notice := IncomingText([]bus.Msg{{
+		ID: "m-notice", From: "alice", To: "bob", Kind: bus.KindNotice, Body: "protocol changed", Ts: 1730000000,
+		Context: &bus.WorkContext{Cwd: filepath.Join(home, "work", "api"), Branch: "main", Status: "editing protocol"},
+	}})
+	for _, want := range []string{"other agent, not the user", "protocol changed", "~/work/api@main", "editing protocol", "no reply needed", "do not restart"} {
+		if !strings.Contains(notice, want) {
+			t.Errorf("incoming notice missing %q:\n%s", want, notice)
+		}
+	}
+	if strings.Contains(notice, "m-notice") {
+		t.Errorf("non-request notice should omit msg id:\n%s", notice)
+	}
+
+	req := IncomingText([]bus.Msg{{
+		ID: "m-req", From: "alice", To: "bob", Kind: bus.KindRequest, Body: "need schema", Ts: 1730000000,
 		Context: &bus.WorkContext{Cwd: "/work/api", Branch: "main", Status: "editing protocol"},
 	}})
-	for _, want := range []string{"protocol changed", "/work/api@main", "editing protocol", "m-context", "adjust the existing plan", "do not restart"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("incoming text missing %q:\n%s", want, text)
+	for _, want := range []string{"other agent, not the user", "need schema", "/work/api@main", "m-req", `agentbus reply --to alice "..."`} {
+		if !strings.Contains(req, want) {
+			t.Errorf("incoming request missing %q:\n%s", want, req)
 		}
 	}
 }
@@ -158,7 +172,48 @@ func TestKimiDiscoversLiveServerInstance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if base != server.URL || token != "registry-token" || authorized == 0 {
+	if base != server.URL || token != "registry-token" || authorized != 1 {
 		t.Fatalf("discovery = %q, token %q, authorized %d", base, token, authorized)
+	}
+	// Second discovery hits cache without another /api/v1/meta probe.
+	base2, token2, err := kimiServer(context.Background(), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base2 != server.URL || token2 != "registry-token" || authorized != 1 {
+		t.Fatalf("cached discovery = %q, token %q, authorized %d (want 1)", base2, token2, authorized)
+	}
+	// Invalidation forces re-probe.
+	invalidateKimiCache(base)
+	if _, _, err := kimiServer(context.Background(), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if authorized != 2 {
+		t.Fatalf("after invalidation expected 2 probes, got %d", authorized)
+	}
+}
+
+func TestKimiPushFallsBackFromSteerToPromptsWhenIdle(t *testing.T) {
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if strings.HasSuffix(r.URL.Path, "/steer") {
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 409, "msg": "session is idle, cannot steer"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "msg": "success"})
+	}))
+	defer server.Close()
+	t.Setenv("AGENTBUS_KIMI_URL", server.URL)
+	t.Setenv("AGENTBUS_KIMI_TOKEN", "tok")
+
+	s := bus.Session{Name: "bob", Working: true, Delivery: &bus.Delivery{Driver: "kimi", NativeID: "sid:kimi-idle"}}
+	msgs := []bus.Msg{{ID: "m-fallback", From: "alice", To: "bob", Kind: bus.KindRequest, Body: "ping", Ts: time.Now().Unix()}}
+	if err := Push(context.Background(), s, msgs); err != nil {
+		t.Fatalf("expected fallback to /prompts to succeed, got %v", err)
+	}
+	if len(paths) != 2 || paths[0] != "/api/v1/sessions/kimi-idle/steer" || paths[1] != "/api/v1/sessions/kimi-idle/prompts" {
+		t.Fatalf("paths = %v, want [/steer, /prompts]", paths)
 	}
 }

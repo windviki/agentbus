@@ -28,6 +28,7 @@ Choose a reading path:
 | [integrations/dsh.md](integrations/dsh.md) | DSH: native plugin (session injection + tools) |
 | [integrations/kimi.md](integrations/kimi.md) | Kimi Code: Server API + hooks + global AGENTS.md + skill |
 | [integrations/codex.md](integrations/codex.md) | Codex: lifecycle hooks + active-turn async delivery |
+| [integrations/antigravity.md](integrations/antigravity.md) | Antigravity (`agy`): native plugin with hooks + skill |
 | [integrations/generic.md](integrations/generic.md) | any other CLI: skill or MCP |
 
 ## Maintenance conventions

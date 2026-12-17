@@ -67,6 +67,7 @@ cd agentbus
 ./scripts/install.sh --kimi-hooks       # = --agents kimi
 ./scripts/install.sh --dsh-plugin       # = --agents dsh
 ./scripts/install.sh --codex-hooks      # = --agents codex
+./scripts/install.sh --agy-plugin       # = --agents antigravity
 ./scripts/install.sh --dry-run
 ./scripts/install.sh --uninstall
 ./scripts/install.sh --plugin           # repo plugin bundles only
@@ -107,7 +108,7 @@ AGENTBUS_BIN_DIR="$HOME/bin" ./scripts/install.sh
 
 | Agent | 文件 | 说明 |
 |---|---|---|
-| Claude Code | `~/.claude/settings.json` | 原生 inbox + SessionStart、prompt、Pre/PostToolUse(+Failure)、Stop(Failure)、SessionEnd |
+| Claude Code | `~/.claude/settings.json` | 原生 inbox + SessionStart、prompt、Pre/PostToolUse(+Failure)、PreCompact、Stop(Failure)、SessionEnd |
 | ZCode | `~/.zcode/cli/config.json` | 6 个生命周期事件；设置 `hooks.enabled: true`；无 SessionEnd |
 | Kimi Code | `~/.kimi-code/config.toml`、`~/.kimi-code/AGENTS.md`、skill | Server API + 9 个生命周期事件；托管 TOML 与指令块 |
 | DSH | `~/.agentbus/integrations/dsh-plugin`、DSH web profile | 原生插件 + 长轮询 watcher；可用时用 `dsh plugin --profile web add` 注册 |
@@ -152,7 +153,9 @@ agentbus setup --uninstall
 ```
 
 这会移除 agentbus 自己写入的 hooks、Kimi TOML 块、`AGENTS.md` 契约、解出的 DSH
-插件以及各份 skill 拷贝。它**不会**删除 `~/.agentbus`（消息历史与配置）、二进制，
+插件、Antigravity 插件以及各份 skill 拷贝（使用 `--uninstall --agents <name>` 仅
+卸载单个 agent 时，只删除该 agent 的接线与私有 skill，若仍有其他已配置的 agent
+则保留共享的 `~/.agents/skills/agentbus`）。它**不会**删除 `~/.agentbus`（消息历史与配置）、二进制，
 也不会删除你 agent 配置文件里任何不是 agentbus 写入的内容。想要一台干净的机器，
 请另行删除这些：
 
