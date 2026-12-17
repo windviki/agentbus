@@ -11,37 +11,10 @@ import (
 	"context"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 )
-
-// markers mirrors the Linux list: matched (case-insensitively, as substrings)
-// against the parent command line; more specific first.
-var markers = []struct{ needle, label string }{
-	{"zcode", "zcode"},
-	{"kimi", "kimi"},
-	{"dsh", "dsh"},
-	{"opencode", "opencode"},
-	{"codex", "codex"},
-	{"antigravity", "antigravity"},
-	{"gemini", "gemini"},
-	{"qoder", "qoder"},
-	{"aider", "aider"},
-	{"amp", "amp"},
-	{"claude", "claude-code"},
-}
-
-// skipComms mirrors the Linux list: wrapper processes that merely run the
-// command we care about are not the agent itself.
-var skipComms = map[string]bool{
-	"bash": true, "sh": true, "zsh": true, "fish": true, "dash": true,
-	"ksh": true, "ash": true, "csh": true, "tcsh": true, "nu": true,
-	"env": true, "timeout": true, "nice": true, "nohup": true,
-	"setsid": true, "sudo": true, "doas": true, "stdbuf": true,
-	"watch": true, "xargs": true, "script": true,
-}
 
 type Agent struct {
 	Pid   int
@@ -65,9 +38,6 @@ func Alive(pid int, start string) bool {
 	return start == "" || cur == start
 }
 
-// Supported reports whether this platform can resolve agent ancestry via /proc.
-func Supported() bool { return false }
-
 // FallbackAgent builds a best-effort identity for the given pid (the MCP
 // server's parent, i.e. the agent CLI) using `ps` to read its command line
 // and lstart. Label detection honors AGENTBUS_AGENT.
@@ -87,7 +57,9 @@ func FallbackAgent(pid int) Agent {
 	cmdline := psField(pid, "command=")
 	label := "unknown"
 	if cmdline != "" {
-		label = matchLabel(cmdline)
+		if detected := matchLabel(cmdline); detected != "" {
+			label = detected
+		}
 	}
 	return Agent{Pid: pid, Start: start, Label: label}
 }
@@ -126,22 +98,4 @@ func psField(pid int, field string) string {
 		}
 	}
 	return ""
-}
-
-func matchLabel(cmdline string) string {
-	cl := strings.ToLower(cmdline)
-	for _, m := range markers {
-		if strings.Contains(cl, m.needle) {
-			return m.label
-		}
-	}
-	// The Antigravity CLI is invoked as `agy` on Linux; match the binary
-	// name the same way the /proc implementation does.
-	if fields := strings.Fields(cl); len(fields) > 0 {
-		bin := filepath.Base(strings.Trim(fields[0], "\"'"))
-		if bin == "agy" {
-			return "antigravity"
-		}
-	}
-	return "unknown"
 }

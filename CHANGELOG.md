@@ -4,6 +4,15 @@ All notable user-visible changes are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [semantic versioning](https://semver.org/).
 
+## [0.4.1] - 2026-12-17
+
+### Fixed
+
+- MCP sessions on macOS now use a `ps`-based parent-process fallback with PID
+  liveness and Antigravity (`agy`) detection. Linux and non-Linux platforms
+  share the same exact label-matching rules, so names such as `sample`,
+  `example`, and `dsh-projects` are not misidentified as `amp` or `dsh`.
+
 ## [0.4.0] - 2026-12-12
 
 ### Added

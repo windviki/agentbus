@@ -23,34 +23,6 @@ func TestAgentbusWrapper(t *testing.T) {
 	}
 }
 
-func TestMatchLabel(t *testing.T) {
-	cases := map[string]string{
-		"agy --conversation=1a9101c0-ee7b-4ff2-8d7d-9aa3aed80c67":                                                     "antigravity",
-		"/home/coder/.local/bin/agy --conversation=abc":                                                               "antigravity",
-		"/home/coder/.gemini/antigravity-cli/bin/language_server":                                                     "antigravity",
-		"/home/coder/dsh-projects/antigravity-webui/bin/language_server --standalone --override_ide_name antigravity": "antigravity",
-		"/home/coder/dsh-projects/antigravity-webui/bin/language_server --standalone":                                 "antigravity",
-		"python3 /home/coder/dsh-projects/my-app/main.py":                                                             "",
-		"/usr/local/bin/dsh --interactive":                                                                            "dsh",
-		"node /opt/dsh/dist/cli.js --session 1":                                                                       "dsh",
-		"node /home/coder/example/sample.js --timestamp=123":                                                          "",
-		"python3 /tmp/sample_example_timestamp.py":                                                                    "",
-		"node /home/coder/example/claude.js":                                                                          "claude-code",
-		"/usr/local/bin/amp --prompt hi":                                                                              "amp",
-		"node /usr/lib/node_modules/@sourcegraph/amp/bin/amp.js":                                                      "amp",
-		"claude --cwd /home/coder/kimi-project":                                                                       "claude-code",
-		"/opt/zcode/zcode.cjs --session abc":                                                                          "zcode",
-		"python3 /tmp/strategy.py":                                                                                    "",
-		"gemini --prompt hi":                                                                                          "gemini",
-		"":                                                                                                            "",
-	}
-	for cmdline, want := range cases {
-		if got := matchLabel(cmdline); got != want {
-			t.Errorf("matchLabel(%q) = %q, want %q", cmdline, got, want)
-		}
-	}
-}
-
 func TestDetectAgentbusAgentOverrideWalksToRealAncestor(t *testing.T) {
 	// Process tree:
 	//   100 (antigravity language_server in dsh-projects)

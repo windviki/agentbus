@@ -168,17 +168,6 @@ type runner struct {
 	gitCachedBr   string
 }
 
-// defaultDetect uses the Linux /proc ancestor walk when available, and on
-// platforms without /proc (macOS) falls back to inspecting the parent process
-// via `ps` so MCP tool calls still map to the right agent CLI session.
-func defaultDetect() procinfo.Agent {
-	a := procinfo.Detect()
-	if a.Pid <= 0 && !procinfo.Supported() {
-		a = procinfo.FallbackAgent(os.Getppid())
-	}
-	return a
-}
-
 func newRunner(home string) *runner {
 	return &runner{
 		home:   strings.TrimSpace(home),

@@ -1,7 +1,8 @@
+//go:build !linux && !windows
+
 package procinfo
 
 import (
-	"os"
 	"os/exec"
 	"testing"
 )
@@ -10,9 +11,6 @@ import (
 // ps-based liveness check agree: Alive(pid, start) must be true for a live
 // process and false for a dead one.
 func TestFallbackAgentRoundTrip(t *testing.T) {
-	if Supported() {
-		t.Skip("linux path covered by Detect")
-	}
 	cmd := exec.Command("sleep", "5")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -33,5 +31,4 @@ func TestFallbackAgentRoundTrip(t *testing.T) {
 	if Alive(999999, "") {
 		t.Fatal("Alive(999999) = true")
 	}
-	_ = os.Getpid()
 }
