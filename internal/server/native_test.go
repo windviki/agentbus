@@ -2,19 +2,19 @@ package server
 
 import (
 	"encoding/json"
-	"net"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/windviki/agentbus/internal/bus"
+	"github.com/windviki/agentbus/internal/localconn"
 	"github.com/windviki/agentbus/internal/proto"
 )
 
 func TestNativePushAcceptedAndRecorded(t *testing.T) {
-	socket := filepath.Join(t.TempDir(), "native.sock")
-	ln, err := net.Listen("unix", socket)
+	home := t.TempDir()
+	socket := localconn.Path(home)
+	ln, err := localconn.Listen(home)
 	if err != nil {
 		t.Fatal(err)
 	}

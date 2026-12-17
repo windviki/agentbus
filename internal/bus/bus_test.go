@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -1122,7 +1123,7 @@ func TestTouchFileOverlapTracking(t *testing.T) {
 	// Second working session touches same file 30s later -> reports alice.
 	c.advance(30 * time.Second)
 	ov := b.TouchFile("sid:b", "/repo/.git", "/repo/./main.go")
-	if len(ov) != 1 || ov[0].Session != "alice" || ov[0].Agent != "antigravity" || ov[0].Path != "/repo/main.go" || ov[0].AgeSec != 30 {
+	if len(ov) != 1 || ov[0].Session != "alice" || ov[0].Agent != "antigravity" || ov[0].Path != filepath.Clean("/repo/main.go") || ov[0].AgeSec != 30 {
 		t.Fatalf("unexpected overlap: %+v", ov)
 	}
 

@@ -24,6 +24,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN_DEST="${AGENTBUS_BIN_DIR:-$HOME/.local/bin}"
+EXE=agentbus
+if [ "$(go env GOOS 2>/dev/null || true)" = "windows" ]; then EXE=agentbus.exe; fi
 LDVERSION="github.com/windviki/agentbus/internal/server.Version"
 PLUGIN=0
 JSON=0
@@ -117,20 +119,26 @@ fi
 command -v go >/dev/null || die "Go 1.22+ is required to build from source; install Go, or use 'npm i -g @aixyzstudio/agentbus-cli'"
 
 VERSION="$(resolve_version)"
+if [ "$EXE" = "agentbus.exe" ] && [ -x "$BIN_DEST/$EXE" ]; then
+  if "$BIN_DEST/$EXE" status >/dev/null 2>&1; then
+    "$BIN_DEST/$EXE" stop >/dev/null 2>&1 || true
+    log "   restarted: stopped running daemon (will auto-start v$VERSION on next use)"
+  fi
+fi
 log "== building agentbus v$VERSION"
 mkdir -p "$BIN_DEST"
-(cd "$ROOT" && CGO_ENABLED=0 go build -trimpath -ldflags "-X $LDVERSION=$VERSION" -o "$BIN_DEST/agentbus" .)
-log "   installed: $BIN_DEST/agentbus ($("$BIN_DEST/agentbus" version))"
+(cd "$ROOT" && CGO_ENABLED=0 go build -trimpath -ldflags "-X $LDVERSION=$VERSION" -o "$BIN_DEST/$EXE" .)
+log "   installed: $BIN_DEST/$EXE ($("$BIN_DEST/$EXE" version))"
 
 if [ "$DRY_RUN" = "0" ] && [ "$UNINSTALL" = "0" ]; then
-  if "$BIN_DEST/agentbus" status >/dev/null 2>&1; then
-    "$BIN_DEST/agentbus" stop >/dev/null 2>&1 || true
+  if "$BIN_DEST/$EXE" status >/dev/null 2>&1; then
+    "$BIN_DEST/$EXE" stop >/dev/null 2>&1 || true
     log "   restarted: stopped running daemon (will auto-start v$VERSION on next use)"
   fi
 fi
 
 echo
-"$BIN_DEST/agentbus" setup "${SETUP_ARGS[@]}"
+"$BIN_DEST/$EXE" setup "${SETUP_ARGS[@]}"
 
 case ":$PATH:" in
   *":$BIN_DEST:"*) ;;

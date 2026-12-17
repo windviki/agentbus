@@ -1,8 +1,8 @@
 // Package mcp implements a minimal stdio MCP server exposing agentbus tools.
 // This is the fallback path for harnesses that support MCP tools but have no
 // lifecycle hook system. Session identity prefers active harness session env
-// vars, falls back to /proc ancestry on Linux, and finally to a per-process
-// sid:mcp-<pid> key so non-Linux and shared-PID hosts work cleanly.
+// vars, falls back to native process ancestry, and finally to a per-process
+// sid:mcp-<pid> key so shared-PID hosts work cleanly.
 package mcp
 
 import (
@@ -13,12 +13,12 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/windviki/agentbus/internal/bus"
 	"github.com/windviki/agentbus/internal/client"
+	"github.com/windviki/agentbus/internal/pathutil"
 	"github.com/windviki/agentbus/internal/procinfo"
 	"github.com/windviki/agentbus/internal/proto"
 	"github.com/windviki/agentbus/internal/server"
@@ -787,21 +787,16 @@ func samePath(a, b string) bool {
 	if a == "" || b == "" {
 		return false
 	}
-	a, b = filepath.Clean(a), filepath.Clean(b)
-	if a == b {
-		return true
-	}
-	sep := string(os.PathSeparator)
-	return strings.HasPrefix(a, b+sep) || strings.HasPrefix(b, a+sep)
+	return pathutil.Contains(a, b) || pathutil.Contains(b, a)
 }
 
 func classifyPeers(cwd, repo string, sessions []bus.Session) (same, sameRepo, other []bus.Session) {
 	for _, s := range sessions {
-		exact := cwd != "" && s.Cwd != "" && filepath.Clean(cwd) == filepath.Clean(s.Cwd)
+		exact := pathutil.Equal(cwd, s.Cwd)
 		switch {
-		case exact || (repo != "" && s.Repo == repo && samePath(cwd, s.Cwd)):
+		case exact || (pathutil.Equal(repo, s.Repo) && samePath(cwd, s.Cwd)):
 			same = append(same, s)
-		case repo != "" && s.Repo == repo:
+		case pathutil.Equal(repo, s.Repo):
 			sameRepo = append(sameRepo, s)
 		default:
 			other = append(other, s)

@@ -28,7 +28,8 @@ and time-bounded.
 ## Install
 
 Requirements: `agentbus` on `PATH` (or `AGENTBUS_BIN=/abs/path`) and the same
-`AGENTBUS_HOME` as the peers.
+`AGENTBUS_HOME` as the peers. On Windows the plugin resolves the native `.exe`
+behind the npm launcher directly; `AGENTBUS_BIN` may also point to `agentbus.exe`.
 
 ```bash
 npm install -g @aixyzstudio/agentbus-cli

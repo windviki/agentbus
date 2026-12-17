@@ -4,9 +4,13 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BIN="$ROOT/agentbus"
+EXE=agentbus
+if [ "$(go env GOOS)" = "windows" ]; then EXE=agentbus.exe; fi
+BIN="$ROOT/$EXE"
+native_path() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else echo "$1"; fi; }
 unset AGENTBUS_SESSION_ID CLAUDE_SESSION_ID CLAUDE_CODE_SESSION_ID ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_AGENT ANTIGRAVITY_LS_ADDRESS ZCODE_SESSION_ID KIMI_SESSION_ID
-export AGENTBUS_HOME="$(mktemp -d /tmp/agentbus-e2e.XXXXXX)"
+AGENTBUS_HOME_POSIX="$(mktemp -d /tmp/agentbus-e2e.XXXXXX)"
+export AGENTBUS_HOME="$(native_path "$AGENTBUS_HOME_POSIX")"
 export AGENTBUS_WEB_PORT="${E2E_WEB_PORT:-18787}"
 trap '$BIN stop >/dev/null 2>&1 || true' EXIT
 trap 'echo "   FAILED at line $LINENO: $BASH_COMMAND" >&2' ERR
@@ -21,7 +25,7 @@ hook() { # hook <event> <session-id> [cwd]
 }
 
 say "build"
-(cd "$ROOT" && go build -o agentbus .)
+(cd "$ROOT" && go build -o "$EXE" .)
 pass "binary built"
 
 say "daemon auto-starts on first use (web on :$AGENTBUS_WEB_PORT)"
@@ -507,23 +511,28 @@ pass "doctor --probe reports live identity and diagnostics"
 
 say "doctor warns about a stale agentbus build on PATH"
 mkdir -p "$AGENTBUS_HOME/fakebin"
-printf '#!/bin/sh\ncase "$1" in version) echo 0.0.1;; *) exec "%s" "$@";; esac\n' "$BIN" \
-  > "$AGENTBUS_HOME/fakebin/agentbus"
-chmod +x "$AGENTBUS_HOME/fakebin/agentbus"
+FAKE="$AGENTBUS_HOME/fakebin/agentbus"
+if [ "$EXE" = "agentbus.exe" ]; then
+  FAKE="$FAKE.cmd"
+  printf '@echo off\r\nif /I "%%1"=="version" (echo 0.0.1) else (call "%s" %%*)\r\n' "$(native_path "$BIN")" > "$FAKE"
+else
+  printf '#!/bin/sh\ncase "$1" in version) echo 0.0.1;; *) exec "%s" "$@";; esac\n' "$BIN" > "$FAKE"
+fi
+chmod +x "$FAKE"
 # beside the current build
-out="$(PATH="$ROOT:$AGENTBUS_HOME/fakebin:$PATH" "$BIN" doctor)"
-grep -q "agentbus resolves to $ROOT/agentbus" <<<"$out"
-grep -q "\[warn\] PATH: agentbus v0.0.1 at .*fakebin/agentbus (also on PATH)" <<<"$out"
+out="$(PATH="$ROOT:$AGENTBUS_HOME_POSIX/fakebin:$PATH" "$BIN" doctor)"
+grep -q "agentbus resolves to .*$EXE" <<<"$out"
+grep -q "\[warn\] PATH: agentbus v0.0.1 at .*fakebin/agentbus.*(also on PATH)" <<<"$out"
 # ahead of it: this shell's own hooks would run the old build
-out="$(PATH="$AGENTBUS_HOME/fakebin" "$BIN" doctor)"
-grep -q "agentbus resolves to $AGENTBUS_HOME/fakebin/agentbus" <<<"$out"
-grep -q "\[warn\] PATH: agentbus v0.0.1 at .*fakebin/agentbus (first on PATH here)" <<<"$out"
+out="$(PATH="$AGENTBUS_HOME_POSIX/fakebin" "$BIN" doctor)"
+grep -q "agentbus resolves to .*$(basename "$FAKE")" <<<"$out"
+grep -q "\[warn\] PATH: agentbus v0.0.1 at .*fakebin/agentbus.*(first on PATH here)" <<<"$out"
 out="$(PATH="$ROOT:$PATH" "$BIN" doctor)"
 ! grep -q "\[warn\] PATH: agentbus v" <<<"$out"
 pass "stale build reported when it shadows or sits beside the current one; silent otherwise"
 
 say "native Claude/Kimi push and Codex async delivery (separate daemon)"
-AGENTBUS_BIN="$BIN" node "$ROOT/test/native-push.mjs"
+AGENTBUS_BIN="$BIN" node "$(native_path "$ROOT/test/native-push.mjs")"
 pass "native transports and async watcher work through the real binary"
 
 "$BIN" stop >/dev/null

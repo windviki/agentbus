@@ -47,7 +47,7 @@ cwd/branch/status. Empty hooks emit nothing.
 │ hooks+inbox │ │ API / steer │ │ async/hooks │ │ HTTP/MCP/A2A │
 └──────┬──────┘ └──────┬──────┘ └──────┬──────┘ └──────┬───────┘
        └───────────────┴───────────────┴───────────────┘
-                         │ unix JSON lines (0600)
+                         │ local JSON lines (socket / named pipe)
                   ┌──────┴────────┐
                   │ agentbusd     │ registry + inbox + receipts
                   │ claim/ack     │ atomic state.json + ring log
@@ -74,11 +74,12 @@ hook `session_id`, normalized to `sid:<id>`. Hooks write a private pid→sid map
 so Bash subprocesses without a session variable resolve the same mailbox. Maps
 are scoped by workspace with parent-directory lookup and legacy fallback, so a
 multiplexed host PID does not collapse sessions into the last writer. The final
-fallback is `pid:<pid>:<starttime>` from `/proc` ancestry.
+fallback is `pid:<pid>:<starttime>` from native process ancestry (`/proc` on
+Linux, Toolhelp/Win32 on Windows, `ps` on macOS).
 
 Names are normalized to `[a-z0-9-]{1,32}`; collisions receive `-2`, etc. Linux
-uses PID + start-time liveness; other targets use a six-hour TTL. Departed names
-are tombstoned for an hour.
+and Windows use PID + start-time liveness; macOS uses a six-hour TTL. Departed
+names are tombstoned for an hour.
 
 Presence is separate from activity. `working` means inside a turn; `idle` means
 alive at a prompt. Prompt/tool/turn-start events assert working, Stop/Interrupt/
@@ -157,7 +158,7 @@ accepted history is immutable.
 - `GET /api/state`, `POST /api/send`, `POST /api/delete`;
 - A2A Agent Cards and JSON-RPC `message/send` at `/a2a/<name>`;
 - all endpoints use the same bus and optional bearer-token guard;
-- a bind failure only disables the web surface, never the unix bus.
+- a bind failure only disables the web surface, never the local bus.
 
 ## 8. MCP facade
 
@@ -187,8 +188,9 @@ when available because MCP tool schemas stay resident in context.
 
 ## 11. Security model
 
-AgentBus is a single-user trusted bus. The unix socket is 0600; any process with
-the same uid is trusted at approximately ssh-agent level. HTTP binds loopback
+AgentBus is a single-user trusted bus. The unix socket is 0600; the Windows
+named pipe has a current-user-only ACL. Any process with the same user account
+is trusted at approximately ssh-agent level. HTTP binds loopback
 by default and can require `AGENTBUS_WEB_TOKEN`. Claude/Kimi native credentials
 stay on loopback, are never included in logs/state/session APIs, and custom
 Kimi URLs must be loopback HTTP.

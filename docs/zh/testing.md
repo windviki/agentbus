@@ -4,7 +4,8 @@
 
 | 层 | 位置 | 验证什么 | 依赖 |
 |---|---|---|---|
-| 单元 | `internal/{bus,delivery,server}/*_test.go` | 注册、占用/降级、回执、原生 frame/API、答复关联、持久化 | Go |
+| 单元 | `internal/{bus,delivery,server,localconn,procinfo,pathutil}/*_test.go` | 注册、占用/降级、回执、原生 frame/API、答复关联、持久化、本地传输、进程身份与路径 | Go |
+| Windows 安装器 | [test/install-windows.ps1](../../test/install-windows.ps1) | 隔离的原生构建/setup/doctor/卸载与 `-NoPath` 安全性 | Windows PowerShell 5.1+ |
 | 端到端 | [test/e2e.sh](../../test/e2e.sh) | 真 daemon + hook JSON + 原生推送 + 异步 watcher + Web/A2A/MCP + 重启 | Go、Node、curl |
 | 原生传输 | [test/native-push.mjs](../../test/native-push.mjs) | 真实二进制对 mock Claude socket、Kimi Server API、Codex 异步 hook | Go、Node |
 | DSH 原生推送 | [test/dsh-idle-wake.mjs](../../test/dsh-idle-wake.mjs) | 空闲 request 唤醒 + 活动中无工具事件推送（mock agent，不花模型额度） | Go、Node |
@@ -28,6 +29,15 @@ go test -race ./...      # 并发/竞态（可选，较慢）
 node test/native-push.mjs  # 通过真实二进制验证原生传输
 ./test/dsh-idle-wake.sh   # DSH 空闲 + 活动中推送（mock agent）
 ```
+
+原生 Windows 还需运行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\test\install-windows.ps1
+```
+
+CI 在 `windows-latest` 运行单元、安装器、总线、DSH 与 npm 测试，并在 Linux、
+macOS 之外交叉构建 Windows x64/arm64。
 
 脚本会在 `mktemp` 的 `AGENTBUS_HOME` 中自起 daemon（看板端口默认 18787，
 可用 `AGENTBUS_WEB_PORT` 覆盖），退出时停止 daemon，不碰真实 `~/.agentbus`。
@@ -165,6 +175,13 @@ socket frame（含空闲策略且不重复）、Kimi `steer` + 幂等空闲 `pro
 还验证活动中 DSH 推送。生成的 9 事件 Kimi 配置通过 `kimi doctor`。这些测试不花
 模型额度，验证的是传输与生命周期行为，不宣称真实模型已处理原生消息。
 
+### 原生 Windows 验证（2026-12-17）
+
+相同测试已在原生 Windows 的 Go 1.24.5、Node.js 22.18.0 环境通过：真实命名管道
+覆盖往返通信、Claude 鉴权 frame 与断连安全的长轮询。`test/setup.sh`、`test/e2e.sh`、
+`test/native-push.mjs`、`test/dsh-idle-wake.mjs`、`test/install-windows.ps1` 和
+`scripts/test-npm.sh` 均运行真实 Windows 二进制、安装器与 daemon，不消耗模型额度。
+
 ## 9. 看板显示 0 会话的排查
 
 若 `agentbus who` 有会话但看板/API 为空：
@@ -188,6 +205,7 @@ go test -race ./...
 ./test/setup.sh
 ./test/e2e.sh
 ./scripts/test-npm.sh
+powershell -ExecutionPolicy Bypass -File ./test/install-windows.ps1  # 原生 Windows
 python3 scripts/check-docs.py
 git diff --check
 ```

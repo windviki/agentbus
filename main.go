@@ -1,6 +1,6 @@
 // agentbus is a local message bus for concurrent AI coding-agent sessions
 // (claude code / zcode / kimi / dsh / ...). A tiny daemon owns unique
-// session names, presence and per-session inboxes over a unix socket; hooks
+// session names, presence and per-session inboxes over a local socket; hooks
 // deliver messages into agent contexts with zero token cost when idle.
 package main
 
@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -23,6 +24,7 @@ import (
 	"github.com/windviki/agentbus/internal/bus"
 	"github.com/windviki/agentbus/internal/client"
 	"github.com/windviki/agentbus/internal/mcp"
+	"github.com/windviki/agentbus/internal/pathutil"
 	"github.com/windviki/agentbus/internal/procinfo"
 	"github.com/windviki/agentbus/internal/proto"
 	"github.com/windviki/agentbus/internal/server"
@@ -269,7 +271,7 @@ func pidMapScopedPath(home string, pid int, start, cwd string) string {
 	if cwd == "" {
 		return ""
 	}
-	sum := sha256.Sum256([]byte(filepath.Clean(cwd)))
+	sum := sha256.Sum256([]byte(pathutil.Key(cwd)))
 	return filepath.Join(home, "pidmap", fmt.Sprintf("%d-%s.d", pid, start), fmt.Sprintf("%x", sum))
 }
 
@@ -325,7 +327,7 @@ func recordPidMapFor(home, key string, pid int, start, cwd string) {
 const pidMapPruneInterval = 5 * time.Minute
 
 func maybePrunePidMap(home string) {
-	if runtime.GOOS != "linux" {
+	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
 		return
 	}
 	dir := filepath.Join(home, "pidmap")
@@ -480,24 +482,19 @@ func samePath(a, b string) bool {
 	if a == "" || b == "" {
 		return false
 	}
-	a, b = filepath.Clean(a), filepath.Clean(b)
-	if a == b {
-		return true
-	}
-	sep := string(os.PathSeparator)
-	return strings.HasPrefix(a, b+sep) || strings.HasPrefix(b, a+sep)
+	return pathutil.Contains(a, b) || pathutil.Contains(b, a)
 }
 
 // classifyPeers splits other sessions into same worktree, same repo (a
 // different worktree), and unrelated. The caller knows its own cwd/repo.
 func classifyPeers(cwd, repo string, sessions []bus.Session) (same, sameRepo, other []bus.Session) {
 	for _, s := range sessions {
-		exact := cwd != "" && filepath.Clean(cwd) == filepath.Clean(s.Cwd)
+		exact := pathutil.Equal(cwd, s.Cwd)
 		switch {
-		case exact || (repo != "" && s.Repo == repo && samePath(cwd, s.Cwd)):
+		case exact || (pathutil.Equal(repo, s.Repo) && samePath(cwd, s.Cwd)):
 			// Same directory, or a nested directory of the same git worktree.
 			same = append(same, s)
-		case repo != "" && s.Repo == repo:
+		case pathutil.Equal(repo, s.Repo):
 			sameRepo = append(sameRepo, s)
 		default:
 			other = append(other, s)
@@ -1019,7 +1016,7 @@ func extractToolFilePath(toolName string, raw json.RawMessage, cwd string) strin
 	if path == "" {
 		return ""
 	}
-	if !filepath.IsAbs(path) {
+	if !pathutil.IsAbs(path) {
 		base := cwd
 		if base == "" {
 			base, _ = os.Getwd()
@@ -1123,7 +1120,7 @@ func compactRefresherText(home, key, cwd, repo, knownName, agent string, deliver
 			if s.ID == key || !s.Working {
 				continue
 			}
-			if (myRepo != "" && s.Repo == myRepo) || (myRepo == "" && myCwd != "" && samePath(myCwd, s.Cwd)) {
+			if pathutil.Equal(myRepo, s.Repo) || (myRepo == "" && myCwd != "" && samePath(myCwd, s.Cwd)) {
 				repoPeers++
 			}
 		}
@@ -2064,8 +2061,8 @@ func cmdDoctor(args []string) int {
 
 	skillPaths := []string{
 		filepath.Join(userHome, ".agents", "skills", "agentbus", "SKILL.md"),
-		filepath.Join(userHome, ".claude", "skills", "agentbus", "SKILL.md"),
-		filepath.Join(userHome, ".kimi-code", "skills", "agentbus", "SKILL.md"),
+		filepath.Join(claudeConfigDir(userHome), "skills", "agentbus", "SKILL.md"),
+		filepath.Join(kimiCodeHomeDir(userHome), "skills", "agentbus", "SKILL.md"),
 		filepath.Join(userHome, ".kimi", "skills", "agentbus", "SKILL.md"),
 		filepath.Join(userHome, ".codex", "skills", "agentbus", "SKILL.md"),
 		filepath.Join(userHome, ".gemini", "config", "plugins", "agentbus", "skills", "agentbus", "SKILL.md"),
@@ -2083,12 +2080,12 @@ func cmdDoctor(args []string) int {
 		fmt.Println("[--] skill: not installed — `agentbus setup` installs it")
 	}
 
-	if p, err := exec.LookPath("agentbus"); err == nil {
+	if p, err := lookPathAgentbus(); err == nil {
 		fmt.Printf("[ok] PATH: agentbus resolves to %s\n", p)
 		shadowCheck(os.Stdout, p, self)
 		npmShadowCheck(os.Stdout, p, userHome)
 	} else {
-		note(false, "PATH: agentbus not found — hooks must be able to run `agentbus`; add %s to PATH", filepath.Dir(self))
+		note(false, "PATH: agentbus not found (%v) — hooks must be able to run `agentbus`; add %s to PATH", err, filepath.Dir(self))
 	}
 
 	if ok {
@@ -2112,9 +2109,12 @@ func isJSWrapper(path string) bool {
 		return false
 	}
 	defer f.Close()
-	buf := make([]byte, 128)
+	buf := make([]byte, 4096)
 	n, _ := f.Read(buf)
-	head := string(buf[:n])
+	head := strings.ToLower(string(buf[:n]))
+	if runtime.GOOS == "windows" && (ext == ".cmd" || ext == ".bat") {
+		return strings.Contains(head, "node") && strings.Contains(head, "agentbus")
+	}
 	return strings.HasPrefix(head, "#!") && strings.Contains(head, "node")
 }
 
@@ -2124,7 +2124,7 @@ func npmShadowCheck(w io.Writer, resolved, userHome string) {
 	if userHome == "" || !isJSWrapper(resolved) {
 		return
 	}
-	localNative := filepath.Join(userHome, ".local", "bin", "agentbus")
+	localNative := filepath.Join(userHome, ".local", "bin", agentbusBinaryName())
 	info, err := os.Stat(localNative)
 	if err != nil || info.IsDir() || isJSWrapper(localNative) {
 		return
@@ -2134,8 +2134,8 @@ func npmShadowCheck(w io.Writer, resolved, userHome string) {
 	if resReal != "" && resReal == natReal {
 		return
 	}
-	fmt.Fprintf(w, "[warn] PATH: %s is an npm JS wrapper while native Go binary exists at %s — put ~/.local/bin earlier on PATH or remove the global npm wrapper to avoid Node startup overhead on every hook\n",
-		tilde(resolved), tilde(localNative))
+	fmt.Fprintf(w, "[warn] PATH: %s is an npm JS wrapper while native Go binary exists at %s — put %s earlier on PATH or remove the global npm wrapper to avoid Node startup overhead on every hook\n",
+		tilde(resolved), tilde(localNative), tilde(filepath.Dir(localNative)))
 }
 
 // staleBuilds describes other agentbus binaries on PATH whose version differs
@@ -2148,30 +2148,71 @@ func staleBuilds(resolved, self string) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
-		candidate := filepath.Join(dir, "agentbus")
-		if seen[candidate] {
-			continue
+		for _, name := range agentbusCommandNames() {
+			candidate := filepath.Join(dir, name)
+			key := pathutil.Key(candidate)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			if real, err := filepath.EvalSymlinks(candidate); err == nil && pathutil.Equal(real, selfReal) {
+				continue
+			}
+			if info, err := os.Stat(candidate); err != nil || info.IsDir() {
+				continue
+			}
+			v := binaryVersion(candidate)
+			if v == "" || v == server.Version {
+				continue
+			}
+			where := "also on PATH"
+			if pathutil.Equal(candidate, resolved) {
+				where = "first on PATH here"
+			}
+			out = append(out, fmt.Sprintf("PATH: agentbus v%s at %s (%s) — hooks and CLI calls run that"+
+				" build in any shell where it comes first; replace or remove it",
+				v, tilde(candidate), where))
 		}
-		seen[candidate] = true
-		if real, err := filepath.EvalSymlinks(candidate); err == nil && real == selfReal {
-			continue
-		}
-		if info, err := os.Stat(candidate); err != nil || info.IsDir() {
-			continue
-		}
-		v := binaryVersion(candidate)
-		if v == "" || v == server.Version {
-			continue
-		}
-		where := "also on PATH"
-		if candidate == resolved {
-			where = "first on PATH here"
-		}
-		out = append(out, fmt.Sprintf("PATH: agentbus v%s at %s (%s) — hooks and CLI calls run that"+
-			" build in any shell where it comes first; replace or remove it",
-			v, tilde(candidate), where))
 	}
 	return out
+}
+
+func lookPathAgentbus() (string, error) {
+	resolved, err := exec.LookPath("agentbus")
+	if err == nil || !errors.Is(err, exec.ErrDot) {
+		return resolved, err
+	}
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		for _, name := range agentbusCommandNames() {
+			candidate := filepath.Join(dir, name)
+			info, statErr := os.Stat(candidate)
+			if statErr != nil || info.IsDir() {
+				continue
+			}
+			if runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0 {
+				continue
+			}
+			return candidate, nil
+		}
+	}
+	return "", err
+}
+
+func agentbusBinaryName() string {
+	if runtime.GOOS == "windows" {
+		return "agentbus.exe"
+	}
+	return "agentbus"
+}
+
+func agentbusCommandNames() []string {
+	if runtime.GOOS == "windows" {
+		return []string{"agentbus.exe", "agentbus.cmd", "agentbus.bat", "agentbus"}
+	}
+	return []string{"agentbus"}
 }
 
 // shadowCheck prints the stale builds doctor reports.
@@ -2186,7 +2227,18 @@ func shadowCheck(w io.Writer, resolved, self string) {
 func binaryVersion(bin string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "version").Output()
+	var cmd *exec.Cmd
+	ext := strings.ToLower(filepath.Ext(bin))
+	if runtime.GOOS == "windows" && (ext == ".cmd" || ext == ".bat") {
+		comspec := os.Getenv("ComSpec")
+		if comspec == "" {
+			comspec = "cmd.exe"
+		}
+		cmd = exec.CommandContext(ctx, comspec, "/c", bin, "version")
+	} else {
+		cmd = exec.CommandContext(ctx, bin, "version")
+	}
+	out, err := cmd.Output()
 	if err != nil {
 		return ""
 	}

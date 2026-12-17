@@ -4,6 +4,28 @@ All notable user-visible changes are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Native Windows x64/arm64 support: per-user named-pipe IPC, detached daemon
+  startup, Win32 file locks and PID/start-time liveness, native process-tree
+  detection, PowerShell installation, and npm platform packages. Linux/macOS
+  retain the existing unix-socket transport.
+- Native Windows CI and end-to-end coverage, including Claude named-pipe push,
+  Kimi/Codex/DSH delivery, isolated setup/uninstall, npm global installation,
+  path normalization and Windows executable discovery.
+
+### Fixed
+
+- Setup now honors `CLAUDE_CONFIG_DIR`, `KIMI_CODE_HOME`, `CODEX_HOME` and
+  `DSH_HOME`; DSH setup and tests no longer bypass the supplied home directory.
+- Windows paths use case-insensitive workspace/file-overlap matching, stable
+  display separators, and `.exe` / `.cmd` executable resolution. Explicit `PATH`
+  entries take precedence over Go's implicit-current-directory `exec.ErrDot`.
+- DSH debug logging uses the OS temporary directory, and shell/Node test and
+  release scripts handle Git Bash ↔ native Windows path conversion.
+
 ## [0.4.1] - 2026-12-17
 
 ### Fixed

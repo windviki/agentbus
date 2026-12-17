@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/windviki/agentbus/internal/bus"
-	"github.com/windviki/agentbus/internal/client"
+	"github.com/windviki/agentbus/internal/localconn"
 	"github.com/windviki/agentbus/internal/procinfo"
 	"github.com/windviki/agentbus/internal/proto"
 )
@@ -163,14 +163,13 @@ func startTestBusServer(t *testing.T) (home string, b *bus.Bus) {
 		Now:      time.Now,
 		PidAlive: func(int, string) bool { return true },
 	})
-	sock := client.SocketPath(home)
-	ln, err := net.Listen("unix", sock)
+	ln, err := localconn.Listen(home)
 	if err != nil {
 		t.Fatalf("listen unix: %v", err)
 	}
 	t.Cleanup(func() {
 		_ = ln.Close()
-		_ = os.Remove(sock)
+		_ = localconn.Cleanup(home)
 	})
 
 	go func() {

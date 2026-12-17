@@ -17,12 +17,13 @@ skill。
 
 ## 环境要求
 
-- **操作系统**：Linux（完整支持：基于 PID 的 liveness）或 macOS（unix socket，
-  基于 TTL 的 liveness）。暂不支持 Windows。
+- **操作系统**：Linux 与原生 Windows（基于 PID 的 liveness），或 macOS
+  （基于 TTL 的 liveness）。包含 Windows x64/arm64 安装包。
 - **Node.js 18+** 用于 npm 包；CLI 本身是 Go 二进制。
-- **Go 1.22+** 仅在从源码构建时需要。
-- 无需数据库，也无需配置服务。daemon 首次使用时启动，监听 `~/.agentbus` 下的
-  私有 unix socket。
+- **Go 1.22+** 仅在从源码构建时需要。原生 Windows 源码安装器支持 Windows
+  PowerShell 5.1 与 PowerShell 7+。
+- 无需数据库，也无需配置服务。daemon 首次使用时启动，在 Linux/macOS 监听
+  `~/.agentbus` 下的私有 unix socket，在 Windows 使用每用户命名管道。
 
 ## npm
 
@@ -50,13 +51,30 @@ npm uninstall -g @aixyzstudio/agentbus-cli
 
 ## 从源码安装
 
+Linux/macOS（或 Windows 上的 Git Bash）：
+
 ```bash
 git clone https://github.com/windviki/agentbus.git
 cd agentbus
 ./scripts/install.sh               # build to ~/.local/bin, then run setup
 ```
 
-脚本接受同样的 setup 参数，另加几个便捷别名：
+原生 Windows PowerShell：
+
+```powershell
+git clone https://github.com/windviki/agentbus.git
+cd agentbus
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
+# 非交互：
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Yes
+```
+
+PowerShell 安装器在 `%LOCALAPPDATA%\Programs\agentbus\bin` 下构建 `agentbus.exe`，
+加入持久用户 `PATH`，并把 `-Agents`、`-Yes`、`-DryRun`、`-Uninstall`、`-NoSkill`
+和 `-Json` 传给 setup；`-NoPath` 不修改用户 `PATH`。安装后请新开终端并重启
+agent，让它们继承更新后的环境。
+
+Bash 脚本接受同样的 setup 参数，另加几个便捷别名：
 
 ```bash
 ./scripts/install.sh --yes
@@ -108,9 +126,9 @@ AGENTBUS_BIN_DIR="$HOME/bin" ./scripts/install.sh
 
 | Agent | 文件 | 说明 |
 |---|---|---|
-| Claude Code | `~/.claude/settings.json` | 原生 inbox + SessionStart、prompt、Pre/PostToolUse(+Failure)、PreCompact、Stop(Failure)、SessionEnd |
+| Claude Code | `$CLAUDE_CONFIG_DIR/settings.json`（默认 `~/.claude/settings.json`） | 原生 inbox + SessionStart、prompt、Pre/PostToolUse(+Failure)、PreCompact、Stop(Failure)、SessionEnd |
 | ZCode | `~/.zcode/cli/config.json` | 6 个生命周期事件；设置 `hooks.enabled: true`；无 SessionEnd |
-| Kimi Code | `~/.kimi-code/config.toml`、`~/.kimi-code/AGENTS.md`、skill | Server API + 9 个生命周期事件；托管 TOML 与指令块 |
+| Kimi Code | `$KIMI_CODE_HOME/config.toml`、`$KIMI_CODE_HOME/AGENTS.md`、skill（默认 `~/.kimi-code`） | Server API + 9 个生命周期事件；托管 TOML 与指令块 |
 | DSH | `~/.agentbus/integrations/dsh-plugin`、DSH web profile | 原生插件 + 长轮询 watcher；可用时用 `dsh plugin --profile web add` 注册 |
 | Codex | `$CODEX_HOME/hooks.json` | 生命周期 hooks + 活动 turn 异步 watcher；需在 `/hooks` 审核信任 |
 | Antigravity | `~/.gemini/config/plugins/agentbus/` | 原生插件（`plugin.json`、`hooks.json`、skill）；兼容 `agy plugin list` |
@@ -171,8 +189,9 @@ npm uninstall -g @aixyzstudio/agentbus-cli     # or: rm ~/.local/bin/agentbus
 
 | 症状 | 修复 |
 |---|---|
-| `npm i -g` 之后 `agentbus: command not found` | npm 全局 prefix 不在 `PATH` 上；运行 `npm prefix -g`，把 `<prefix>/bin` 加入 shell profile，然后新开一个 shell |
-| hooks 从不投递消息 | `agentbus doctor`；二进制必须在 agent 进程的 `PATH` 上，而不只是你的交互 shell |
+| `npm i -g` 之后 `agentbus: command not found` | npm 全局 prefix 不在 `PATH` 上；运行 `npm prefix -g`，把 `<prefix>/bin`（Windows 为 `<prefix>`）加入环境，然后新开一个 shell |
+| hooks 从不投递消息 | `agentbus doctor`；二进制必须在 agent 进程的 `PATH` 上，而不只是你的交互 shell。Windows 源码安装后需新开终端并重启 agent |
+| Windows 的 doctor 找不到 daemon | 检查 `%USERPROFILE%\.agentbus\daemon.log`；用启动时的同一个 `AGENTBUS_HOME` 停掉陈旧测试 daemon。原生传输是命名管道，Windows 上不会有 `bus.sock` |
 | 某个 CLI 未被检测到 | 先运行它一次以创建其配置目录，或强制指定：`agentbus setup --agents claude` |
 | 看板端口 8787 被占用 | `AGENTBUS_WEB_PORT=8788 agentbus status`（daemon 在启动时读取环境变量；先执行 `agentbus stop`） |
 | 消息收到两次 | 插件与 hooks 同时生效；二选一——`agentbus setup` 用 hooks，插件包是另一种方案 |

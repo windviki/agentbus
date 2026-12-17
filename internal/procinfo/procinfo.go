@@ -12,6 +12,8 @@ var skipComms = map[string]bool{
 	"env": true, "timeout": true, "nice": true, "nohup": true,
 	"setsid": true, "sudo": true, "doas": true, "stdbuf": true,
 	"watch": true, "xargs": true, "script": true,
+	"cmd": true, "powershell": true, "pwsh": true, "conhost": true,
+	"openconsole": true, "windowsterminal": true,
 }
 
 // Markers are matched (case-insensitively) against the ancestor's cmdline.
@@ -37,7 +39,7 @@ var markers = []struct {
 	{"amp", "amp", true},
 }
 
-var scriptExts = []string{".js", ".cjs", ".mjs", ".ts", ".py", ".sh", ".bin", ".exe"}
+var scriptExts = []string{".js", ".cjs", ".mjs", ".ts", ".py", ".sh", ".bin", ".exe", ".cmd", ".bat", ".ps1"}
 
 func matchLabel(cmdline string) string {
 	cl := strings.ToLower(cmdline)
@@ -47,7 +49,7 @@ func matchLabel(cmdline string) string {
 	}
 
 	// Pass 1: executable basename wins over directory paths and arguments.
-	bin := filepath.Base(strings.Trim(fields[0], "\"'"))
+	bin := executableBase(strings.Trim(fields[0], "\"'"))
 	if bin == "agy" || stripScriptExt(bin) == "agy" {
 		return "antigravity"
 	}
@@ -89,7 +91,7 @@ func cmdlineTokens(fields []string) []string {
 		f = strings.Trim(f, "\"'")
 		for _, part := range strings.Split(f, "=") {
 			part = strings.Trim(part, "\"'")
-			for _, seg := range strings.Split(part, "/") {
+			for _, seg := range strings.FieldsFunc(part, func(r rune) bool { return r == '/' || r == '\\' }) {
 				if seg != "" {
 					tokens = append(tokens, seg)
 				}
@@ -97,6 +99,24 @@ func cmdlineTokens(fields []string) []string {
 		}
 	}
 	return tokens
+}
+
+func executableBase(name string) string {
+	name = strings.ReplaceAll(name, "\\", "/")
+	return filepath.Base(name)
+}
+
+func agentbusWrapper(cmdline string) bool {
+	for _, arg := range strings.Fields(cmdline) {
+		arg = strings.ToLower(strings.Trim(arg, "\"'"))
+		arg = strings.ReplaceAll(arg, "\\", "/")
+		for _, suffix := range []string{"agentbus", "agentbus.exe", "agentbus.js", "agentbus.cmd"} {
+			if arg == suffix || strings.HasSuffix(arg, "/"+suffix) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func stripScriptExt(name string) string {

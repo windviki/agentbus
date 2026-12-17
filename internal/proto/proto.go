@@ -1,5 +1,5 @@
 // Package proto defines the JSON-lines request/response protocol spoken over
-// the agentbus unix socket.
+// the agentbus local socket (unix socket or Windows named pipe).
 package proto
 
 import "github.com/windviki/agentbus/internal/bus"

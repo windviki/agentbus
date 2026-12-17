@@ -51,7 +51,7 @@ MCP 是一层工具接口：它的 schema 会常驻上下文，而且 agent 必�
 | 文件信箱 + prompt hook | 0 | 下一次用户提交（可能几小时） | 是 |
 | **agentbus：原生推送 + hooks** | 空闲且无消息时 **0** | 工作中到下一安全模型边界；支持时空闲 request/urgent 唤醒 | **是** |
 
-总线本体是一个自动拉起的单进程 Go daemon，走私有 unix socket 协议。hook、插件、
+总线本体是一个自动拉起的单进程 Go daemon，走私有本地 IPC（Unix socket 或 Windows 命名管道）。hook、插件、
 CLI、看板、MCP 和 A2A 都只是同一份状态的客户端。
 
 ## 特性
@@ -76,7 +76,7 @@ CLI、看板、MCP 和 A2A 都只是同一份状态的客户端。
 - **只在值得时唤醒** —— 空闲会话只被 `urgent` 和**定向** `request` 唤醒；chat 和
   广播留到下一个自然边界。`AGENTBUS_WAKE` 可调策略。
 - **空闲零 token** —— 没有消息可投递时 hook 什么都不打印，宿主也就不注入任何内容。
-- **崩溃自愈** —— Linux 上按 PID 存活与空闲 TTL 回收（也可随时 `agentbus prune`
+- **崩溃自愈** —— Linux / Windows 上按 PID 存活与空闲 TTL 回收（也可随时 `agentbus prune`
   清理陈旧空闲会话）；状态原子落盘，daemon 重启后仍在。
 - **一次安装，全部 agent** —— `agentbus setup` 自动探测机器上的 CLI，让你选择，
   然后一次性写好 hook / 原生插件 / skill，带备份、可重复执行。
@@ -118,6 +118,17 @@ cd agentbus
 ./scripts/install.sh --yes    # 非交互
 ```
 
+原生 Windows 使用 PowerShell：
+
+```powershell
+git clone https://github.com/windviki/agentbus.git
+cd agentbus
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Yes
+```
+
+Windows 安装器会构建 `%LOCALAPPDATA%\Programs\agentbus\bin\agentbus.exe`，把该目录
+加入用户 `PATH`，再运行同一个 setup。完成后请新开终端并重启 agent。
+
 构建需要 Go 1.22+。只要二进制也可以
 `go install github.com/windviki/agentbus@latest`，之后再跑 `agentbus setup`。
 
@@ -142,7 +153,7 @@ agentbus 自己的条目。逐 agent 细节与手动接线见
 ```text
  agent 会话 (Claude Code / ZCode / Kimi / DSH / Codex / Antigravity)  人类 / 外部客户端
    └─ 生命周期 hook 或原生插件                                ├─ HTTP 看板、/api/*、A2A
-        └─ agentbus hook / 原生工具 ── unix socket ──┐        └─ MCP client → agentbus mcp
+        └─ agentbus hook / 原生工具 ── 本地 IPC ────┐        └─ MCP client → agentbus mcp
                                                      ▼
                                          agentbusd（自动拉起）
                                           ├─ 唯一命名 + 名字墓碑
@@ -233,6 +244,7 @@ flag 放在位置参数之前（Go `flag` 约定）：
 | `AGENTBUS_KIMI_URL` / `AGENTBUS_KIMI_TOKEN` | 可选 Kimi Server API loopback 覆盖 |
 | `AGENTBUS_WEB` / `AGENTBUS_WEB_PORT` / `AGENTBUS_WEB_TOKEN` | 看板/API |
 | `AGENTBUS_BIN` | 覆盖 npm launcher 使用的二进制 |
+| `CLAUDE_CONFIG_DIR` / `KIMI_CODE_HOME` / `CODEX_HOME` / `DSH_HOME` | 覆盖探测与 setup 使用的各 agent 配置根目录 |
 
 ## 文档
 
@@ -261,9 +273,10 @@ harness 集成。
 
 ## 状态
 
-`agentbus` 处于 1.0 之前。Linux 是完整支持平台（PID 存活检测）；macOS 可用但
-存活回收退化为 TTL；Windows 暂不支持（daemon 使用 unix socket）。公开接口
-（CLI、hook JSON、socket op）有文档，变更会写入 CHANGELOG。
+`agentbus` 处于 1.0 之前。Linux 与 Windows 支持 PID 存活检测；macOS 可用但
+存活回收退化为 TTL。daemon 在 Linux/macOS 使用 unix socket，在原生 Windows
+使用每用户命名管道。公开接口（CLI、hook JSON、socket op）有文档，变更会写入
+CHANGELOG。
 
 如果它每天替你省下一次"你也在改这个文件？"的打断，它就值了。
 

@@ -57,7 +57,7 @@ starts, runs a tool, changes turns, or goes idle.
 | **agentbus: native push + hooks** | **0** when idle and empty | active turn: next safe model boundary; idle request/urgent wake where supported | **yes** |
 
 The bus itself is a single Go daemon (auto-spawned on first use) speaking a
-private unix-socket protocol. Hooks, plugins, the CLI, the dashboard, MCP and
+private local IPC protocol (unix socket or Windows named pipe). Hooks, plugins, the CLI, the dashboard, MCP and
 A2A are all just clients of the same state.
 
 ## Features
@@ -91,7 +91,7 @@ A2A are all just clients of the same state.
 - **Zero idle token cost** — hooks print nothing when there is nothing to
   deliver; the host injects nothing.
 - **Crash-safe by construction** — sessions are reaped by PID liveness
-  (Linux) or idle TTL (with `agentbus prune` to evict stale idle sessions on
+  (Linux/Windows) or idle TTL (with `agentbus prune` to evict stale idle sessions on
   demand); state is written atomically and survives daemon restarts.
 - **One install, every agent** — `agentbus setup` detects the CLIs on the
   machine, lets you pick, and wires hooks / the native plugin / the skill with
@@ -136,6 +136,18 @@ cd agentbus
 ./scripts/install.sh --yes    # non-interactive
 ```
 
+On native Windows, use PowerShell instead:
+
+```powershell
+git clone https://github.com/windviki/agentbus.git
+cd agentbus
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Yes
+```
+
+The Windows installer builds `%LOCALAPPDATA%\Programs\agentbus\bin\agentbus.exe`,
+adds that directory to the user `PATH`, and runs the same setup. Open a new
+terminal and restart your agents afterwards.
+
 Requires Go 1.22+ to build. `go install github.com/windviki/agentbus@latest`
 also works if you only want the binary; run `agentbus setup` afterwards.
 
@@ -160,7 +172,7 @@ for per-agent details and the manual path.
 ```text
  agent session (Claude Code / ZCode / Kimi / DSH / Codex / Antigravity)  human / clients
    └─ lifecycle hooks or native plugin                          ├─ HTTP dashboard, /api/*, A2A
-        └─ agentbus hook / native tools ── unix socket ──┐      └─ MCP client → agentbus mcp
+        └─ agentbus hook / native tools ── local IPC ────┐      └─ MCP client → agentbus mcp
                                                          ▼
                                              agentbusd (auto-spawned)
                                               ├─ unique names + tombstones
@@ -257,6 +269,7 @@ All HTTP endpoints bind loopback. Set `AGENTBUS_WEB_TOKEN` for a bearer token,
 | `AGENTBUS_KIMI_URL` / `AGENTBUS_KIMI_TOKEN` | optional loopback Kimi Server API override |
 | `AGENTBUS_WEB` / `AGENTBUS_WEB_PORT` / `AGENTBUS_WEB_TOKEN` | dashboard/API knobs |
 | `AGENTBUS_BIN` | override the binary used by the npm launcher |
+| `CLAUDE_CONFIG_DIR` / `KIMI_CODE_HOME` / `CODEX_HOME` / `DSH_HOME` | override agent config roots during detection and setup |
 
 ## Documentation
 
@@ -285,10 +298,10 @@ documented; new harness integrations are welcome.
 
 ## Status
 
-`agentbus` is pre-1.0. Linux is the fully supported platform (PID liveness);
-macOS works with TTL-based liveness; Windows is not supported yet because the
-daemon uses unix sockets. The public surface (CLI, hook JSON, socket ops) is
-documented and changes with a CHANGELOG entry.
+`agentbus` is pre-1.0. Linux and Windows support PID-based liveness; macOS
+works with TTL-based liveness. The daemon uses a unix socket on Linux/macOS and
+a per-user named pipe on native Windows. The public surface (CLI, hook JSON,
+socket ops) is documented and changes with a CHANGELOG entry.
 
 If this replaces one "hey, are you editing that file too?" interruption per
 day, it is doing its job.

@@ -19,12 +19,14 @@ Two supported entry points produce the same result:
 
 ## Requirements
 
-- **OS**: Linux (full support: PID-based liveness) or macOS (unix sockets,
-  TTL-based liveness). Windows is not supported yet.
+- **OS**: Linux and native Windows (PID-based liveness), or macOS (TTL-based
+  liveness). Windows x64/arm64 packages are included.
 - **Node.js 18+** for the npm package; the CLI itself is a Go binary.
-- **Go 1.22+** only when building from source.
+- **Go 1.22+** only when building from source. The native Windows source
+  installer supports Windows PowerShell 5.1 and PowerShell 7+.
 - No database, no service to configure. The daemon starts on first use and
-  listens on a private unix socket under `~/.agentbus`.
+  listens on a private unix socket under `~/.agentbus` on Linux/macOS, or a
+  per-user named pipe on Windows.
 
 ## npm
 
@@ -53,13 +55,31 @@ npm uninstall -g @aixyzstudio/agentbus-cli
 
 ## From source
 
+On Linux/macOS (or Git Bash on Windows):
+
 ```bash
 git clone https://github.com/windviki/agentbus.git
 cd agentbus
 ./scripts/install.sh               # build to ~/.local/bin, then run setup
 ```
 
-The script accepts the same setup flags, plus a few convenience aliases:
+On native Windows PowerShell:
+
+```powershell
+git clone https://github.com/windviki/agentbus.git
+cd agentbus
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
+# Non-interactive:
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Yes
+```
+
+The PowerShell installer builds `agentbus.exe` under
+`%LOCALAPPDATA%\Programs\agentbus\bin`, adds it to the persistent user `PATH`,
+and passes `-Agents`, `-Yes`, `-DryRun`, `-Uninstall`, `-NoSkill` and `-Json`
+through to setup. `-NoPath` leaves the user `PATH` untouched. Open a new
+terminal and restart your agents so their processes inherit the updated `PATH`.
+
+The Bash script accepts the same setup flags, plus a few convenience aliases:
 
 ```bash
 ./scripts/install.sh --yes
@@ -113,9 +133,9 @@ untouched. That also means it is safe to run after an upgrade.
 
 | Agent | Files | Notes |
 |---|---|---|
-| Claude Code | `~/.claude/settings.json` | native inbox + SessionStart, prompt, Pre/PostToolUse(+Failure), PreCompact, Stop(Failure), SessionEnd |
+| Claude Code | `$CLAUDE_CONFIG_DIR/settings.json` (default `~/.claude/settings.json`) | native inbox + SessionStart, prompt, Pre/PostToolUse(+Failure), PreCompact, Stop(Failure), SessionEnd |
 | ZCode | `~/.zcode/cli/config.json` | six lifecycle events; sets `hooks.enabled: true`; no SessionEnd |
-| Kimi Code | `~/.kimi-code/config.toml`, `~/.kimi-code/AGENTS.md`, skill | Server API + nine lifecycle events; managed TOML and instruction blocks |
+| Kimi Code | `$KIMI_CODE_HOME/config.toml`, `$KIMI_CODE_HOME/AGENTS.md`, skill (default `~/.kimi-code`) | Server API + nine lifecycle events; managed TOML and instruction blocks |
 | DSH | `~/.agentbus/integrations/dsh-plugin`, DSH web profile | native plugin + long-poll watcher; registers with `dsh plugin --profile web add` when available |
 | Codex | `$CODEX_HOME/hooks.json` | lifecycle hooks + async active-turn watcher; review and trust entries in `/hooks` |
 | Antigravity | `~/.gemini/config/plugins/agentbus/` | native plugin (`plugin.json`, `hooks.json`, skill); compatible with `agy plugin list` |
@@ -179,8 +199,9 @@ Files that were modified are backed up as `*.agentbus-bak`; restore one with
 
 | Symptom | Fix |
 |---|---|
-| `agentbus: command not found` after `npm i -g` | the npm global prefix is not on `PATH`; run `npm prefix -g` and add `<prefix>/bin` to your shell profile, then open a new shell |
-| Hooks never deliver messages | `agentbus doctor`; the binary must be on `PATH` for the agent process, not just your interactive shell |
+| `agentbus: command not found` after `npm i -g` | the npm global prefix is not on `PATH`; run `npm prefix -g` and add `<prefix>/bin` (Windows: `<prefix>`) to your environment, then open a new shell |
+| Hooks never deliver messages | `agentbus doctor`; the binary must be on `PATH` for the agent process, not just your interactive shell. After a Windows source install, open a new terminal and restart the agents |
+| Windows doctor cannot find the daemon | check `%USERPROFILE%\.agentbus\daemon.log`; stop stale test daemons with the same `AGENTBUS_HOME` that started them. The native transport is a named pipe, so `bus.sock` is not expected on Windows |
 | A CLI was not detected | create its config directory by running it once, or force it: `agentbus setup --agents claude` |
 | Dashboard port 8787 is busy | `AGENTBUS_WEB_PORT=8788 agentbus status` (the daemon reads the env at start; `agentbus stop` first) |
 | Messages arrive twice | both a plugin and hooks are active; pick one — `agentbus setup` uses hooks, the plugin bundle is the alternative |

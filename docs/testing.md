@@ -4,7 +4,8 @@
 
 | Layer | Location | What it verifies | Dependencies |
 |---|---|---|---|
-| Unit | `internal/{bus,delivery,server}/*_test.go` | registration, claims/fallback, receipts, native frames/API, reply correlation, persistence | Go |
+| Unit | `internal/{bus,delivery,server,localconn,procinfo,pathutil}/*_test.go` | registration, claims/fallback, receipts, native frames/API, reply correlation, persistence, local transport, process identity and paths | Go |
+| Windows installer | [test/install-windows.ps1](../test/install-windows.ps1) | isolated native build/setup/doctor/uninstall, `-NoPath` safety | Windows PowerShell 5.1+ |
 | End-to-end | [test/e2e.sh](../test/e2e.sh) | real daemon + hook JSON + native push + async watcher + Web/A2A/MCP + restart | Go, Node, curl |
 | Native transport | [test/native-push.mjs](../test/native-push.mjs) | real binary against mock Claude socket + Kimi Server API + Codex async hook | Go, Node |
 | DSH native push | [test/dsh-idle-wake.mjs](../test/dsh-idle-wake.mjs) | idle request wake + active-turn push without a tool event (mock agent, no model quota) | Go, Node |
@@ -28,6 +29,15 @@ go test -race ./...      # concurrency/race (optional, slower)
 node test/native-push.mjs  # native transports through the real binary
 ./test/dsh-idle-wake.sh   # DSH idle + active-turn push (mock agent)
 ```
+
+On native Windows, also run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\test\install-windows.ps1
+```
+
+CI runs the unit, installer, bus, DSH and npm suites on `windows-latest`, and
+cross-builds Windows x64/arm64 alongside Linux and macOS.
 
 The script starts its own daemon inside a `mktemp`ed `AGENTBUS_HOME` (dashboard
 port defaults to 18787 and can be overridden with `AGENTBUS_WEB_PORT`), stops
@@ -187,6 +197,15 @@ verifies active DSH push. Kimi's generated nine-event config passed `kimi doctor
 These tests verify transport and lifecycle behavior without spending model
 quota; they do not claim a live model processed a native message.
 
+### Native Windows verification (2026-12-17)
+
+The same suites pass on native Windows with Go 1.24.5 and Node.js 22.18.0:
+unix-socket assumptions were replaced by real named-pipe round trips, including
+Claude authenticated frames and disconnect-safe long polls. `test/setup.sh`,
+`test/e2e.sh`, `test/native-push.mjs`, `test/dsh-idle-wake.mjs`,
+`test/install-windows.ps1` and `scripts/test-npm.sh` exercise the actual Windows
+binary, installer and daemon without requiring model quota.
+
 ## 9. Dashboard shows 0 sessions: troubleshooting
 
 If `agentbus who` has sessions but the dashboard/API is empty:
@@ -211,6 +230,7 @@ go test -race ./...
 ./test/setup.sh
 ./test/e2e.sh
 ./scripts/test-npm.sh
+powershell -ExecutionPolicy Bypass -File ./test/install-windows.ps1  # native Windows
 python3 scripts/check-docs.py
 git diff --check
 ```

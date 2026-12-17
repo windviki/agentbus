@@ -7,16 +7,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
-	"path/filepath"
 	"time"
 
+	"github.com/windviki/agentbus/internal/localconn"
 	"github.com/windviki/agentbus/internal/proto"
 )
 
-func SocketPath(home string) string { return filepath.Join(home, "bus.sock") }
+func SocketPath(home string) string { return localconn.Path(home) }
 
 func dial(home string) (net.Conn, error) {
-	return net.DialTimeout("unix", SocketPath(home), 2*time.Second)
+	return localconn.Dial(home, 2*time.Second)
 }
 
 // Alive reports whether the daemon is reachable.

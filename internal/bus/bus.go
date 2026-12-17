@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/windviki/agentbus/internal/pathutil"
 	"github.com/windviki/agentbus/internal/procinfo"
 )
 
@@ -1019,10 +1020,11 @@ func (b *Bus) TouchFile(sessionID, repo, absPath string) []FileOverlap {
 	if b.touches == nil {
 		b.touches = map[string]map[string]fileTouch{}
 	}
-	bySess := b.touches[absPath]
+	touchKey := pathutil.Key(absPath)
+	bySess := b.touches[touchKey]
 	if bySess == nil {
 		bySess = map[string]fileTouch{}
-		b.touches[absPath] = bySess
+		b.touches[touchKey] = bySess
 	}
 	if repo == "" {
 		repo = self.Repo
@@ -1049,7 +1051,7 @@ func (b *Bus) TouchFile(sessionID, repo, absPath string) []FileOverlap {
 			}
 			continue
 		}
-		if repo != "" && t.repo != "" && repo != t.repo {
+		if repo != "" && t.repo != "" && !pathutil.Equal(repo, t.repo) {
 			continue
 		}
 		age := now - t.ts

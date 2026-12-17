@@ -2,7 +2,7 @@
 
 一次不可变版本发布到三个地方：
 
-1. **npm** — `@aixyzstudio/agentbus-cli` 与四个携带预编译二进制的 scoped
+1. **npm** — `@aixyzstudio/agentbus-cli` 与六个携带预编译二进制的 scoped
    平台包。
 2. **GitHub Releases** — 各平台 `.tar.gz` 归档 + `SHA256SUMS`。
 3. **git tag** — `v<version>`，CI 以此为构建基准。
@@ -22,7 +22,7 @@
 
 - 具有 **`@aixyzstudio` scope** 发布权限的 npm token，覆盖
   `@aixyzstudio/agentbus-cli` 与
-  `@aixyzstudio/agentbus-cli-{linux,darwin}-{x64,arm64}`。仅允许其他组织或
+  `@aixyzstudio/agentbus-cli-{linux,darwin,win32}-{x64,arm64}`。仅允许其他组织或
   `@windviki` 的 token 会返回 403。可用
   `npm token list --json --registry=https://registry.npmjs.org/` 检查。
 - 仓库 secret `NPM_TOKEN` 需要同样权限。安装后的命令仍为 `agentbus`；裸名
@@ -40,8 +40,8 @@ go test -race ./...
 VERSION=0.2.0 ./scripts/build-release.sh
 ls -lh dist/
 #   aixyzstudio-agentbus-cli-0.2.0.tgz
-#   aixyzstudio-agentbus-cli-linux-x64-0.2.0.tgz ...（4 个平台）
-#   agentbus-0.2.0-linux-amd64.tar.gz ...（4 个归档）
+#   aixyzstudio-agentbus-cli-linux-x64-0.2.0.tgz ...（6 个平台）
+#   agentbus-0.2.0-linux-amd64.tar.gz ...（6 个归档）
 #   SHA256SUMS
 
 tmp=$(mktemp -d)
@@ -67,7 +67,8 @@ TARGETS="linux/amd64" OUT=/tmp/agentbus-dist ./scripts/build-release.sh
 
 ```bash
 for name in agentbus-cli-linux-x64 agentbus-cli-linux-arm64 \
-            agentbus-cli-darwin-x64 agentbus-cli-darwin-arm64; do
+            agentbus-cli-darwin-x64 agentbus-cli-darwin-arm64 \
+            agentbus-cli-win32-x64 agentbus-cli-win32-arm64; do
   npm publish "dist/aixyzstudio-$name-0.2.0.tgz" \
     --access public --registry=https://registry.npmjs.org/
 done
@@ -121,5 +122,5 @@ npm deprecate @aixyzstudio/agentbus-cli@0.2.0 "broken binary; use 0.2.1"
 - [ ] `go test -race ./...`、`./test/setup.sh`、`./test/e2e.sh` 通过
 - [ ] `./scripts/test-npm.sh` 通过
 - [ ] `./scripts/build-release.sh` 产物与校验和已验证
-- [ ] tag 已推送、workflow 全绿、GitHub Release 含 4 个归档 + checksums
+- [ ] tag 已推送、workflow 全绿、GitHub Release 含 6 个归档 + checksums
 - [ ] npm 显示新的 `latest`，干净安装可运行 `agentbus version`

@@ -5,15 +5,17 @@
 #   * GitHub Release tarballs + SHA256SUMS
 #
 # Usage:
-#   ./scripts/build-release.sh                 # all four platforms, version from npm/cli
+#   ./scripts/build-release.sh                 # all six platforms, version from npm/cli
 #   VERSION=0.2.0 ./scripts/build-release.sh
 #   TARGETS="linux/amd64" ./scripts/build-release.sh    # fast local check
 #   OUT=/tmp/agentbus-dist ./scripts/build-release.sh
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT_NODE="$ROOT"
+if command -v cygpath >/dev/null 2>&1; then ROOT_NODE="$(cygpath -m "$ROOT")"; fi
 OUT="${OUT:-$ROOT/dist}"
-VERSION="${VERSION:-$(node -p "require('$ROOT/npm/cli/package.json').version")}"
+VERSION="${VERSION:-$(node -p "require('$ROOT_NODE/npm/cli/package.json').version")}"
 case "$OUT" in
   ""|"/"|"$HOME"|"$ROOT") echo "build-release: refusing unsafe OUT=$OUT" >&2; exit 1 ;;
 esac
@@ -21,7 +23,7 @@ case "$VERSION" in
   [0-9]*.[0-9]*.[0-9]*) ;;
   *) echo "build-release: VERSION must look like 1.2.3 (got '$VERSION')" >&2; exit 1 ;;
 esac
-TARGETS="${TARGETS:-linux/amd64 linux/arm64 darwin/amd64 darwin/arm64}"
+TARGETS="${TARGETS:-linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64}"
 LDVERSION="github.com/windviki/agentbus/internal/server.Version"
 
 command -v go >/dev/null || { echo "build-release: Go is required" >&2; exit 1; }
@@ -33,6 +35,8 @@ key_for() {
     linux/arm64)  echo linux-arm64 ;;
     darwin/amd64) echo darwin-x64 ;;
     darwin/arm64) echo darwin-arm64 ;;
+    windows/amd64) echo win32-x64 ;;
+    windows/arm64) echo win32-arm64 ;;
     *) echo "unsupported target $1/$2" >&2; return 1 ;;
   esac
 }
@@ -42,11 +46,11 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 
 # Keep every npm package.json and plugin manifest at the release version before packing.
-VERSION="$VERSION" node - <<'NODE'
+VERSION="$VERSION" AGENTBUS_ROOT="$ROOT_NODE" node - <<'NODE'
 const fs = require('fs');
 const path = require('path');
 const version = process.env.VERSION;
-const root = process.cwd();
+const root = process.env.AGENTBUS_ROOT;
 const writeIfChanged = (p, obj) => {
   const next = JSON.stringify(obj, null, 2) + '\n';
   if (fs.readFileSync(p, 'utf8') !== next) fs.writeFileSync(p, next);
@@ -84,12 +88,14 @@ NODE
 for target in $TARGETS; do
   os="${target%/*}"; arch="${target#*/}"
   key="$(key_for "$os" "$arch")"
+  exe=agentbus
+  if [ "$os" = "windows" ]; then exe=agentbus.exe; fi
   mkdir -p "$ROOT/npm/platform/$key/bin"
-  echo "   go build $os/$arch -> npm/platform/$key/bin/agentbus"
+  echo "   go build $os/$arch -> npm/platform/$key/bin/$exe"
   (cd "$ROOT" && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
     go build -trimpath -ldflags "-s -w -X $LDVERSION=$VERSION" \
-    -o "npm/platform/$key/bin/agentbus" .)
-  chmod +x "$ROOT/npm/platform/$key/bin/agentbus"
+    -o "npm/platform/$key/bin/$exe" .)
+  chmod +x "$ROOT/npm/platform/$key/bin/$exe"
 done
 
 echo "== npm tarballs"
@@ -104,7 +110,9 @@ for target in $TARGETS; do
   key="$(key_for "$os" "$arch")"
   stage="$(mktemp -d)"
   mkdir -p "$stage/agentbus-$VERSION-$os-$arch"
-  cp "$ROOT/npm/platform/$key/bin/agentbus" "$stage/agentbus-$VERSION-$os-$arch/agentbus"
+  exe=agentbus
+  if [ "$os" = "windows" ]; then exe=agentbus.exe; fi
+  cp "$ROOT/npm/platform/$key/bin/$exe" "$stage/agentbus-$VERSION-$os-$arch/$exe"
   cp "$ROOT/LICENSE" "$stage/agentbus-$VERSION-$os-$arch/LICENSE"
   cp "$ROOT/README.md" "$stage/agentbus-$VERSION-$os-$arch/README.md"
   tar -C "$stage" -czf "$OUT/agentbus-$VERSION-$os-$arch.tar.gz" "agentbus-$VERSION-$os-$arch"

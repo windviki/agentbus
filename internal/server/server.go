@@ -1,4 +1,4 @@
-// Package server is the agentbus daemon: a tiny unix-socket JSON-lines
+// Package server is the agentbus daemon: a tiny local-socket JSON-lines
 // server wrapping the bus, with atomic state persistence to state.json.
 package server
 
@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -21,6 +22,7 @@ import (
 	"github.com/windviki/agentbus/internal/bus"
 	"github.com/windviki/agentbus/internal/client"
 	"github.com/windviki/agentbus/internal/delivery"
+	"github.com/windviki/agentbus/internal/localconn"
 	"github.com/windviki/agentbus/internal/proto"
 	"github.com/windviki/agentbus/internal/web"
 )
@@ -127,6 +129,7 @@ type Server struct {
 	flushPending bool
 	retryMu      sync.Mutex
 	retryAt      map[string]time.Time
+	stop         func()
 }
 
 // Run serves in the foreground until SIGTERM/SIGINT or a shutdown op.
@@ -149,14 +152,20 @@ func Run(home string) error {
 	s.loadState()
 
 	sock := client.SocketPath(home)
-	_ = os.Remove(sock) // safe: daemon.lock + Alive() proved nothing is listening
-	ln, err := net.Listen("unix", sock)
+	_ = localconn.Cleanup(home) // safe: daemon.lock + Alive() proved nothing is listening
+	ln, err := localconn.Listen(home)
 	if err != nil {
 		return err
 	}
 	_ = os.Chmod(sock, 0o600)
 	pidFile := filepath.Join(home, "daemon.pid")
 	_ = os.WriteFile(pidFile, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600)
+	s.stop = func() {
+		s.saveNow()
+		_ = ln.Close()
+		_ = localconn.Cleanup(home)
+		_ = os.Remove(pidFile)
+	}
 
 	// Web dashboard + A2A boundary on loopback (disable: AGENTBUS_WEB=0).
 	s.webAddr = web.Start(s.b, Version, s.started, func() {
@@ -168,10 +177,7 @@ func Run(home string) error {
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		<-sig
-		s.saveNow()
-		_ = ln.Close()
-		_ = os.Remove(sock)
-		_ = os.Remove(pidFile)
+		s.stop()
 		if lockFile != nil {
 			_ = lockFile.Close()
 		}
@@ -198,13 +204,16 @@ func Run(home string) error {
 
 	defer func() {
 		_ = ln.Close()
-		_ = os.Remove(sock)
+		_ = localconn.Cleanup(home)
 		_ = os.Remove(pidFile)
 		s.saveNow()
 	}()
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return nil
+			}
 			return err
 		}
 		go s.handle(conn)
@@ -259,9 +268,9 @@ func (s *Server) handle(conn net.Conn) {
 		if shutdown {
 			go func() {
 				time.Sleep(100 * time.Millisecond) // let the reply flush
-				s.saveNow()
-				p, _ := os.FindProcess(os.Getpid())
-				_ = p.Signal(syscall.SIGTERM)
+				if s.stop != nil {
+					s.stop()
+				}
 			}()
 		}
 	}

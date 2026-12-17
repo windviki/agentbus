@@ -18,7 +18,7 @@ Choose a reading path:
 |---|---|
 | [install.md](install.md) | npm / source install, per-agent setup, uninstall, troubleshooting |
 | [design.md](design.md) | goals, token economics, architecture, identity and lifecycle, message model and delivery ladder, Web/A2A/MCP boundaries, anti-storm measures, reliability, security, failure modes, future work |
-| [protocol.md](protocol.md) | reference: CLI, hook JSON, unix socket ops, message kinds, HTTP/A2A, MCP, environment variables |
+| [protocol.md](protocol.md) | reference: CLI, hook JSON, local IPC ops, message kinds, HTTP/A2A, MCP, environment variables |
 | [adoption.md](adoption.md) | how a session accepts the bus: unprimed behaviour, session contract, trust boundary, when to negotiate, measured results |
 | [testing.md](testing.md) | unit / e2e / plugin / interop test matrix and reproduction commands |
 | [research.md](research.md) | prior art and why agentbus is built |

@@ -13,16 +13,8 @@ const { spawnSync } = require('child_process');
 const platform = process.platform;
 const arch = process.arch;
 
-if (platform === 'win32') {
-  console.error(
-    'agentbus: Windows is not supported yet (it needs unix sockets for the local bus).\n' +
-    'Use WSL2 or macOS/Linux. See https://github.com/windviki/agentbus#platforms'
-  );
-  process.exit(1);
-}
-
 const key = `${platform}-${arch}`;
-const exe = 'agentbus';
+const exe = platform === 'win32' ? 'agentbus.exe' : 'agentbus';
 
 function candidates() {
   const list = [];
@@ -66,7 +58,7 @@ for (const bin of candidates()) {
 
 console.error(
   `agentbus: no binary for ${key}.\n` +
-  `This package ships ${['linux-x64', 'linux-arm64', 'darwin-x64', 'darwin-arm64'].join(', ')} on npm.\n` +
+  `This package ships ${['linux-x64', 'linux-arm64', 'darwin-x64', 'darwin-arm64', 'win32-x64', 'win32-arm64'].join(', ')} on npm.\n` +
   `Tried:\n  ${tried.join('\n  ')}\n` +
   `Reinstall with: npm install -g @aixyzstudio/agentbus-cli\n` +
   `Source checkout: ./scripts/install.sh\n` +

@@ -60,7 +60,8 @@ jobs:
         run: |
           set -euo pipefail
           for name in agentbus-cli-linux-x64 agentbus-cli-linux-arm64 \
-                      agentbus-cli-darwin-x64 agentbus-cli-darwin-arm64; do
+                      agentbus-cli-darwin-x64 agentbus-cli-darwin-arm64 \
+                      agentbus-cli-win32-x64 agentbus-cli-win32-arm64; do
             if npm view "@aixyzstudio/$name@$VERSION" version >/dev/null 2>&1; then
               echo "skip @aixyzstudio/$name@$VERSION (already published)"
             else

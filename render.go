@@ -4,13 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/windviki/agentbus/internal/bus"
 	"github.com/windviki/agentbus/internal/delivery"
+	"github.com/windviki/agentbus/internal/pathutil"
 	"github.com/windviki/agentbus/internal/proto"
 )
 
@@ -159,7 +159,7 @@ func overlapWarning(overlaps []proto.FileOverlap, cwd string) string {
 
 func shortOverlapPath(p, cwd string) string {
 	if cwd != "" {
-		if rel, err := filepath.Rel(cwd, p); err == nil && rel != "" && !strings.HasPrefix(rel, "..") {
+		if rel, ok := pathutil.Rel(cwd, p); ok && rel != "" {
 			return rel
 		}
 	}
@@ -357,16 +357,8 @@ func tilde(p string) string {
 	if p == "" {
 		return "-"
 	}
-	home, err := os.UserHomeDir()
-	if err == nil && home != "" {
-		if p == home {
-			return "~"
-		}
-		if strings.HasPrefix(p, home+string(filepath.Separator)) {
-			return "~" + p[len(home):]
-		}
-	}
-	return p
+	home, _ := os.UserHomeDir()
+	return pathutil.ShortenHome(p, home)
 }
 
 func truncFor(s string, n int) string {

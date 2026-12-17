@@ -69,9 +69,17 @@ DSH 插件内部 `Watch` 事件接受 `agentbus_state` 与 `wait_ms`。工作中
 `active_only`；空闲使用 `wake_only`，只返回 urgent/定向 request。插件将返回的
 reason 映射为 `agent.steer`。
 
-## 4. Unix socket 协议
+## 4. 本地 IPC 协议
 
-`$AGENTBUS_HOME/bus.sock`，0600，每行一个 JSON-lines 请求/响应。
+各平台使用相同的 JSON-lines 请求/响应（每行一条）：
+
+| 平台 | 端点 |
+|---|---|
+| Linux / macOS | `$AGENTBUS_HOME/bus.sock`，0600 |
+| 原生 Windows | `\\.\pipe\agentbus-<hash>`，由规范化 `AGENTBUS_HOME` 派生；管道 ACL 只允许当前用户访问 |
+
+`agentbus status` / `doctor` 会打印当前端点。客户端应使用 Go client transport，
+不要在 Windows 上假设端点是文件系统 socket。
 
 请求字段：`op, id, want, agent, cwd, repo, branch, pid, pid_start, status,
 state, delivery, to, from, body, kind, reply_to, wait_ms, ack, wake_only,
@@ -137,7 +145,7 @@ Kimi 的 `client_type=kimi_code_cli` 选择纯文本 prompt 输出与 exit-2 Sto
 ### Claude Code
 
 hook 注册 `CLAUDE_CODE_MESSAGING_SOCKET` 与 `CLAUDE_CODE_MESSAGING_TOKEN`。
-daemon 向每会话 unix socket 写入 auth frame 与有序 `priority=next` user frame，
+daemon 向每会话 unix socket 或 Windows 命名管道写入 auth frame 与有序 `priority=next` user frame，
 并用 `session_id` 防止过期目标误投。Claude 在工作中于工具调用之间接收，空闲时
 只允许 request/urgent 开新 turn。socket 写成功仅表示传输接收；目标 inbound
 hold/refuse 策略仍然有效。
@@ -196,7 +204,8 @@ A2A 排队后同步返回，不代表模型已处理。streaming/tasks/artifacts
 | `agentbus_receipt` | `message_id` | `receipt` |
 | `agentbus_state` | `state` | `state` |
 
-身份由 `/proc` 祖先链决定；同一 agent 进程的工具调用共享信箱。
+身份由原生进程祖先链决定（Linux `/proc`、Windows Toolhelp/Win32、macOS `ps`）；
+同一 agent 进程的工具调用共享信箱。
 
 ## 9. 环境变量
 
@@ -211,7 +220,10 @@ A2A 排队后同步返回，不代表模型已处理。streaming/tasks/artifacts
 | `AGENTBUS_PUSH` | 开 | `0` 禁用原生推送注册，保留 hooks |
 | `AGENTBUS_KIMI_URL` | 发现 | Kimi Server API loopback base URL |
 | `AGENTBUS_KIMI_TOKEN` | 发现 | Kimi API token 覆盖（仅 wire） |
-| `KIMI_CODE_HOME` | `~/.kimi-code` | Kimi 实例/token 发现根目录 |
+| `KIMI_CODE_HOME` | `~/.kimi-code` | Kimi 配置、实例/token 发现根目录 |
+| `CLAUDE_CONFIG_DIR` | `~/.claude` | Claude settings 与私有 skill 根目录 |
+| `CODEX_HOME` | `~/.codex` | Codex hooks 与私有 skill 根目录 |
+| `DSH_HOME` | `~/.dsh` | setup 使用的 DSH profile 根目录 |
 | `AGENTBUS_WEB` | 开 | `0` 关闭看板/A2A |
 | `AGENTBUS_WEB_PORT` | `8787` | web 端口 |
 | `AGENTBUS_WEB_TOKEN` | 空 | HTTP bearer token |

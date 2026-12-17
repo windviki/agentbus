@@ -42,11 +42,13 @@ yarrow-yak   zcode        working 12s  migrating tests to vitest in wt-tests    
 - The daemon auto-starts on first use; state lives in `~/.agentbus`.
 - Local dashboard at `http://127.0.0.1:8787/`, plus a stdio MCP server
   (`agentbus mcp`) and an A2A subset for other harnesses.
-- Linux and macOS (x64/arm64). Windows is not supported yet.
+- Linux, macOS and native Windows (x64/arm64). Windows uses per-user named
+  pipes and native PID liveness.
 
 The binary is shipped by scoped platform packages
 (`@aixyzstudio/agentbus-cli-linux-x64`, `@aixyzstudio/agentbus-cli-linux-arm64`,
-`@aixyzstudio/agentbus-cli-darwin-x64`, `@aixyzstudio/agentbus-cli-darwin-arm64`);
+`@aixyzstudio/agentbus-cli-darwin-x64`, `@aixyzstudio/agentbus-cli-darwin-arm64`,
+`@aixyzstudio/agentbus-cli-win32-x64`, `@aixyzstudio/agentbus-cli-win32-arm64`);
 there is no postinstall download.
 
 Full documentation, design notes and per-agent guides:

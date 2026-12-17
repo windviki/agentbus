@@ -3,7 +3,6 @@ package delivery
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"github.com/windviki/agentbus/internal/bus"
+	"github.com/windviki/agentbus/internal/localconn"
 )
 
 func TestIncomingTextCarriesWorkContextAndAdjustmentGuidance(t *testing.T) {
@@ -44,8 +44,9 @@ func TestIncomingTextCarriesWorkContextAndAdjustmentGuidance(t *testing.T) {
 }
 
 func TestClaudePushWritesAuthenticatedNativeFrame(t *testing.T) {
-	socket := filepath.Join(t.TempDir(), "claude.sock")
-	ln, err := net.Listen("unix", socket)
+	home := t.TempDir()
+	socket := localconn.Path(home)
+	ln, err := localconn.Listen(home)
 	if err != nil {
 		t.Fatal(err)
 	}

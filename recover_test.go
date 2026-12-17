@@ -6,10 +6,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/windviki/agentbus/internal/bus"
+	"github.com/windviki/agentbus/internal/pathutil"
 	"github.com/windviki/agentbus/internal/proto"
 	"github.com/windviki/agentbus/internal/server"
 )
@@ -237,8 +239,12 @@ func TestExtractToolFilePath(t *testing.T) {
 		{"Bash", `{"command":"ls"}`, "/repo", ""},
 	}
 	for _, tc := range cases {
-		if got := extractToolFilePath(tc.tool, json.RawMessage(tc.input), tc.cwd); got != tc.want {
-			t.Errorf("%s: got %q, want %q", tc.tool, got, tc.want)
+		want := tc.want
+		if want != "" {
+			want = filepath.Clean(want)
+		}
+		if got := extractToolFilePath(tc.tool, json.RawMessage(tc.input), tc.cwd); got != want {
+			t.Errorf("%s: got %q, want %q", tc.tool, got, want)
 		}
 	}
 }
@@ -264,7 +270,7 @@ func TestParseIdleDuration(t *testing.T) {
 func TestNpmShadowCheck(t *testing.T) {
 	home := t.TempDir()
 	npmBin := filepath.Join(home, "nvm", "agentbus")
-	localBin := filepath.Join(home, ".local", "bin", "agentbus")
+	localBin := filepath.Join(home, ".local", "bin", agentbusBinaryName())
 	for _, d := range []string{filepath.Dir(npmBin), filepath.Dir(localBin)} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
@@ -291,12 +297,37 @@ func TestNpmShadowCheck(t *testing.T) {
 // fakeBuild writes a stand-in agentbus that only answers `version`.
 func fakeBuild(t *testing.T, dir, version string) string {
 	t.Helper()
-	path := filepath.Join(dir, "agentbus")
+	name := "agentbus"
 	script := "#!/bin/sh\ncase \"$1\" in version) echo " + version + ";; esac\n"
+	if runtime.GOOS == "windows" {
+		name += ".cmd"
+		script = "@echo off\r\nif /I \"%1\"==\"version\" echo " + version + "\r\n"
+	}
+	path := filepath.Join(dir, name)
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestLookPathAgentbusUsesExplicitPathOverCurrentDirectory(t *testing.T) {
+	current := t.TempDir()
+	pathDir := t.TempDir()
+	fakeBuild(t, current, "9.9.9")
+	want := fakeBuild(t, pathDir, server.Version)
+	oldWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(current); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(oldWD) })
+	t.Setenv("PATH", pathDir)
+	got, err := lookPathAgentbus()
+	if err != nil || !pathutil.Equal(got, want) {
+		t.Fatalf("lookPathAgentbus = %q, %v; want %q", got, err, want)
+	}
 }
 
 func TestShadowCheckReportsOnlyStaleBuilds(t *testing.T) {
@@ -309,14 +340,14 @@ func TestShadowCheckReportsOnlyStaleBuilds(t *testing.T) {
 	}
 	stale := fakeBuild(t, staleDir, "0.0.1")
 	fakeBuild(t, sameDir, server.Version) // another copy of this build: fine
-	if err := os.WriteFile(filepath.Join(deadDir, "agentbus"), []byte("not runnable\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(deadDir, agentbusCommandNames()[0]), []byte("not runnable\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", strings.Join([]string{staleDir, sameDir, deadDir, staleDir}, string(os.PathListSeparator)))
-	self := filepath.Join(base, "self", "agentbus")
+	self := filepath.Join(base, "self", agentbusBinaryName())
 
 	beside := staleBuilds(self, self)
-	if len(beside) != 1 || !strings.Contains(beside[0], "agentbus v0.0.1 at "+stale+" (also on PATH)") {
+	if len(beside) != 1 || !strings.Contains(beside[0], "agentbus v0.0.1 at "+tilde(stale)+" (also on PATH)") {
 		t.Fatalf("only the stale build should be reported once: %q", beside)
 	}
 	ahead := staleBuilds(stale, self)

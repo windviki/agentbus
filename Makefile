@@ -1,4 +1,8 @@
 VERSION ?= $(shell node -p "require('./npm/cli/package.json').version" 2>/dev/null || echo 0.1.0)
+BIN := agentbus
+ifeq ($(OS),Windows_NT)
+BIN := agentbus.exe
+endif
 LDFLAGS := -X github.com/windviki/agentbus/internal/server.Version=$(VERSION)
 
 .PHONY: all build install fmt vet test test-race setup-test e2e npm-test release clean
@@ -6,7 +10,7 @@ LDFLAGS := -X github.com/windviki/agentbus/internal/server.Version=$(VERSION)
 all: build
 
 build:
-	go build -trimpath -ldflags "$(LDFLAGS)" -o agentbus .
+	go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) .
 
 install: build
 	VERSION=$(VERSION) ./scripts/install.sh
@@ -36,5 +40,5 @@ release:
 	./scripts/build-release.sh
 
 clean:
-	rm -f agentbus
+	rm -f agentbus agentbus.exe
 	rm -rf dist npm/platform/*/bin

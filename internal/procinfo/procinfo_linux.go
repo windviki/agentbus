@@ -88,16 +88,6 @@ func Alive(pid int, start string) bool {
 	return start == "" || st.start == start
 }
 
-func agentbusWrapper(cmdline string) bool {
-	for _, arg := range strings.Fields(cmdline) {
-		arg = strings.Trim(arg, "\"'")
-		if arg == "agentbus" || strings.HasSuffix(arg, "/agentbus") || strings.HasSuffix(arg, "/agentbus.js") {
-			return true
-		}
-	}
-	return false
-}
-
 func readStat(pid int) (stat, error) {
 	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {

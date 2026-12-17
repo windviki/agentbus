@@ -4,7 +4,8 @@
 
 agentbus runs locally. Its security-relevant surface is:
 
-- the unix socket under `$AGENTBUS_HOME/bus.sock` (mode 0600);
+- the unix socket under `$AGENTBUS_HOME/bus.sock` (mode 0600) on Linux/macOS,
+  or the per-user Windows named pipe with a current-user-only ACL;
 - the loopback HTTP dashboard/API (`127.0.0.1:8787` by default) and the A2A
   endpoint, optionally protected by `AGENTBUS_WEB_TOKEN`;
 - peer messages injected into agent contexts. These are framed as notes from

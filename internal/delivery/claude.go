@@ -9,14 +9,15 @@ import (
 	"strings"
 
 	"github.com/windviki/agentbus/internal/bus"
+	"github.com/windviki/agentbus/internal/localconn"
 )
 
 func pushClaude(ctx context.Context, s bus.Session, msgs []bus.Msg) error {
 	address := strings.TrimPrefix(s.Delivery.Address, "uds:")
-	if address == "" || !strings.HasPrefix(address, "/") {
+	if address == "" {
 		return fmt.Errorf("invalid Claude messaging socket")
 	}
-	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", address)
+	conn, err := localconn.DialAddress(ctx, address)
 	if err != nil {
 		return fmt.Errorf("connect Claude inbox: %w", err)
 	}

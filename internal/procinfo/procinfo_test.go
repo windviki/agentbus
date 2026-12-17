@@ -21,6 +21,9 @@ func TestMatchLabel(t *testing.T) {
 		"/opt/zcode/zcode.cjs --session abc":                                                                          "zcode",
 		"python3 /tmp/strategy.py":                                                                                    "",
 		"gemini --prompt hi":                                                                                          "gemini",
+		`node "C:\Users\test\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\cli.js"`:                      "claude-code",
+		`C:\Program Files\Kimi\kimi.exe --cwd C:\work`:                                                                "kimi",
+		`C:\tools\dsh.cmd --interactive`:                                                                              "dsh",
 		"":                                                                                                            "",
 	}
 	for cmdline, want := range cases {

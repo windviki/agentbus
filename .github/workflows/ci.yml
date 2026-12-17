@@ -52,7 +52,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [linux/amd64, linux/arm64, darwin/amd64, darwin/arm64]
+        target: [linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64, windows/arm64]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -67,3 +67,35 @@ jobs:
           CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -o /tmp/agentbus .
       - name: smoke
         run: go version -m /tmp/agentbus | sed -n '1,3p'
+
+  windows-test:
+    name: test (windows, go + node)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test -race ./...
+      - name: installer e2e
+        shell: bash
+        run: ./test/setup.sh
+      - name: PowerShell installer e2e
+        shell: pwsh
+        run: ./test/install-windows.ps1
+      - name: bus e2e
+        shell: bash
+        run: ./test/e2e.sh
+      - name: DSH native delivery
+        shell: bash
+        run: ./test/dsh-idle-wake.sh
+      - name: npm packaging
+        shell: bash
+        run: ./scripts/test-npm.sh

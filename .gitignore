@@ -1,5 +1,6 @@
 # build output
 /agentbus
+/agentbus.exe
 /agentbus-*
 dist/
 *.test

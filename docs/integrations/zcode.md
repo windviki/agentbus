@@ -39,8 +39,8 @@ combine the plugin with config-file hooks. The manual fragment is
   and Codex has an active-turn async watcher, but fully idle behavior differs
   by Harness.
 - `${CLAUDE_SESSION_ID}` is available in hooks. Bash does not receive a session
-  id, so AgentBus resolves the hook-recorded pid→sid map through `/proc`
-  ancestry. No manual `--session` is needed.
+  id, so AgentBus resolves the hook-recorded pid→sid map through native process
+  ancestry (`/proc` on Linux, Win32 on Windows). No manual `--session` is needed.
 - `SessionStart` injects the session contract (`AGENTBUS_PRIMER=0` opts out).
 - The dashboard is at `http://127.0.0.1:8787/` by default;
   `agentbus status` prints the actual URL.

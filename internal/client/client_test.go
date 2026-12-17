@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/windviki/agentbus/internal/localconn"
 	"github.com/windviki/agentbus/internal/proto"
 )
 
@@ -17,8 +18,7 @@ func TestAliveAndCallRoundTrip(t *testing.T) {
 		t.Fatal("Alive should be false before socket exists")
 	}
 
-	sock := SocketPath(home)
-	ln, err := net.Listen("unix", sock)
+	ln, err := localconn.Listen(home)
 	if err != nil {
 		t.Fatal(err)
 	}

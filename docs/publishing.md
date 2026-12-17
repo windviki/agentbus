@@ -2,7 +2,7 @@
 
 One immutable version is published to three places:
 
-1. **npm** — `@aixyzstudio/agentbus-cli` plus four scoped platform packages
+1. **npm** — `@aixyzstudio/agentbus-cli` plus six scoped platform packages
    containing prebuilt binaries.
 2. **GitHub Releases** — per-platform `.tar.gz` archives + `SHA256SUMS`.
 3. **The git tag** — `v<version>`, from which CI builds.
@@ -22,7 +22,7 @@ release workflow runs the same script.
 
 - An npm token with publish permission for the **`@aixyzstudio` scope**, valid
   for `@aixyzstudio/agentbus-cli` and
-  `@aixyzstudio/agentbus-cli-{linux,darwin}-{x64,arm64}`. A token scoped only to
+  `@aixyzstudio/agentbus-cli-{linux,darwin,win32}-{x64,arm64}`. A token scoped only to
   another organization or to `@windviki` will fail with 403. Check with
   `npm token list --json --registry=https://registry.npmjs.org/`.
 - Repository secret `NPM_TOKEN` with those same rights. The installed command
@@ -41,8 +41,8 @@ agy plugin validate integrations/antigravity/plugin --strict   # when agy is ins
 VERSION=0.2.0 ./scripts/build-release.sh
 ls -lh dist/
 #   aixyzstudio-agentbus-cli-0.2.0.tgz
-#   aixyzstudio-agentbus-cli-linux-x64-0.2.0.tgz ... (4 platforms)
-#   agentbus-0.2.0-linux-amd64.tar.gz ... (4 archives)
+#   aixyzstudio-agentbus-cli-linux-x64-0.2.0.tgz ... (6 platforms)
+#   agentbus-0.2.0-linux-amd64.tar.gz ... (6 archives)
 #   SHA256SUMS
 
 tmp=$(mktemp -d)
@@ -68,7 +68,8 @@ publish credential; pass `--registry https://registry.npmjs.org/` explicitly.
 
 ```bash
 for name in agentbus-cli-linux-x64 agentbus-cli-linux-arm64 \
-            agentbus-cli-darwin-x64 agentbus-cli-darwin-arm64; do
+            agentbus-cli-darwin-x64 agentbus-cli-darwin-arm64 \
+            agentbus-cli-win32-x64 agentbus-cli-win32-arm64; do
   npm publish "dist/aixyzstudio-$name-0.2.0.tgz" \
     --access public --registry=https://registry.npmjs.org/
 done
@@ -124,5 +125,5 @@ npm deprecate @aixyzstudio/agentbus-cli@0.2.0 "broken binary; use 0.2.1"
 - [ ] `go test -race ./...`, `./test/setup.sh`, `./test/e2e.sh` pass
 - [ ] `./scripts/test-npm.sh` passes
 - [ ] `./scripts/build-release.sh` artifacts and checksums verified
-- [ ] tag pushed, workflow green, GitHub release has four archives + checksums
+- [ ] tag pushed, workflow green, GitHub release has six archives + checksums
 - [ ] npm shows the new `latest` and a clean install runs `agentbus version`

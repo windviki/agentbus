@@ -1,0 +1,22 @@
+{
+  "name": "@aixyzstudio/agentbus-cli-win32-x64",
+  "version": "0.4.1",
+  "description": "Prebuilt agentbus binary for Windows x64.",
+  "homepage": "https://github.com/windviki/agentbus",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/windviki/agentbus.git",
+    "directory": "npm/platform/win32-x64"
+  },
+  "license": "MIT",
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "bin/agentbus.exe",
+    "LICENSE"
+  ]
+}

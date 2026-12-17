@@ -8,9 +8,11 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
-const bin = process.env.AGENTBUS_BIN || join(root, 'agentbus')
+const bin = process.env.AGENTBUS_BIN || join(root, process.platform === 'win32' ? 'agentbus.exe' : 'agentbus')
 const home = mkdtempSync(join(tmpdir(), 'agentbus-native-'))
-const socketPath = join(home, 'claude.sock')
+const socketPath = process.platform === 'win32'
+  ? `\\\\.\\pipe\\agentbus-native-${process.pid}-${Date.now()}`
+  : join(home, 'claude.sock')
 const baseEnv = { ...process.env, AGENTBUS_HOME: home, AGENTBUS_WEB: '0', AGENTBUS_PRIMER: '0' }
 // The variable locates the binary under test, which may be the npm JS launcher.
 // Child launcher invocations must not inherit it and recursively execute themselves.

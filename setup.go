@@ -59,11 +59,13 @@ type agentSpec struct {
 
 func discoverAgents(home string) []agentSpec {
 	join := func(parts ...string) string { return filepath.Join(append([]string{home}, parts...)...) }
+	claudeHome := claudeConfigDir(home)
+	kimiHome := kimiCodeHomeDir(home)
 	specs := []agentSpec{
 		{
 			ID: "claude", Name: "Claude Code", Method: "hooks",
-			Dir: join(".claude"), Bins: []string{"claude"},
-			Config: join(".claude", "settings.json"),
+			Dir: claudeHome, Bins: []string{"claude"},
+			Config: filepath.Join(claudeHome, "settings.json"),
 		},
 		{
 			ID: "zcode", Name: "ZCode", Method: "hooks",
@@ -72,8 +74,8 @@ func discoverAgents(home string) []agentSpec {
 		},
 		{
 			ID: "kimi", Name: "Kimi Code", Method: "hooks + AGENTS.md",
-			Dir: join(".kimi-code"), Dirs: []string{join(".kimi")}, Bins: []string{"kimi", "kimi-code"},
-			Config: join(".kimi-code", "config.toml"),
+			Dir: kimiHome, Dirs: []string{join(".kimi")}, Bins: []string{"kimi", "kimi-code"},
+			Config: filepath.Join(kimiHome, "config.toml"),
 		},
 		{
 			ID: "dsh", Name: "DSH", Method: "native plugin",
@@ -114,6 +116,20 @@ func discoverAgents(home string) []agentSpec {
 	return specs
 }
 
+func claudeConfigDir(home string) string {
+	if dir := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); dir != "" {
+		return dir
+	}
+	return filepath.Join(home, ".claude")
+}
+
+func kimiCodeHomeDir(home string) string {
+	if dir := strings.TrimSpace(os.Getenv("KIMI_CODE_HOME")); dir != "" {
+		return dir
+	}
+	return filepath.Join(home, ".kimi-code")
+}
+
 // dshHomeDir honors DSH_HOME so setup does not touch ~/.dsh when the user
 // keeps DSH state elsewhere.
 func dshHomeDir(home string) string {
@@ -151,7 +167,7 @@ func agentConfigured(s agentSpec, home string) bool {
 		return !antigravityPluginDisabled(home)
 	case "kimi":
 		for _, p := range []string{
-			filepath.Join(home, ".kimi-code", "config.toml"),
+			filepath.Join(kimiCodeHomeDir(home), "config.toml"),
 			filepath.Join(home, ".kimi", "config.toml"),
 		} {
 			if data, err := os.ReadFile(p); err == nil && strings.Contains(string(data), agentbusMarker) {
@@ -159,14 +175,14 @@ func agentConfigured(s agentSpec, home string) bool {
 			}
 		}
 		for _, p := range []string{
-			filepath.Join(home, ".kimi-code", "config.toml"),
+			filepath.Join(kimiCodeHomeDir(home), "config.toml"),
 			filepath.Join(home, ".kimi", "config.toml"),
 		} {
 			if data, err := os.ReadFile(p); err == nil && strings.Contains(string(data), "# >>> agentbus") {
 				return true
 			}
 		}
-		data, err := os.ReadFile(filepath.Join(home, ".kimi-code", "AGENTS.md"))
+		data, err := os.ReadFile(filepath.Join(kimiCodeHomeDir(home), "AGENTS.md"))
 		return err == nil && strings.Contains(string(data), "<!-- agentbus:begin -->")
 	case "dsh":
 		// The extracted plugin is only an asset; the profile has to reference
@@ -291,7 +307,7 @@ func cmdSetup(args []string) int {
 	}
 	if !opts.Uninstall && !opts.DryRun {
 		self, _ := os.Executable()
-		if p, err := exec.LookPath("agentbus"); err != nil {
+		if p, err := lookPathAgentbus(); err != nil {
 			rep.Warnings = append(rep.Warnings, fmt.Sprintf("`agentbus` is not on PATH (binary: %s); hooks invoke it by name — add that directory to PATH", filepath.Dir(self)))
 		} else {
 			// the wiring just written is only as new as the build each shell resolves
@@ -497,14 +513,14 @@ func skillBytes() []byte {
 func skillTargets(home string) []string {
 	targets := []string{filepath.Join(home, ".agents", "skills", "agentbus", "SKILL.md")}
 	add := func(dir string) {
-		if st, err := os.Stat(filepath.Join(home, dir)); err == nil && st.IsDir() {
-			targets = append(targets, filepath.Join(home, dir, "skills", "agentbus", "SKILL.md"))
+		if st, err := os.Stat(dir); err == nil && st.IsDir() {
+			targets = append(targets, filepath.Join(dir, "skills", "agentbus", "SKILL.md"))
 		}
 	}
-	add(".claude")
-	add(".kimi-code")
-	add(".kimi")
-	add(".codex")
+	add(claudeConfigDir(home))
+	add(kimiCodeHomeDir(home))
+	add(filepath.Join(home, ".kimi"))
+	add(codexHomeDir(home))
 	// ZCode scans ~/.agents/skills, so a second copy would duplicate the
 	// catalog entry; deliberately no ~/.zcode/skills copy.
 	return targets
@@ -559,19 +575,19 @@ func uninstallSkillTargets(home string, specs, selected []agentSpec) []string {
 		targets = append(targets, filepath.Join(home, ".agents", "skills", "agentbus", "SKILL.md"))
 	}
 	add := func(dir string) {
-		if st, err := os.Stat(filepath.Join(home, dir)); err == nil && st.IsDir() {
-			targets = append(targets, filepath.Join(home, dir, "skills", "agentbus", "SKILL.md"))
+		if st, err := os.Stat(dir); err == nil && st.IsDir() {
+			targets = append(targets, filepath.Join(dir, "skills", "agentbus", "SKILL.md"))
 		}
 	}
 	if sel["claude"] {
-		add(".claude")
+		add(claudeConfigDir(home))
 	}
 	if sel["kimi"] {
-		add(".kimi-code")
-		add(".kimi")
+		add(kimiCodeHomeDir(home))
+		add(filepath.Join(home, ".kimi"))
 	}
 	if sel["codex"] {
-		add(".codex")
+		add(codexHomeDir(home))
 	}
 	return targets
 }
@@ -612,7 +628,7 @@ func installAgent(s agentSpec, home string) setupAction {
 	case "kimi":
 		return wireKimi(s, home, true)
 	case "dsh":
-		return wireDSH(s, true)
+		return wireDSH(s, home, true)
 	case "codex":
 		return wireCodex(s, true)
 	case "antigravity":
@@ -667,7 +683,7 @@ func uninstallAgent(s agentSpec, home string) setupAction {
 	case "kimi":
 		return wireKimi(s, home, false)
 	case "dsh":
-		return wireDSH(s, false)
+		return wireDSH(s, home, false)
 	case "codex":
 		return wireCodex(s, false)
 	case "antigravity":
@@ -1036,9 +1052,9 @@ func wireKimi(s agentSpec, home string, install bool) setupAction {
 		a.Changed = true
 	}
 
-	agentsPath := filepath.Join(home, ".kimi-code", "AGENTS.md")
+	agentsPath := filepath.Join(kimiCodeHomeDir(home), "AGENTS.md")
 	if st, err := os.Stat(filepath.Join(home, ".kimi")); err == nil && st.IsDir() {
-		if _, err := os.Stat(filepath.Join(home, ".kimi-code")); os.IsNotExist(err) {
+		if _, err := os.Stat(kimiCodeHomeDir(home)); os.IsNotExist(err) {
 			agentsPath = filepath.Join(home, ".kimi", "AGENTS.md")
 		}
 	}
@@ -1115,7 +1131,7 @@ func kimiBlock() string {
 }
 
 func agentbusCommand() string {
-	if _, err := exec.LookPath("agentbus"); err == nil {
+	if _, err := lookPathAgentbus(); err == nil {
 		return "agentbus hook"
 	}
 	if exe, err := os.Executable(); err == nil {
@@ -1319,8 +1335,7 @@ func syncFS(fsys fs.FS, root, dest string) (bool, error) {
 
 // --- DSH native plugin ------------------------------------------------------
 
-func wireDSH(s agentSpec, install bool) setupAction {
-	home, _ := os.UserHomeDir()
+func wireDSH(s agentSpec, home string, install bool) setupAction {
 	dest := filepath.Join(home, dshPluginDest)
 	a := setupAction{Agent: "dsh", Action: map[bool]string{true: "install plugin", false: "remove plugin"}[install], Target: dest}
 	if !install {

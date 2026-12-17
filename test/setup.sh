@@ -4,22 +4,34 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+PYTHON=""
+for candidate in python3 python; do
+  if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import sys; assert sys.version_info[0] == 3' >/dev/null 2>&1; then
+    PYTHON="$(command -v "$candidate")"
+    break
+  fi
+done
+if [ -z "$PYTHON" ]; then echo "setup-test: Python 3 is required" >&2; exit 1; fi
+native_path() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else echo "$1"; fi; }
 TMP="$(mktemp -d)"
-trap '"$TMP/bin/agentbus" stop >/dev/null 2>&1 || true; rm -rf "$TMP"' EXIT
+trap '"$BIN" stop >/dev/null 2>&1 || true; rm -rf "$TMP"' EXIT
 HOME_DIR="$TMP/home"
 BUS="$TMP/bus"
-BIN="$TMP/bin/agentbus"
+EXE=agentbus
+if [ "$(go env GOOS)" = "windows" ]; then EXE=agentbus.exe; fi
+BIN="$TMP/bin/$EXE"
 mkdir -p "$HOME_DIR/.claude" "$HOME_DIR/.zcode/cli" "$HOME_DIR/.kimi-code" "$HOME_DIR/.codex" "$HOME_DIR/.gemini/antigravity-cli" "$TMP/bin"
 
 fail() { echo "setup-test: FAIL: $*" >&2; echo "--- tree ---" >&2; find "$HOME_DIR" -type f -maxdepth 6 >&2; exit 1; }
 
 echo "== build"
 (cd "$ROOT" && go build -o "$BIN" .)
-export PATH="$TMP/bin:/usr/bin:/bin"
-export HOME="$HOME_DIR"
-export AGENTBUS_HOME="$BUS"
+export PATH="$TMP/bin:$PATH"
+export HOME="$(native_path "$HOME_DIR")"
+export USERPROFILE="$HOME"
+export AGENTBUS_HOME="$(native_path "$BUS")"
 export AGENTBUS_WEB=0
-export DSH_HOME="$TMP/dsh"   # never touch the real ~/.dsh when uninstalling
+export DSH_HOME="$(native_path "$TMP/dsh")"   # never touch the real ~/.dsh when uninstalling   # never touch the real ~/.dsh when uninstalling
 
 cat >"$HOME_DIR/.claude/settings.json" <<'EOF'
 {
@@ -46,7 +58,7 @@ echo "== dry-run writes nothing"
 "$BIN" setup --dry-run --json --agents claude,zcode,kimi,codex,antigravity >"$TMP/dry.json"
 [ ! -e "$HOME_DIR/.agents/skills/agentbus/SKILL.md" ] || fail "dry-run installed the skill"
 "$BIN" setup --dry-run --json --agents claude,zcode,kimi,codex,antigravity >"$TMP/dry.json"
-python3 - "$TMP/dry.json" <<'PY'
+"$PYTHON" - "$TMP/dry.json" <<'PY'
 import json,sys
 r=json.load(open(sys.argv[1]))
 assert r["dryRun"] is True
@@ -57,7 +69,7 @@ PY
 echo "== install"
 "$BIN" setup --yes --agents claude,zcode,kimi,codex,antigravity >"$TMP/install.log"
 
-python3 - "$HOME_DIR" <<'PY'
+"$PYTHON" - "$HOME_DIR" <<'PY'
 import json, os, sys
 home = sys.argv[1]
 claude = json.load(open(os.path.join(home, ".claude/settings.json")))
@@ -120,7 +132,7 @@ grep -q 'PATH: agentbus resolves' "$TMP/doctor.log" || fail "doctor did not reso
 
 echo "== uninstall"
 "$BIN" setup --yes --uninstall >"$TMP/uninstall.log"
-python3 - "$HOME_DIR" <<'PY'
+"$PYTHON" - "$HOME_DIR" <<'PY'
 import json, os, sys
 home = sys.argv[1]
 claude = json.load(open(os.path.join(home, ".claude/settings.json")))

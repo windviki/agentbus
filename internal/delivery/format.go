@@ -3,11 +3,11 @@ package delivery
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/windviki/agentbus/internal/bus"
+	"github.com/windviki/agentbus/internal/pathutil"
 )
 
 func IncomingText(msgs []bus.Msg) string {
@@ -95,20 +95,8 @@ func workContext(m bus.Msg) string {
 }
 
 func shortenHome(p string) string {
-	if p == "" {
-		return ""
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return p
-	}
-	if p == home {
-		return "~"
-	}
-	if strings.HasPrefix(p, home+string(filepath.Separator)) {
-		return "~" + p[len(home):]
-	}
-	return p
+	home, _ := os.UserHomeDir()
+	return pathutil.ShortenHome(p, home)
 }
 
 func isHumanMsg(m bus.Msg) bool {

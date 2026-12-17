@@ -14,7 +14,10 @@ func testHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("DSH_HOME", filepath.Join(home, ".dsh"))
+	t.Setenv("KIMI_CODE_HOME", "")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	t.Setenv("PATH", "") // deterministic detection: only config dirs count
 	return home
 }
@@ -347,7 +350,7 @@ func TestDSHPluginExtracted(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := discoverAgents(home)[3]
-	a := wireDSH(spec, true)
+	a := wireDSH(spec, home, true)
 	dest := filepath.Join(home, dshPluginDest)
 	if !fileExists(filepath.Join(dest, "package.json")) || !fileExists(filepath.Join(dest, "lib", "index.js")) {
 		t.Fatalf("plugin not extracted: %+v", a)
@@ -369,7 +372,7 @@ func TestDSHPluginExtracted(t *testing.T) {
 	if !agentConfigured(spec, home) {
 		t.Fatal("configured check should see the profile dependency")
 	}
-	wireDSH(spec, false)
+	wireDSH(spec, home, false)
 	if fileExists(filepath.Join(dest, "package.json")) {
 		t.Fatal("uninstall left the plugin")
 	}

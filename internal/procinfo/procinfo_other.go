@@ -1,4 +1,4 @@
-//go:build !linux
+//go:build !linux && !windows
 
 // Package procinfo: non-Linux fallback (macOS/Windows without /proc).
 // Sessions fall back to TTL-based liveness and a best-effort identity from

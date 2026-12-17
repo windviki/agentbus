@@ -1,7 +1,8 @@
 # Claude Code integration
 
 AgentBus prefers Claude Code's **native per-session inbox socket** when
-available (v2.1.224+ on Linux/macOS). It delivers between tool calls during an
+available (v2.1.224+ on Linux/macOS, or a named pipe exposed by the native
+Windows harness). It delivers between tool calls during an
 active turn and starts a new turn for an allowed direct request/urgent message
 when idle. Lifecycle hooks remain the compatibility path; the research-preview
 Channels feature is not required.

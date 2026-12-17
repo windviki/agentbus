@@ -42,7 +42,7 @@ loopback Server API、DSH 的 `agent.steer` 与 Codex 异步 hooks 降低延迟�
 │ hooks+inbox │ │ API / steer │ │ async/hooks │ │ HTTP/MCP/A2A │
 └──────┬──────┘ └──────┬──────┘ └──────┬──────┘ └──────┬───────┘
        └───────────────┴───────────────┴───────────────┘
-                         │ unix JSON lines (0600)
+                         │ 本地 JSON lines（socket / 命名管道）
                   ┌──────┴────────┐
                   │ agentbusd     │ 注册表 + 收件箱 + 回执
                   │ claim/ack     │ state.json 原子落盘 + 环形日志
@@ -63,11 +63,11 @@ loopback Server API、DSH 的 `agent.steer` 与 Codex 异步 hooks 降低延迟�
 会话 ID 来自 `$AGENTBUS_SESSION_ID`、Claude 会话环境变量或 hook `session_id`，
 统一为 `sid:<id>`。hook 写入私有 pid→sid 映射，让没有会话环境变量的 Bash 子进程
 也解析到同一信箱。映射按工作区隔离，支持父目录与旧格式回退，避免共享宿主 PID
-的多个会话都变成最后写入者。最后兜底是 `/proc` 祖先链得到的
-`pid:<pid>:<starttime>`。
+的多个会话都变成最后写入者。最后兜底是原生进程祖先链得到的
+`pid:<pid>:<starttime>`（Linux `/proc`、Windows Toolhelp/Win32、macOS `ps`）。
 
-名字规范化为 `[a-z0-9-]{1,32}`，冲突追加 `-2` 等。Linux 用 PID + 启动时间判断
-存活，其他目标使用 6 小时 TTL。离开的名字保留 1 小时墓碑。
+名字规范化为 `[a-z0-9-]{1,32}`，冲突追加 `-2` 等。Linux 与 Windows 用 PID +
+启动时间判断存活，macOS 使用 6 小时 TTL。离开的名字保留 1 小时墓碑。
 
 presence 与 activity 分离：`working` 表示在 turn 内，`idle` 表示仍在 prompt 等待。
 prompt/tool/turn-start 上报 working，Stop/Interrupt/StopFailure 上报 idle。超过
@@ -135,7 +135,7 @@ loopback 看板按 repo → worktree 分组，展示活动状态、原生 driver
 - `GET /api/state`、`POST /api/send`、`POST /api/delete`；
 - A2A Agent Card 与 `/a2a/<name>` 的 JSON-RPC `message/send`；
 - 所有入口共享总线与可选 bearer token；
-- 绑定失败只关闭 web，不影响 unix 总线。
+- 绑定失败只关闭 web，不影响本地总线。
 
 ## 8. MCP facade
 
@@ -164,8 +164,9 @@ MCP 工具 schema 会常驻上下文。
 
 ## 11. 安全模型
 
-AgentBus 是单用户可信总线。unix socket 为 0600，同 uid 进程按约等于 ssh-agent
-的信任级别处理。HTTP 默认只绑 loopback，可用 `AGENTBUS_WEB_TOKEN` 加 bearer
+AgentBus 是单用户可信总线。unix socket 为 0600，Windows 命名管道的 ACL 仅允许
+当前用户；同一用户账户的进程按约等于 ssh-agent 的信任级别处理。HTTP 默认只绑
+loopback，可用 `AGENTBUS_WEB_TOKEN` 加 bearer
 校验。Claude/Kimi 原生凭据只走 loopback，不进入日志/state/session API；自定义
 Kimi URL 必须是 loopback HTTP。
 

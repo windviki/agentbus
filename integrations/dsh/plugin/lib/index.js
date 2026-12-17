@@ -23,9 +23,10 @@
  * take the whole Host down).
  */
 
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { appendFileSync, existsSync, realpathSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 
 export const name = 'agentbus'
@@ -40,7 +41,7 @@ export const inject = ['tools']
 function loaderLog(message) {
   if (process.env.AGENTBUS_DSH_DEBUG !== '1') return
   try {
-    appendFileSync('/tmp/agentbus-dsh-loader.log', new Date().toISOString() + ' ' + message + '\n')
+    appendFileSync(join(tmpdir(), 'agentbus-dsh-loader.log'), new Date().toISOString() + ' ' + message + '\n')
   } catch {
     /* ignore */
   }
@@ -87,6 +88,31 @@ const defineTool = toolsPackage?.defineTool
 
 const BIN = process.env.AGENTBUS_BIN || 'agentbus'
 const HOME = process.env.AGENTBUS_HOME || ''
+
+export function resolveCliCommand(bin) {
+  if (process.platform !== 'win32' || /\.exe$/i.test(bin)) return { file: bin, args: [] }
+  const locations = []
+  if (bin === 'agentbus') {
+    try {
+      locations.push(...execFileSync('where.exe', ['agentbus'], { encoding: 'utf8' })
+        .split(/\r?\n/).map((line) => line.trim()).filter(Boolean))
+    } catch {
+      return { file: bin, args: [] }
+    }
+  } else {
+    locations.push(bin)
+  }
+  for (const location of locations) {
+    const modules = join(dirname(location), 'node_modules', '@aixyzstudio')
+    const native = join(modules, `agentbus-cli-win32-${process.arch}`, 'bin', 'agentbus.exe')
+    if (existsSync(native)) return { file: native, args: [] }
+    const launcher = join(modules, 'agentbus-cli', 'bin', 'agentbus.js')
+    if (existsSync(launcher)) return { file: process.execPath, args: [launcher] }
+  }
+  return { file: bin, args: [] }
+}
+
+const cliCommand = resolveCliCommand(BIN)
 const DEFAULT_TIMEOUT_MS = 5000
 
 /** Optional support logging: AGENTBUS_DSH_DEBUG=1 writes to stderr via ctx.logger. */
@@ -125,7 +151,7 @@ function runCli(args, agent, { input, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   return new Promise((resolve) => {
     let child
     try {
-      child = spawn(BIN, args, {
+      child = spawn(cliCommand.file, [...cliCommand.args, ...args], {
         env: envFor(agent),
         stdio: ['pipe', 'pipe', 'pipe'],
       })

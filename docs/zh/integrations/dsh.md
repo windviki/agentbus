@@ -26,7 +26,8 @@ watcher 与生命周期 hooks 的收件箱 ack 是原子的，避免重复投递
 ## 安装
 
 要求：`agentbus` 在 `PATH`（或 `AGENTBUS_BIN=/abs/path`），并与对端使用同一个
-`AGENTBUS_HOME`。
+`AGENTBUS_HOME`。Windows 下插件会直接解析 npm launcher 背后的原生 `.exe`；
+也可以把 `AGENTBUS_BIN` 指向 `agentbus.exe`。
 
 ```bash
 npm install -g @aixyzstudio/agentbus-cli

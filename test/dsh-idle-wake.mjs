@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
-const bin = process.env.AGENTBUS_BIN || join(root, 'agentbus')
+const bin = process.env.AGENTBUS_BIN || join(root, process.platform === 'win32' ? 'agentbus.exe' : 'agentbus')
 if (!existsSync(bin)) {
   console.error(`FAIL binary not found: ${bin}\n  run: go build -o agentbus .`)
   process.exit(2)

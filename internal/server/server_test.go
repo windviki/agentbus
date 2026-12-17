@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/windviki/agentbus/internal/bus"
+	"github.com/windviki/agentbus/internal/localconn"
 	"github.com/windviki/agentbus/internal/proto"
 )
 
@@ -206,8 +207,8 @@ func TestHandleCancelsLongPollOnDisconnectWithoutLosingMessages(t *testing.T) {
 	s.dispatch(&proto.Request{Op: "register", ID: "sid:a", Want: "alice", State: bus.StateWorking})
 	s.dispatch(&proto.Request{Op: "register", ID: "sid:b", Want: "bob", State: bus.StateWorking})
 
-	sock := filepath.Join(t.TempDir(), "test.sock")
-	ln, err := net.Listen("unix", sock)
+	transportHome := t.TempDir()
+	ln, err := localconn.Listen(transportHome)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +229,7 @@ func TestHandleCancelsLongPollOnDisconnectWithoutLosingMessages(t *testing.T) {
 	}()
 
 	// Client starts a 5s long-poll, then disconnects after 30ms.
-	c, err := net.Dial("unix", sock)
+	c, err := localconn.Dial(transportHome, 2*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +259,7 @@ func TestHandleCancelsLongPollOnDisconnectWithoutLosingMessages(t *testing.T) {
 	if resp, _ := s.dispatch(&proto.Request{Op: "send", ID: "sid:a", To: "bob", Body: "over socket"}); !resp.Ok {
 		t.Fatal(resp.Error)
 	}
-	c2, err := net.Dial("unix", sock)
+	c2, err := localconn.Dial(transportHome, 2*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}

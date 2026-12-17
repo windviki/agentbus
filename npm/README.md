@@ -7,17 +7,18 @@ download from GitHub or a Go toolchain.
 ```
 npm/
   cli/                 package @aixyzstudio/agentbus-cli (bin: agentbus, launcher JS)
-  platform/<key>/      package @aixyzstudio/agentbus-cli-<key> (bin/agentbus, git-ignored)
+  platform/<key>/      package @aixyzstudio/agentbus-cli-<key> (bin/agentbus[.exe], git-ignored)
 ```
 
-Supported keys: `linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`
-(Windows is not supported because the daemon uses unix sockets).
+Supported keys: `linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`,
+`win32-x64`, `win32-arm64`. Windows packages contain `bin/agentbus.exe`;
+other platforms contain `bin/agentbus`.
 
 `bin/agentbus.js` resolves the binary in this order:
 
 1. `$AGENTBUS_BIN`;
 2. the optional dependency `@aixyzstudio/agentbus-cli-<platform>-<arch>`;
-3. `npm/platform/<key>/bin/agentbus` (development checkout).
+3. `npm/platform/<key>/bin/agentbus[.exe]` (development checkout).
 
 Every package version and every `optionalDependencies` entry is rewritten by
 `scripts/build-release.sh` from `VERSION` (default: `npm/cli/package.json`).

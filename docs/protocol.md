@@ -71,9 +71,17 @@ The DSH plugin's internal `Watch` event takes `agentbus_state` and `wait_ms`.
 Active watches use `active_only`; idle watches use `wake_only` and return only
 urgent/direct requests. The plugin maps a returned reason to `agent.steer`.
 
-## 4. Unix socket protocol
+## 4. Local IPC protocol
 
-`$AGENTBUS_HOME/bus.sock`, mode 0600, one JSON-lines request/response per line.
+The wire format is one JSON-lines request/response per line on every platform:
+
+| Platform | Endpoint |
+|---|---|
+| Linux / macOS | `$AGENTBUS_HOME/bus.sock`, mode 0600 |
+| Native Windows | `\\.\pipe\agentbus-<hash>`, derived from the canonical `AGENTBUS_HOME`; the pipe ACL grants access only to the current user |
+
+`agentbus status` / `doctor` prints the active endpoint. Clients should use the
+Go client transport rather than assuming a filesystem socket on Windows.
 
 Request fields: `op, id, want, agent, cwd, repo, branch, pid, pid_start,
 status, state, delivery, to, from, body, kind, reply_to, wait_ms, ack,
@@ -144,8 +152,8 @@ continuations. Tool events remain observation-only and do not consume.
 
 Hooks register `CLAUDE_CODE_MESSAGING_SOCKET` and
 `CLAUDE_CODE_MESSAGING_TOKEN`. The daemon writes an auth frame and an ordered
-`priority=next` user frame to that per-session unix socket, with `session_id`
-as the stale-target guard. Claude delivers between tool calls while active and
+`priority=next` user frame to that per-session unix socket or Windows named
+pipe, with `session_id` as the stale-target guard. Claude delivers between tool calls while active and
 starts a turn when an allowed request/urgent arrives idle. Socket write success
 means transport acceptance only; inbound hold/refuse policy still applies.
 
@@ -208,7 +216,8 @@ tools/call.
 | `agentbus_receipt` | `message_id` | `receipt` |
 | `agentbus_state` | `state` | `state` |
 
-Identity uses `/proc` ancestry; calls from one agent process share a mailbox.
+Identity uses native process ancestry (`/proc` on Linux, Toolhelp/Win32 on
+Windows, `ps` on macOS); calls from one agent process share a mailbox.
 
 ## 9. Environment variables
 
@@ -223,7 +232,10 @@ Identity uses `/proc` ancestry; calls from one agent process share a mailbox.
 | `AGENTBUS_PUSH` | on | `0` disables native push registration; hooks remain |
 | `AGENTBUS_KIMI_URL` | discovered | loopback Kimi Server API base URL |
 | `AGENTBUS_KIMI_TOKEN` | discovered | Kimi API token override (wire-only) |
-| `KIMI_CODE_HOME` | `~/.kimi-code` | Kimi instance/token discovery root |
+| `KIMI_CODE_HOME` | `~/.kimi-code` | Kimi config, instance/token discovery root |
+| `CLAUDE_CONFIG_DIR` | `~/.claude` | Claude settings and private skill root |
+| `CODEX_HOME` | `~/.codex` | Codex hooks and private skill root |
+| `DSH_HOME` | `~/.dsh` | DSH profile root used by setup |
 | `AGENTBUS_WEB` | on | `0` disables dashboard/A2A |
 | `AGENTBUS_WEB_PORT` | `8787` | web port |
 | `AGENTBUS_WEB_TOKEN` | empty | HTTP bearer token |
