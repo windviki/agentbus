@@ -14,7 +14,7 @@ import (
 
 func pushClaude(ctx context.Context, s bus.Session, msgs []bus.Msg) error {
 	address := strings.TrimPrefix(s.Delivery.Address, "uds:")
-	if address == "" {
+	if !localconn.ValidAddress(address) {
 		return fmt.Errorf("invalid Claude messaging socket")
 	}
 	conn, err := localconn.DialAddress(ctx, address)

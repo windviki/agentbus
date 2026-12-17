@@ -19,9 +19,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/windviki/agentbus/internal/pathutil"
 	"github.com/windviki/agentbus/internal/server"
 )
 
@@ -148,8 +150,8 @@ func codexHomeDir(home string) string {
 
 // tildeDir renders a path below home as ~/... for readable output.
 func tildeDir(home, path string) string {
-	if rel, err := filepath.Rel(home, path); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
-		return "~/" + filepath.ToSlash(rel)
+	if rel, ok := pathutil.Rel(home, path); ok && rel != "." {
+		return "~/" + rel
 	}
 	return path
 }
@@ -170,15 +172,7 @@ func agentConfigured(s agentSpec, home string) bool {
 			filepath.Join(kimiCodeHomeDir(home), "config.toml"),
 			filepath.Join(home, ".kimi", "config.toml"),
 		} {
-			if data, err := os.ReadFile(p); err == nil && strings.Contains(string(data), agentbusMarker) {
-				return true
-			}
-		}
-		for _, p := range []string{
-			filepath.Join(kimiCodeHomeDir(home), "config.toml"),
-			filepath.Join(home, ".kimi", "config.toml"),
-		} {
-			if data, err := os.ReadFile(p); err == nil && strings.Contains(string(data), "# >>> agentbus") {
+			if data, err := os.ReadFile(p); err == nil && kimiConfigHasAgentbus(string(data)) {
 				return true
 			}
 		}
@@ -1189,7 +1183,7 @@ func stripLooseKimiHooks(text string) string {
 		}
 		ours := false
 		for _, line := range lines[i+1 : j] {
-			if key, value, ok := tomlString(line); ok && key == "command" && strings.HasSuffix(value, agentbusMarker) {
+			if key, value, ok := tomlString(line); ok && key == "command" && isAgentbusHookCommand(value) {
 				ours = true
 			}
 		}
@@ -1206,6 +1200,34 @@ func stripLooseKimiHooks(text string) string {
 	return strings.Join(out, "\n")
 }
 
+func kimiConfigHasAgentbus(text string) bool {
+	if strings.Contains(text, agentbusMarker) || strings.Contains(text, "# >>> agentbus") {
+		return true
+	}
+	for _, line := range strings.Split(text, "\n") {
+		if key, value, ok := tomlString(line); ok && key == "command" && isAgentbusHookCommand(value) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAgentbusHookCommand(cmd string) bool {
+	cmd = strings.TrimSpace(cmd)
+	if !strings.HasSuffix(cmd, " hook") {
+		return false
+	}
+	bin := strings.TrimSpace(strings.TrimSuffix(cmd, " hook"))
+	bin = strings.Trim(bin, "\"'")
+	bin = strings.ToLower(strings.ReplaceAll(bin, "\\", "/"))
+	for _, suffix := range []string{"agentbus", "agentbus.exe", "agentbus.cmd", "agentbus.bat"} {
+		if bin == suffix || strings.HasSuffix(bin, "/"+suffix) {
+			return true
+		}
+	}
+	return false
+}
+
 // tomlString reads a `key = "value"` line (double or single quoted).
 func tomlString(line string) (key, value string, ok bool) {
 	left, right, found := strings.Cut(line, "=")
@@ -1215,6 +1237,11 @@ func tomlString(line string) (key, value string, ok bool) {
 	value = strings.TrimSpace(right)
 	if len(value) < 2 || (value[0] != '"' && value[0] != '\'') || value[len(value)-1] != value[0] {
 		return "", "", false
+	}
+	if value[0] == '"' {
+		if unquoted, err := strconv.Unquote(value); err == nil {
+			return strings.TrimSpace(left), unquoted, true
+		}
 	}
 	return strings.TrimSpace(left), value[1 : len(value)-1], true
 }
@@ -1339,22 +1366,39 @@ func wireDSH(s agentSpec, home string, install bool) setupAction {
 	dest := filepath.Join(home, dshPluginDest)
 	a := setupAction{Agent: "dsh", Action: map[bool]string{true: "install plugin", false: "remove plugin"}[install], Target: dest}
 	if !install {
-		if _, err := exec.LookPath("dsh"); err == nil {
-			if out, err := runCommand(120*time.Second, "dsh", "plugin", "--profile", "web", "remove", "dsh-agentbus"); err != nil {
-				a.Warning = "dsh plugin remove: " + shortOutput(out, err)
-			} else {
-				a.Note = "dsh plugin removed"
-			}
-		}
-		// pnpm removes the dependency; the profile's bundle list is ours to clean.
-		if warn := setDSHProfileBundle(home, false); warn != "" && a.Warning == "" {
-			a.Warning = warn
-		}
-		if err := os.RemoveAll(dest); err != nil {
-			a.Warning = err.Error()
+		configured := agentConfigured(s, home)
+		extracted := dirExists(dest)
+		if !configured && !extracted {
+			a.Action, a.Changed = "no plugin installed", false
 			return a
 		}
-		a.Changed = true
+		changed := false
+		if configured {
+			if _, err := exec.LookPath("dsh"); err == nil {
+				if out, err := runCommand(120*time.Second, "dsh", "plugin", "--profile", "web", "remove", "dsh-agentbus"); err != nil {
+					a.Warning = "dsh plugin remove: " + shortOutput(out, err)
+				} else {
+					a.Note = "dsh plugin removed"
+					changed = true
+				}
+			}
+			// pnpm removes the dependency; the profile's bundle list is ours to clean.
+			bundleChanged, warn := setDSHProfileBundle(home, false)
+			if bundleChanged {
+				changed = true
+			}
+			if warn != "" && a.Warning == "" {
+				a.Warning = warn
+			}
+		}
+		if extracted {
+			if err := os.RemoveAll(dest); err != nil {
+				a.Warning = err.Error()
+				return a
+			}
+			changed = true
+		}
+		a.Changed = changed
 		return a
 	}
 
@@ -1373,7 +1417,7 @@ func wireDSH(s agentSpec, home string, install bool) setupAction {
 			". Run: dsh plugin --profile web add " + dest + " (see docs/integrations/dsh.md)"
 		return a
 	}
-	if warn := setDSHProfileBundle(home, true); warn != "" {
+	if _, warn := setDSHProfileBundle(home, true); warn != "" {
 		a.Warning = warn
 		return a
 	}
@@ -1385,21 +1429,21 @@ func wireDSH(s agentSpec, home string, install bool) setupAction {
 // bundle list. `dsh plugin add` manages package.json dependencies, but the
 // bundle list is what the loader actually mounts, so leaving a removed bundle
 // behind would break the next DSH boot.
-func setDSHProfileBundle(home string, present bool) string {
+func setDSHProfileBundle(home string, present bool) (bool, string) {
 	path := filepath.Join(dshHomeDir(home), "profiles", "web", "package.json")
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		if present {
-			return "DSH profile package.json not found; the plugin may need a manual loader row (see docs/integrations/dsh.md)"
+			return false, "DSH profile package.json not found; the plugin may need a manual loader row (see docs/integrations/dsh.md)"
 		}
-		return ""
+		return false, ""
 	}
 	if err != nil {
-		return "DSH profile: " + err.Error()
+		return false, "DSH profile: " + err.Error()
 	}
 	var pkg map[string]any
 	if err := json.Unmarshal(data, &pkg); err != nil {
-		return "DSH profile package.json is not valid JSON: " + err.Error()
+		return false, "DSH profile package.json is not valid JSON: " + err.Error()
 	}
 	changed := false
 	dsh, _ := pkg["dsh"].(map[string]any)
@@ -1438,25 +1482,25 @@ func setDSHProfileBundle(home string, present bool) string {
 		changed = true
 	}
 	if !changed {
-		return ""
+		return false, ""
 	}
 	raw["bundles"] = next
 	out, err := json.MarshalIndent(pkg, "", "  ")
 	if err != nil {
-		return "DSH profile: " + err.Error()
+		return false, "DSH profile: " + err.Error()
 	}
 	out = append(out, '\n')
 	if err := backupOnce(path); err != nil {
-		return "DSH profile backup: " + err.Error()
+		return false, "DSH profile backup: " + err.Error()
 	}
 	mode := fs.FileMode(0o644)
 	if st, err := os.Stat(path); err == nil {
 		mode = st.Mode().Perm()
 	}
 	if err := os.WriteFile(path, out, mode); err != nil {
-		return "DSH profile: " + err.Error()
+		return false, "DSH profile: " + err.Error()
 	}
-	return ""
+	return true, ""
 }
 
 func runCommand(timeout time.Duration, name string, args ...string) (string, error) {

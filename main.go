@@ -597,8 +597,21 @@ func cmdServe(args []string) int {
 	return 0
 }
 
+func readDaemonPID(home string) int {
+	data, err := os.ReadFile(filepath.Join(home, "daemon.pid"))
+	if err != nil {
+		return 0
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 {
+		return 0
+	}
+	return pid
+}
+
 func cmdStop(args []string) int {
 	home := busHome()
+	daemonPID := readDaemonPID(home)
 	resp, err := client.Call(home, false, proto.Request{Op: "shutdown"})
 	if err != nil {
 		fmt.Println("[agentbus] daemon not running")
@@ -608,13 +621,19 @@ func cmdStop(args []string) int {
 		return fail("%s", resp.Error)
 	}
 	// The daemon finishes writing state and removing the socket after replying;
-	// wait briefly so "stop; status" never reports a ghost daemon.
+	// wait briefly so "stop; status" never reports a ghost daemon and Windows
+	// upgrades can replace the executable cleanly once the process has exited.
 	deadline := time.Now().Add(2 * time.Second)
 	for client.Alive(home) && time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	if client.Alive(home) {
 		return fail("daemon still running after shutdown timeout (%s)", client.SocketPath(home))
+	}
+	if daemonPID > 0 {
+		for procinfo.Alive(daemonPID, "") && time.Now().Before(deadline) {
+			time.Sleep(50 * time.Millisecond)
+		}
 	}
 	fmt.Println("[agentbus] daemon stopped")
 	return 0
@@ -2118,24 +2137,39 @@ func isJSWrapper(path string) bool {
 	return strings.HasPrefix(head, "#!") && strings.Contains(head, "node")
 }
 
-// npmShadowCheck warns when PATH resolves to an npm JS wrapper while a native
-// Go binary already exists at ~/.local/bin/agentbus.
-func npmShadowCheck(w io.Writer, resolved, userHome string) {
-	if userHome == "" || !isJSWrapper(resolved) {
-		return
+func nativeLocalCandidates(userHome string) []string {
+	var out []string
+	if runtime.GOOS == "windows" {
+		if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
+			out = append(out, filepath.Join(localAppData, "Programs", "agentbus", "bin", agentbusBinaryName()))
+		}
 	}
-	localNative := filepath.Join(userHome, ".local", "bin", agentbusBinaryName())
-	info, err := os.Stat(localNative)
-	if err != nil || info.IsDir() || isJSWrapper(localNative) {
+	if userHome != "" {
+		out = append(out, filepath.Join(userHome, ".local", "bin", agentbusBinaryName()))
+	}
+	return out
+}
+
+// npmShadowCheck warns when PATH resolves to an npm JS wrapper while a native
+// Go binary already exists in the standard local install location.
+func npmShadowCheck(w io.Writer, resolved, userHome string) {
+	if !isJSWrapper(resolved) {
 		return
 	}
 	resReal, _ := filepath.EvalSymlinks(resolved)
-	natReal, _ := filepath.EvalSymlinks(localNative)
-	if resReal != "" && resReal == natReal {
+	for _, localNative := range nativeLocalCandidates(userHome) {
+		info, err := os.Stat(localNative)
+		if err != nil || info.IsDir() || isJSWrapper(localNative) {
+			continue
+		}
+		natReal, _ := filepath.EvalSymlinks(localNative)
+		if resReal != "" && natReal != "" && pathutil.Equal(resReal, natReal) {
+			return
+		}
+		fmt.Fprintf(w, "[warn] PATH: %s is an npm JS wrapper while native Go binary exists at %s — put %s earlier on PATH or remove the global npm wrapper to avoid Node startup overhead on every hook\n",
+			tilde(resolved), tilde(localNative), tilde(filepath.Dir(localNative)))
 		return
 	}
-	fmt.Fprintf(w, "[warn] PATH: %s is an npm JS wrapper while native Go binary exists at %s — put %s earlier on PATH or remove the global npm wrapper to avoid Node startup overhead on every hook\n",
-		tilde(resolved), tilde(localNative), tilde(filepath.Dir(localNative)))
 }
 
 // staleBuilds describes other agentbus binaries on PATH whose version differs

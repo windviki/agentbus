@@ -537,22 +537,32 @@ const dayLabel = (ts) => {
   if (d.toDateString() === yesterday.toDateString()) return "昨天";
   return (d.getMonth() + 1) + " 月 " + d.getDate() + " 日";
 };
-const stripGit = (p) => (p || "").replace(/\/\.git\/?$/, "").replace(/\.git\/?$/, "");
+const normSlash = (p) => String(p || "").replace(/\\/g, "/");
+const isWinPath = (p) => /^[a-zA-Z]:[\\/]/.test(String(p || "")) || String(p || "").includes("\\");
+const pathKey = (p) => {
+  const s = normSlash(p).replace(/\/+$/, "");
+  return isWinPath(p) ? s.toLowerCase() : s;
+};
+const stripGit = (p) => normSlash(p).replace(/\/\.git\/?$/i, "").replace(/\.git\/?$/i, "").replace(/\/+$/, "");
 const shortPath = (p) => {
   if (!p) return "";
-  let s = String(p).replace(/\/+$/, "");
-  s = s.replace(/^\/home\/[^/]+/, "~").replace(/^\/Users\/[^/]+/, "~").replace(/^\/root/, "~");
+  let s = normSlash(p).replace(/\/+$/, "");
+  s = s.replace(/^\/home\/[^/]+/, "~")
+       .replace(/^\/Users\/[^/]+/, "~")
+       .replace(/^\/root/, "~")
+       .replace(/^[a-zA-Z]:\/Users\/[^/]+/i, "~");
   return s;
 };
 const baseName = (p) => {
-  const s = stripGit(p).replace(/\/+$/, "");
+  const s = stripGit(p);
   return s.split("/").pop() || s;
 };
 const wsOf = (s) => {
   const repo = s.repo ? stripGit(s.repo) : "";
-  const cwd = s.cwd || "";
+  const cwd = s.cwd ? normSlash(s.cwd).replace(/\/+$/, "") : "";
   const path = repo || cwd;
-  return { key: repo || (cwd ? "cwd:" + cwd : "unknown"), path, repo, label: baseName(path) || "未归类" };
+  const key = repo ? pathKey(repo) : (cwd ? "cwd:" + pathKey(cwd) : "unknown");
+  return { key, path, repo, label: baseName(path) || "未归类" };
 };
 
 function unreadCount(m) { return (unreadByMsg.get(m.messageId) || []).length; }
@@ -585,13 +595,13 @@ function analyze() {
 
   // Fold a session that has no repo into the workspace of a peer in its cwd.
   const repoByCwd = new Map();
-  for (const s of state.sessions) if (s.repo && s.cwd) repoByCwd.set(s.cwd, stripGit(s.repo));
+  for (const s of state.sessions) if (s.repo && s.cwd) repoByCwd.set(pathKey(s.cwd), stripGit(s.repo));
   const byKey = new Map();
   for (const s of state.sessions) {
     const w = wsOf(s);
-    if (!w.repo) {
-      const fallback = repoByCwd.get(s.cwd || "");
-      if (fallback) { w.repo = fallback; w.path = fallback; w.key = fallback; w.label = baseName(fallback) || "未归类"; }
+    if (!w.repo && s.cwd) {
+      const fallback = repoByCwd.get(pathKey(s.cwd));
+      if (fallback) { w.repo = fallback; w.path = fallback; w.key = pathKey(fallback); w.label = baseName(fallback) || "未归类"; }
     }
     let g = byKey.get(w.key);
     if (!g) {
@@ -600,8 +610,9 @@ function analyze() {
     }
     g.sessions.push(s);
     const cwd = s.cwd || "";
-    let wt = g.worktrees.get(cwd || "(unknown)");
-    if (!wt) { wt = { cwd, branch: s.branch || "", sessions: [] }; g.worktrees.set(cwd || "(unknown)", wt); }
+    const wtKey = cwd ? pathKey(cwd) : "(unknown)";
+    let wt = g.worktrees.get(wtKey);
+    if (!wt) { wt = { cwd, branch: s.branch || "", sessions: [] }; g.worktrees.set(wtKey, wt); }
     wt.sessions.push(s);
   }
   groups = [...byKey.values()];

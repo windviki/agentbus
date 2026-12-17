@@ -18,6 +18,7 @@ func testHome(t *testing.T) string {
 	t.Setenv("DSH_HOME", filepath.Join(home, ".dsh"))
 	t.Setenv("KIMI_CODE_HOME", "")
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("CODEX_HOME", "")
 	t.Setenv("PATH", "") // deterministic detection: only config dirs count
 	return home
 }
@@ -326,6 +327,42 @@ k = "v"
 	}
 }
 
+func TestKimiQuotedWindowsExeHooksDetectedAndAdopted(t *testing.T) {
+	home := testHome(t)
+	dir := filepath.Join(home, ".kimi-code")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(dir, "config.toml")
+	loose := `model = "x"
+
+[[hooks]]
+event = "Stop"
+command = "\"C:\\Program Files\\agentbus\\agentbus.exe\" hook"
+timeout = 5
+
+[[hooks]]
+event = "Stop"
+command = "echo custom"
+timeout = 5
+`
+	if err := os.WriteFile(cfg, []byte(loose), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec := discoverAgents(home)[2]
+	if !spec.Configured {
+		t.Fatal("quoted Windows exe hook should be detected as configured")
+	}
+	if a := wireKimi(spec, home, true); a.Warning != "" || !a.Changed {
+		t.Fatalf("wire: %+v", a)
+	}
+	data, _ := os.ReadFile(cfg)
+	got := string(data)
+	if n := strings.Count(got, "[[hooks]]"); n != 10 { // 9 managed + 1 user custom
+		t.Fatalf("quoted Windows loose hook was not adopted (tables=%d):\n%s", n, got)
+	}
+}
+
 func TestKimiUninstallRemovesCreatedFiles(t *testing.T) {
 	home := testHome(t)
 	if err := os.MkdirAll(filepath.Join(home, ".kimi-code"), 0o755); err != nil {
@@ -375,6 +412,10 @@ func TestDSHPluginExtracted(t *testing.T) {
 	wireDSH(spec, home, false)
 	if fileExists(filepath.Join(dest, "package.json")) {
 		t.Fatal("uninstall left the plugin")
+	}
+	// Second uninstall when nothing is installed must be a clean no-op.
+	if a2 := wireDSH(spec, home, false); a2.Changed || a2.Warning != "" {
+		t.Fatalf("second DSH uninstall should be a no-op: %+v", a2)
 	}
 }
 

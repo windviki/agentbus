@@ -30,6 +30,7 @@ function candidates() {
   return list;
 }
 
+const sameFile = (a, b) => (platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
 const tried = [];
 const launcher = fs.realpathSync(__filename);
 for (const bin of candidates()) {
@@ -39,9 +40,10 @@ for (const bin of candidates()) {
     st = fs.statSync(bin);
     real = fs.realpathSync(bin);
   } catch (_) {
+    tried.push(bin);
     continue;
   }
-  if (real === launcher) continue; // AGENTBUS_BIN may point at this JS launcher itself.
+  if (sameFile(real, launcher)) continue; // AGENTBUS_BIN may point at this JS launcher itself.
   tried.push(bin);
   if (!st.isFile()) continue;
   const result = spawnSync(bin, process.argv.slice(2), { stdio: 'inherit' });
@@ -61,7 +63,7 @@ console.error(
   `This package ships ${['linux-x64', 'linux-arm64', 'darwin-x64', 'darwin-arm64', 'win32-x64', 'win32-arm64'].join(', ')} on npm.\n` +
   `Tried:\n  ${tried.join('\n  ')}\n` +
   `Reinstall with: npm install -g @aixyzstudio/agentbus-cli\n` +
-  `Source checkout: ./scripts/install.sh\n` +
+  `Source checkout: ${platform === 'win32' ? '.\\scripts\\install.ps1' : './scripts/install.sh'}\n` +
   `Releases: https://github.com/windviki/agentbus/releases`
 );
 process.exit(1);

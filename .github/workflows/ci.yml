@@ -43,6 +43,8 @@ jobs:
         run: ./test/setup.sh
       - name: bus e2e
         run: ./test/e2e.sh
+      - name: DSH native delivery
+        run: ./test/dsh-idle-wake.sh
       - name: npm packaging
         run: ./scripts/test-npm.sh
 

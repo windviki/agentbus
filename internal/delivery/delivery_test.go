@@ -102,6 +102,14 @@ func TestClaudePushWritesAuthenticatedNativeFrame(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("native frame was not received")
 	}
+
+	bad := bus.Session{
+		Name: "bob", Working: true,
+		Delivery: &bus.Delivery{Driver: "claude", Address: "relative/claude.sock", NativeID: "sid:claude-1", Token: "test-token"},
+	}
+	if err := Push(context.Background(), bad, msgs); err == nil || !strings.Contains(err.Error(), "invalid Claude messaging socket") {
+		t.Fatalf("relative Claude address should fail validation, got: %v", err)
+	}
 }
 
 func TestKimiPushSteersWorkingAndPromptsIdle(t *testing.T) {

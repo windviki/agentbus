@@ -8,10 +8,15 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
 func Path(home string) string { return filepath.Join(home, "bus.sock") }
+
+func ValidAddress(address string) bool {
+	return strings.HasPrefix(address, "/")
+}
 
 func Listen(home string) (net.Listener, error) {
 	return net.Listen("unix", Path(home))

@@ -23,12 +23,31 @@ func TestMatchLabel(t *testing.T) {
 		"gemini --prompt hi":                                                                                          "gemini",
 		`node "C:\Users\test\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\cli.js"`:                      "claude-code",
 		`C:\Program Files\Kimi\kimi.exe --cwd C:\work`:                                                                "kimi",
+		`"C:\Program Files\My Tools\agy.exe" --cwd C:\work\claude`:                                                    "antigravity",
+		`C:\Program Files\My Tools\agy.exe --cwd C:\work\claude`:                                                      "antigravity",
+		`C:\Program Files\Antigravity\language_server_windows_x64.exe --standalone --override_ide_name antigravity`:   "antigravity",
 		`C:\tools\dsh.cmd --interactive`:                                                                              "dsh",
 		"":                                                                                                            "",
 	}
 	for cmdline, want := range cases {
 		if got := matchLabel(cmdline); got != want {
 			t.Errorf("matchLabel(%q) = %q, want %q", cmdline, got, want)
+		}
+	}
+}
+
+func TestAgentbusWrapperWindowsVariants(t *testing.T) {
+	cases := map[string]bool{
+		`node "C:\Users\John Doe\AppData\Roaming\npm\node_modules\@aixyzstudio\agentbus-cli\bin\agentbus.js" hook`: true,
+		`"C:\Users\Alice\AppData\Local\Programs\agentbus\bin\agentbus.exe" hook`:                                   true,
+		`C:\Users\Alice\AppData\Roaming\npm\agentbus.cmd hook`:                                                     true,
+		`C:\Users\Alice\AppData\Roaming\npm\agentbus.bat hook`:                                                     true,
+		`pwsh -File C:\Users\Alice\AppData\Roaming\npm\agentbus.ps1 hook`:                                          true,
+		`node "C:\Users\Alice\project\agentbus-test.js"`:                                                           false,
+	}
+	for cmdline, want := range cases {
+		if got := agentbusWrapper(cmdline); got != want {
+			t.Errorf("agentbusWrapper(%q) = %v, want %v", cmdline, got, want)
 		}
 	}
 }

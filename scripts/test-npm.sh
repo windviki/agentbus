@@ -41,7 +41,10 @@ got="$("$BIN" version)"
 echo "$got"
 [ "$got" = "$version" ] || { echo "test-npm: version mismatch: got '$got', want '$version'" >&2; exit 1; }
 SELF="$BIN"
-if [ "${native%%/*}" = "windows" ]; then SELF="$TMP/prefix/node_modules/@aixyzstudio/agentbus-cli/bin/agentbus.js"; fi
+if [ "${native%%/*}" = "windows" ]; then
+  SELF="$TMP/prefix/node_modules/@aixyzstudio/agentbus-cli/bin/agentbus.js"
+  if command -v cygpath >/dev/null 2>&1; then SELF="$(cygpath -m "$SELF")"; fi
+fi
 got_self="$(AGENTBUS_BIN="$SELF" "$BIN" version)"  # self-reference must fall through to the platform binary
 echo "$got_self"
 [ "$got_self" = "$version" ] || { echo "test-npm: self-ref version mismatch: got '$got_self', want '$version'" >&2; exit 1; }
@@ -63,7 +66,8 @@ if (!r.actions.length) { console.error("dry-run produced no actions"); process.e
 if [ "${native%%/*}" = "windows" ]; then
   echo "== DSH resolves the native binary behind the npm launcher"
   NPM_CMD="$(cygpath -m "$TMP/prefix/agentbus.cmd")"
-  AGENTBUS_ROOT="$ROOT_NODE" node --input-type=module - "$NPM_CMD" <<'NODE'
+  NPM_JS="$(cygpath -m "$TMP/prefix/node_modules/@aixyzstudio/agentbus-cli/bin/agentbus.js")"
+  AGENTBUS_ROOT="$ROOT_NODE" node --input-type=module - "$NPM_CMD" "$NPM_JS" <<'NODE'
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -74,6 +78,12 @@ const command = resolveCliCommand(process.argv[2]);
 if (!command.file.endsWith('.exe')) throw new Error(`DSH did not resolve a native executable: ${JSON.stringify(command)}`);
 const version = execFileSync(command.file, [...command.args, 'version'], { encoding: 'utf8' }).trim();
 console.log(version);
+const jsCmd = resolveCliCommand(process.argv[3]);
+if (jsCmd.file !== process.execPath || jsCmd.args[0] !== process.argv[3]) {
+  throw new Error(`DSH did not wrap .js launcher with node: ${JSON.stringify(jsCmd)}`);
+}
+const jsVersion = execFileSync(jsCmd.file, [...jsCmd.args, 'version'], { encoding: 'utf8' }).trim();
+if (jsVersion !== version) throw new Error(`JS launcher version mismatch: ${jsVersion} != ${version}`);
 NODE
 fi
 

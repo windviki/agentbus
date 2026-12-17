@@ -1,7 +1,7 @@
 # Claude Code 集成
 
 AgentBus 在可用时优先使用 Claude Code 的**每会话原生 inbox socket**（Linux/
-macOS 上 v2.1.224+）。活动 turn 中消息在工具调用之间进入；空闲时，允许的定向
+macOS 上 v2.1.224+，或原生 Windows harness 暴露的命名管道）。活动 turn 中消息在工具调用之间进入；空闲时，允许的定向
 request/urgent 可开启新 turn。生命周期 hooks 是兼容降级路径，不需要研究预览的
 Channels 功能。
 

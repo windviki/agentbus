@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -186,7 +187,7 @@ func Run() error {
 		if err != nil {
 			h = "."
 		}
-		home = h + "/.agentbus"
+		home = filepath.Join(h, ".agentbus")
 	}
 	return newRunner(home).run(os.Stdin, os.Stdout)
 }

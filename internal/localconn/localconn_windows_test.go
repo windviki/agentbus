@@ -20,4 +20,7 @@ func TestPipePathIsStableShortAndHomeScoped(t *testing.T) {
 	if first == Path(home+"-other") {
 		t.Fatal("different homes share a pipe name")
 	}
+	if !ValidAddress(first) || !ValidAddress(`C:\temp\claude.sock`) || ValidAddress("relative.sock") {
+		t.Fatal("Windows ValidAddress checks failed")
+	}
 }

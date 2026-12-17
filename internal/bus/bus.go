@@ -560,7 +560,7 @@ func (b *Bus) SendScoped(from, to, body, kind, replyTo, repo string, global bool
 
 	scopeKey := ""
 	if scopeRepo != "" {
-		scopeKey = "repo:" + scopeRepo
+		scopeKey = "repo:" + pathutil.Key(scopeRepo)
 	}
 	key := from + "\x00" + dest + "\x00" + kind + "\x00" + scopeKey + "\x00" + body
 	if d, ok := b.dup[key]; ok && now-d.ts < dupWindowS {
@@ -576,7 +576,7 @@ func (b *Bus) SendScoped(from, to, body, kind, replyTo, repo string, global bool
 			if s.Name == from {
 				continue
 			}
-			if scopeRepo != "" && s.Repo != scopeRepo {
+			if scopeRepo != "" && !pathutil.Equal(s.Repo, scopeRepo) {
 				skipped++
 				continue
 			}

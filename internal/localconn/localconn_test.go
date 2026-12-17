@@ -63,3 +63,14 @@ func TestDialAddressUsesNativeTransport(t *testing.T) {
 	}
 	_ = conn.Close()
 }
+
+func TestValidAddress(t *testing.T) {
+	if !ValidAddress(Path(t.TempDir())) {
+		t.Fatal("ValidAddress rejected localconn.Path")
+	}
+	for _, bad := range []string{"", "bus.sock", "relative/path.sock"} {
+		if ValidAddress(bad) {
+			t.Errorf("ValidAddress(%q) = true, want false", bad)
+		}
+	}
+}

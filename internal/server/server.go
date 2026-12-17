@@ -27,7 +27,7 @@ import (
 	"github.com/windviki/agentbus/internal/web"
 )
 
-const defaultVersion = "0.4.0"
+const defaultVersion = "0.4.1"
 
 // Version may be stamped at link time via -ldflags "-X github.com/windviki/agentbus/internal/server.Version=...".
 // When left empty, init() checks module build info (for `go install ...@vX.Y.Z`)
@@ -129,6 +129,7 @@ type Server struct {
 	flushPending bool
 	retryMu      sync.Mutex
 	retryAt      map[string]time.Time
+	stopOnce     sync.Once
 	stop         func()
 }
 
@@ -161,10 +162,12 @@ func Run(home string) error {
 	pidFile := filepath.Join(home, "daemon.pid")
 	_ = os.WriteFile(pidFile, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600)
 	s.stop = func() {
-		s.saveNow()
-		_ = ln.Close()
-		_ = localconn.Cleanup(home)
-		_ = os.Remove(pidFile)
+		s.stopOnce.Do(func() {
+			s.saveNow()
+			_ = ln.Close()
+			_ = localconn.Cleanup(home)
+			_ = os.Remove(pidFile)
+		})
 	}
 
 	// Web dashboard + A2A boundary on loopback (disable: AGENTBUS_WEB=0).
@@ -203,10 +206,7 @@ func Run(home string) error {
 	}()
 
 	defer func() {
-		_ = ln.Close()
-		_ = localconn.Cleanup(home)
-		_ = os.Remove(pidFile)
-		s.saveNow()
+		s.stop()
 	}()
 	for {
 		conn, err := ln.Accept()

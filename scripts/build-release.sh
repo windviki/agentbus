@@ -57,7 +57,7 @@ const writeIfChanged = (p, obj) => {
 };
 const versionedFiles = [
   'npm/cli/package.json',
-  ...fs.readdirSync('npm/platform').map(d => `npm/platform/${d}/package.json`),
+  ...fs.readdirSync(path.join(root, 'npm/platform')).map(d => `npm/platform/${d}/package.json`),
   'integrations/antigravity/plugin/plugin.json',
   'integrations/claude-code/plugin/.claude-plugin/plugin.json',
   'integrations/zcode/plugin/.zcode-plugin/plugin.json',

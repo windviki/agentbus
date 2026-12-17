@@ -20,6 +20,13 @@ try {
     $env:CLAUDE_CONFIG_DIR = ''
     $UserPathBefore = [Environment]::GetEnvironmentVariable('Path', 'User')
 
+    $dryJson = & (Join-Path $Root 'scripts\install.ps1') -BinDir $BinDir -Agents 'claude,kimi' -DryRun -Json -NoPath
+    if ($LASTEXITCODE -ne 0) { throw 'Windows installer -DryRun -Json failed' }
+    $dryReport = ($dryJson -join "`n") | ConvertFrom-Json
+    if (-not $dryReport.dryRun) { throw '-DryRun report did not set dryRun=true' }
+    if (Test-Path $Exe) { throw "-DryRun unexpectedly wrote $Exe" }
+    if (Test-Path (Join-Path $HomeDir '.claude\settings.json')) { throw '-DryRun unexpectedly wrote Claude settings' }
+
     & (Join-Path $Root 'scripts\install.ps1') -BinDir $BinDir -Agents 'claude,kimi' -Yes -NoPath
     if ($LASTEXITCODE -ne 0) { throw 'Windows installer failed' }
     if (-not (Test-Path $Exe)) { throw "missing installed binary: $Exe" }

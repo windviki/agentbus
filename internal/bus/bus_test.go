@@ -1104,6 +1104,18 @@ func TestSendScopedBroadcast(t *testing.T) {
 	if err != nil || n != 3 || skipped != 0 {
 		t.Fatalf("no-repo broadcast: n=%d skipped=%d err=%v", n, skipped, err)
 	}
+
+	// Non-canonical equivalent repo paths (e.g. /repoA/./.git vs /repoA/.git) must still match.
+	b.SetRepo("sid:b", "/repoA/./.git")
+	_, n, skipped, dup, err = b.SendScoped("alice", "all", "clean path check", KindNotice, "", "/repoA/.git/", false)
+	if err != nil || dup || n != 1 || skipped != 2 {
+		t.Fatalf("normalized repo scoped broadcast: n=%d skipped=%d dup=%v err=%v", n, skipped, dup, err)
+	}
+	// Identical message via differently-formatted equivalent repo path is deduped.
+	_, _, _, dup, err = b.SendScoped("alice", "all", "clean path check", KindNotice, "", "/repoA/./.git", false)
+	if err != nil || !dup {
+		t.Fatalf("equivalent repo path should dedupe: dup=%v err=%v", dup, err)
+	}
 }
 
 func TestTouchFileOverlapTracking(t *testing.T) {

@@ -292,6 +292,26 @@ func TestNpmShadowCheck(t *testing.T) {
 	if out.Len() != 0 {
 		t.Fatalf("native binary should not warn: %q", out.String())
 	}
+	if runtime.GOOS == "windows" {
+		localAppData := t.TempDir()
+		t.Setenv("LOCALAPPDATA", localAppData)
+		winNative := filepath.Join(localAppData, "Programs", "agentbus", "bin", "agentbus.exe")
+		if err := os.MkdirAll(filepath.Dir(winNative), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(winNative, []byte("MZnative"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		winCmd := filepath.Join(t.TempDir(), "agentbus.cmd")
+		if err := os.WriteFile(winCmd, []byte("@echo off\r\nnode \"%~dp0\\node_modules\\@aixyzstudio\\agentbus-cli\\bin\\agentbus.js\" %*\r\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		out.Reset()
+		npmShadowCheck(&out, winCmd, t.TempDir())
+		if !strings.Contains(out.String(), "npm JS wrapper") {
+			t.Fatalf("expected Windows LOCALAPPDATA npm shadow warning, got: %q", out.String())
+		}
+	}
 }
 
 // fakeBuild writes a stand-in agentbus that only answers `version`.

@@ -31,7 +31,8 @@ export HOME="$(native_path "$HOME_DIR")"
 export USERPROFILE="$HOME"
 export AGENTBUS_HOME="$(native_path "$BUS")"
 export AGENTBUS_WEB=0
-export DSH_HOME="$(native_path "$TMP/dsh")"   # never touch the real ~/.dsh when uninstalling   # never touch the real ~/.dsh when uninstalling
+export DSH_HOME="$(native_path "$TMP/dsh")"   # never touch the real ~/.dsh when uninstalling
+unset CLAUDE_CONFIG_DIR KIMI_CODE_HOME CODEX_HOME
 
 cat >"$HOME_DIR/.claude/settings.json" <<'EOF'
 {
@@ -74,7 +75,7 @@ import json, os, sys
 home = sys.argv[1]
 claude = json.load(open(os.path.join(home, ".claude/settings.json")))
 hooks = claude["hooks"]
-events = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop", "StopFailure", "SessionEnd"]
+events = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PreCompact", "Stop", "StopFailure", "SessionEnd"]
 for ev in events:
     cmds = [h["command"] for e in hooks.get(ev, []) for h in e.get("hooks", [])]
     assert cmds.count("agentbus hook") == 1, (ev, cmds)

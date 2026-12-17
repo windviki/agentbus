@@ -6,10 +6,15 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"strings"
 	"time"
 )
 
 func Path(home string) string { return home + "/bus.sock" }
+
+func ValidAddress(address string) bool {
+	return strings.HasPrefix(address, "/")
+}
 
 func Listen(string) (net.Listener, error) {
 	return nil, fmt.Errorf("local socket transport is unsupported on this platform")

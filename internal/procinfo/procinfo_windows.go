@@ -3,12 +3,10 @@
 package procinfo
 
 import (
-	"context"
 	"os"
-	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
-	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -27,13 +25,18 @@ type winProcess struct {
 }
 
 func Detect() Agent {
-	return detectWindows(os.Getppid(), strings.TrimSpace(os.Getenv("AGENTBUS_AGENT")), processSnapshot(), windowsCommandLine)
+	return detectWindows(os.Getppid(), strings.TrimSpace(os.Getenv("AGENTBUS_AGENT")), processSnapshot(), processStart, windowsCommandLine)
 }
 
-func detectWindows(startPid int, envLabel string, processes map[int]winProcess, cmdFn func(int) string) Agent {
+func detectWindows(startPid int, envLabel string, processes map[int]winProcess, startFn func(int) string, cmdFn func(int) string) Agent {
 	var fallback Agent
 	pid := startPid
+	seen := map[int]bool{}
 	for depth := 0; depth < 16 && pid > 0; depth++ {
+		if seen[pid] {
+			break
+		}
+		seen[pid] = true
 		proc, ok := processes[pid]
 		if !ok {
 			break
@@ -43,15 +46,15 @@ func detectWindows(startPid int, envLabel string, processes map[int]winProcess, 
 			pid = proc.ppid
 			continue
 		}
-		cmdline := proc.comm
-		if commandLineRuntimes[comm] {
-			cmdline = cmdFn(pid)
+		cmdline := strings.TrimSpace(cmdFn(pid))
+		if cmdline == "" {
+			cmdline = proc.comm
 		}
 		if comm == "agentbus" || agentbusWrapper(cmdline) {
 			pid = proc.ppid
 			continue
 		}
-		start := processStart(pid)
+		start := startFn(pid)
 		if fallback.Pid == 0 {
 			fallback = Agent{Pid: pid, Start: start}
 		}
@@ -75,11 +78,6 @@ func detectWindows(startPid int, envLabel string, processes map[int]winProcess, 
 		return fallback
 	}
 	return Agent{}
-}
-
-var commandLineRuntimes = map[string]bool{
-	"node": true, "nodejs": true, "bun": true, "deno": true,
-	"python": true, "python3": true, "pythonw": true,
 }
 
 func normalizedComm(comm string) string {
@@ -154,39 +152,118 @@ func Alive(pid int, start string) bool {
 }
 
 func FallbackAgent(pid int) Agent {
-	if pid <= 0 {
-		return Agent{}
-	}
-	proc, ok := processSnapshot()[pid]
-	if !ok || skipComms[normalizedComm(proc.comm)] {
-		return Agent{}
-	}
-	envLabel := strings.TrimSpace(os.Getenv("AGENTBUS_AGENT"))
-	start := processStart(pid)
-	if envLabel != "" {
-		return Agent{Pid: pid, Start: start, Label: envLabel}
-	}
-	label := matchLabel(proc.comm)
-	if commandLineRuntimes[normalizedComm(proc.comm)] {
-		if detected := matchLabel(windowsCommandLine(pid)); detected != "" {
-			label = detected
-		}
-	}
-	if label == "" {
-		label = "unknown"
-	}
-	return Agent{Pid: pid, Start: start, Label: label}
+	return fallbackWindows(pid, strings.TrimSpace(os.Getenv("AGENTBUS_AGENT")), processSnapshot(), processStart, windowsCommandLine)
 }
 
+func fallbackWindows(startPid int, envLabel string, processes map[int]winProcess, startFn func(int) string, cmdFn func(int) string) Agent {
+	pid := startPid
+	seen := map[int]bool{}
+	for depth := 0; depth < 16 && pid > 0; depth++ {
+		if seen[pid] {
+			break
+		}
+		seen[pid] = true
+		proc, ok := processes[pid]
+		if !ok {
+			break
+		}
+		comm := normalizedComm(proc.comm)
+		if skipComms[comm] {
+			pid = proc.ppid
+			continue
+		}
+		cmdline := strings.TrimSpace(cmdFn(pid))
+		if cmdline == "" {
+			cmdline = proc.comm
+		}
+		if comm == "agentbus" || agentbusWrapper(cmdline) {
+			pid = proc.ppid
+			continue
+		}
+		start := startFn(pid)
+		if envLabel != "" {
+			return Agent{Pid: pid, Start: start, Label: envLabel}
+		}
+		label := matchLabel(cmdline)
+		if label == "" {
+			label = matchLabel(proc.comm)
+		}
+		if comm == "agy" {
+			label = "antigravity"
+		}
+		if label == "" {
+			label = "unknown"
+		}
+		return Agent{Pid: pid, Start: start, Label: label}
+	}
+	return Agent{}
+}
+
+// windowsCommandLine reads a process's command line directly via Win32
+// NtQueryInformationProcess(ProcessCommandLineInformation) without spawning
+// external shells or flashing console windows.
 func windowsCommandLine(pid int) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	script := "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; " +
-		"Get-CimInstance Win32_Process -Filter 'ProcessId = " + strconv.Itoa(pid) +
-		"' | Select-Object -ExpandProperty CommandLine"
-	out, err := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script).Output()
+	if pid <= 0 {
+		return ""
+	}
+	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(strings.TrimPrefix(string(out), "\ufeff"))
+	defer windows.CloseHandle(handle)
+
+	wordSize := uint32(unsafe.Sizeof(uintptr(0)))
+	size := uint32(1024)
+	for attempt := 0; attempt < 4; attempt++ {
+		words := make([]uintptr, (size+wordSize-1)/wordSize)
+		bufBytes := uint32(len(words)) * wordSize
+		var retLen uint32
+		err := windows.NtQueryInformationProcess(
+			handle,
+			windows.ProcessCommandLineInformation,
+			unsafe.Pointer(&words[0]),
+			bufBytes,
+			&retLen,
+		)
+		if err == nil {
+			us := (*windows.NTUnicodeString)(unsafe.Pointer(&words[0]))
+			if us.Buffer == nil || us.Length == 0 {
+				runtime.KeepAlive(words)
+				return ""
+			}
+			// us.Length is in bytes; decode strictly within the allocated buffer.
+			n := int(us.Length / 2)
+			base := uintptr(unsafe.Pointer(&words[0]))
+			bufPtr := uintptr(unsafe.Pointer(us.Buffer))
+			end := base + uintptr(bufBytes)
+			if bufPtr < base || bufPtr >= end {
+				runtime.KeepAlive(words)
+				return ""
+			}
+			maxUnits := int((end - bufPtr) / 2)
+			if n > maxUnits {
+				n = maxUnits
+			}
+			if n <= 0 {
+				runtime.KeepAlive(words)
+				return ""
+			}
+			out := strings.TrimSpace(windows.UTF16ToString(unsafe.Slice(us.Buffer, n)))
+			runtime.KeepAlive(words)
+			return out
+		}
+		if err == windows.STATUS_INFO_LENGTH_MISMATCH || err == windows.STATUS_BUFFER_TOO_SMALL || err == windows.STATUS_BUFFER_OVERFLOW {
+			if retLen > size {
+				size = retLen
+			} else {
+				size *= 2
+			}
+			if size > 1<<20 {
+				return ""
+			}
+			continue
+		}
+		return ""
+	}
+	return ""
 }

@@ -1,6 +1,6 @@
 //go:build !linux && !windows
 
-// Package procinfo: non-Linux fallback (macOS/Windows without /proc).
+// Package procinfo: non-Linux/non-Windows fallback (macOS and other platforms without /proc).
 // Sessions fall back to TTL-based liveness and a best-effort identity from
 // the parent process. The label is derived from the process command line via
 // `ps`, so MCP clients on macOS still attribute tool calls to the right

@@ -49,7 +49,7 @@ func matchLabel(cmdline string) string {
 	}
 
 	// Pass 1: executable basename wins over directory paths and arguments.
-	bin := executableBase(strings.Trim(fields[0], "\"'"))
+	bin := executableBase(firstCommandArg(cl))
 	if bin == "agy" || stripScriptExt(bin) == "agy" {
 		return "antigravity"
 	}
@@ -101,6 +101,43 @@ func cmdlineTokens(fields []string) []string {
 	return tokens
 }
 
+func firstCommandArg(cmdline string) string {
+	s := strings.TrimSpace(cmdline)
+	if s == "" {
+		return ""
+	}
+	if s[0] == '"' || s[0] == '\'' {
+		quote := s[0]
+		if end := strings.IndexByte(s[1:], quote); end >= 0 {
+			return s[1 : 1+end]
+		}
+		return strings.Trim(s, "\"'")
+	}
+	// Handle unquoted Windows paths with spaces (e.g. C:\Program Files\...\app.exe --flag).
+	if len(s) >= 3 && s[0] >= 'a' && s[0] <= 'z' && s[1] == ':' && (s[2] == '\\' || s[2] == '/') {
+		for _, ext := range []string{".exe", ".cmd", ".bat", ".com", ".ps1"} {
+			search := s
+			offset := 0
+			for {
+				idx := strings.Index(search, ext)
+				if idx < 0 {
+					break
+				}
+				end := offset + idx + len(ext)
+				if end == len(s) || s[end] == ' ' || s[end] == '\t' {
+					return s[:end]
+				}
+				offset = end
+				search = s[offset:]
+			}
+		}
+	}
+	if fields := strings.Fields(s); len(fields) > 0 {
+		return strings.Trim(fields[0], "\"'")
+	}
+	return s
+}
+
 func executableBase(name string) string {
 	name = strings.ReplaceAll(name, "\\", "/")
 	return filepath.Base(name)
@@ -110,7 +147,7 @@ func agentbusWrapper(cmdline string) bool {
 	for _, arg := range strings.Fields(cmdline) {
 		arg = strings.ToLower(strings.Trim(arg, "\"'"))
 		arg = strings.ReplaceAll(arg, "\\", "/")
-		for _, suffix := range []string{"agentbus", "agentbus.exe", "agentbus.js", "agentbus.cmd"} {
+		for _, suffix := range []string{"agentbus", "agentbus.exe", "agentbus.js", "agentbus.cmd", "agentbus.bat", "agentbus.ps1"} {
 			if arg == suffix || strings.HasSuffix(arg, "/"+suffix) {
 				return true
 			}

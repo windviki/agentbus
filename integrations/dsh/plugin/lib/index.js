@@ -90,11 +90,13 @@ const BIN = process.env.AGENTBUS_BIN || 'agentbus'
 const HOME = process.env.AGENTBUS_HOME || ''
 
 export function resolveCliCommand(bin) {
-  if (process.platform !== 'win32' || /\.exe$/i.test(bin)) return { file: bin, args: [] }
+  if (process.platform !== 'win32') return { file: bin, args: [] }
+  if (/\.exe$/i.test(bin)) return { file: bin, args: [] }
+  if (/\.[cm]?js$/i.test(bin)) return { file: process.execPath, args: [bin] }
   const locations = []
   if (bin === 'agentbus') {
     try {
-      locations.push(...execFileSync('where.exe', ['agentbus'], { encoding: 'utf8' })
+      locations.push(...execFileSync('where.exe', ['agentbus'], { encoding: 'utf8', windowsHide: true })
         .split(/\r?\n/).map((line) => line.trim()).filter(Boolean))
     } catch {
       return { file: bin, args: [] }
@@ -103,11 +105,24 @@ export function resolveCliCommand(bin) {
     locations.push(bin)
   }
   for (const location of locations) {
+    if (/\.exe$/i.test(location)) return { file: location, args: [] }
+    if (/\.[cm]?js$/i.test(location)) return { file: process.execPath, args: [location] }
     const modules = join(dirname(location), 'node_modules', '@aixyzstudio')
     const native = join(modules, `agentbus-cli-win32-${process.arch}`, 'bin', 'agentbus.exe')
     if (existsSync(native)) return { file: native, args: [] }
+    const nestedNative = join(
+      modules, 'agentbus-cli', 'node_modules', '@aixyzstudio',
+      `agentbus-cli-win32-${process.arch}`, 'bin', 'agentbus.exe',
+    )
+    if (existsSync(nestedNative)) return { file: nestedNative, args: [] }
     const launcher = join(modules, 'agentbus-cli', 'bin', 'agentbus.js')
     if (existsSync(launcher)) return { file: process.execPath, args: [launcher] }
+    if (/\.(cmd|bat)$/i.test(location)) {
+      return { file: process.env.ComSpec || 'cmd.exe', args: ['/d', '/c', location] }
+    }
+  }
+  if (/\.(cmd|bat)$/i.test(bin)) {
+    return { file: process.env.ComSpec || 'cmd.exe', args: ['/d', '/c', bin] }
   }
   return { file: bin, args: [] }
 }
@@ -154,6 +169,7 @@ function runCli(args, agent, { input, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
       child = spawn(cliCommand.file, [...cliCommand.args, ...args], {
         env: envFor(agent),
         stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
       })
     } catch (error) {
       resolve({ code: -1, stdout: '', stderr: String(error) })

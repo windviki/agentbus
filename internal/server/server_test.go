@@ -85,8 +85,11 @@ func TestDispatchCarriesTurnState(t *testing.T) {
 }
 
 func TestVersionAndParseBuildVersion(t *testing.T) {
-	if Version != "0.4.0" {
-		t.Fatalf("Version = %q, want 0.4.0", Version)
+	if Version != defaultVersion {
+		t.Fatalf("Version = %q, want %s", Version, defaultVersion)
+	}
+	if defaultVersion != "0.4.1" {
+		t.Fatalf("defaultVersion = %q, want 0.4.1", defaultVersion)
 	}
 	cases := map[string]string{
 		"v0.4.0":                               "0.4.0",
