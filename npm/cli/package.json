@@ -1,6 +1,6 @@
 {
   "name": "@aixyzstudio/agentbus-cli",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Real-time local message bus for concurrent AI agent sessions: presence, peer messaging and coordination across Claude Code, ZCode, Kimi Code, DSH, Codex and Antigravity.",
   "keywords": [
     "ai-agents",
@@ -44,11 +44,11 @@
     "node": ">=18"
   },
   "optionalDependencies": {
-    "@aixyzstudio/agentbus-cli-linux-x64": "0.4.1",
-    "@aixyzstudio/agentbus-cli-linux-arm64": "0.4.1",
-    "@aixyzstudio/agentbus-cli-darwin-x64": "0.4.1",
-    "@aixyzstudio/agentbus-cli-darwin-arm64": "0.4.1",
-    "@aixyzstudio/agentbus-cli-win32-x64": "0.4.1",
-    "@aixyzstudio/agentbus-cli-win32-arm64": "0.4.1"
+    "@aixyzstudio/agentbus-cli-linux-x64": "0.5.0",
+    "@aixyzstudio/agentbus-cli-linux-arm64": "0.5.0",
+    "@aixyzstudio/agentbus-cli-darwin-x64": "0.5.0",
+    "@aixyzstudio/agentbus-cli-darwin-arm64": "0.5.0",
+    "@aixyzstudio/agentbus-cli-win32-x64": "0.5.0",
+    "@aixyzstudio/agentbus-cli-win32-arm64": "0.5.0"
   }
 }

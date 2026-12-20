@@ -9,7 +9,7 @@
       "name": "agentbus",
       "source": "./plugin",
       "description": "Coordinate concurrent AI agent sessions with native inbox push, lifecycle-hook fallback, presence and delivery receipts — zero token cost while idle.",
-      "version": "0.4.1",
+      "version": "0.5.0",
       "category": "productivity"
     }
   ]

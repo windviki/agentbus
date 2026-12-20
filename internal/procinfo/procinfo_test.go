@@ -44,14 +44,14 @@ func TestAgentbusWrapperWindowsVariants(t *testing.T) {
 		`C:\Users\Alice\AppData\Roaming\npm\agentbus.bat hook`:                                                     true,
 		`pwsh -File C:\Users\Alice\AppData\Roaming\npm\agentbus.ps1 hook`:                                          true,
 		`pwsh -ExecutionPolicy Bypass -File "C:\Program Files\agentbus\agentbus.ps1" hook`:                         true,
-		`cmd.exe /d /c agentbus mcp`:                                                                               true,
-		`cmd.exe /d /c "C:\Users\Alice\AppData\Local\Programs\agentbus\bin\agentbus.exe" hook`:                     true,
-		`env FOO=bar /tmp/prefix/bin/agentbus register --session sid:a`:                                            true,
-		`node /opt/dsh/cli.js --cwd G:\projects\agentbus`:                                                          false,
-		`claude --cwd G:\projects\agentbus`:                                                                        false,
-		`codex -C /home/user/agentbus`:                                                                             false,
-		`language_server_windows_x64.exe --workspace G:\projects\agentbus`:                                         false,
-		`node "C:\Users\Alice\project\agentbus-test.js"`:                                                           false,
+		`cmd.exe /d /c agentbus mcp`: true,
+		`cmd.exe /d /c "C:\Users\Alice\AppData\Local\Programs\agentbus\bin\agentbus.exe" hook`: true,
+		`env FOO=bar /tmp/prefix/bin/agentbus register --session sid:a`:                        true,
+		`node /opt/dsh/cli.js --cwd G:\projects\agentbus`:                                      false,
+		`claude --cwd G:\projects\agentbus`:                                                    false,
+		`codex -C /home/user/agentbus`:                                                         false,
+		`language_server_windows_x64.exe --workspace G:\projects\agentbus`:                     false,
+		`node "C:\Users\Alice\project\agentbus-test.js"`:                                       false,
 	}
 	for cmdline, want := range cases {
 		if got := agentbusWrapper(cmdline); got != want {

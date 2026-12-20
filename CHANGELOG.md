@@ -6,6 +6,8 @@ All notable user-visible changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-20
+
 ### Added
 
 - Native Windows x64/arm64 support: per-user named-pipe IPC, detached daemon
@@ -25,6 +27,17 @@ All notable user-visible changes are documented here. The format follows
   entries take precedence over Go's implicit-current-directory `exec.ErrDot`.
 - DSH debug logging uses the OS temporary directory, and shell/Node test and
   release scripts handle Git Bash ↔ native Windows path conversion.
+- Agentbus wrapper detection handles nested shell/runtime arguments without
+  mistaking another agent's `agentbus` workspace path for the wrapped command.
+- Daemon shutdown releases the web listener and background workers; Windows
+  upgrades stop a running daemon before replacing its executable, and user
+  PATH updates preserve the registry value type and notify new shells.
+- MCP broadcasts expose the `global` option and skipped-recipient count, and
+  delivery receipts have stable ordering and clean formatting.
+- Setup quotes hook executables portably, recognizes additional Antigravity
+  executables, and writes fresh Kimi configs without a leading blank line.
+  Peer idle counts include same-repository worktrees, and log timestamps show
+  seconds correctly.
 
 ## [0.4.1] - 2026-12-17
 
