@@ -248,11 +248,11 @@ func dispatchTestBus(b *bus.Bus, r *proto.Request) proto.Response {
 		if from == "" {
 			from = "user"
 		}
-		m, n, dup, err := b.Send(from, r.To, r.Body, r.Kind, r.ReplyTo)
+		m, n, skipped, dup, err := b.SendScoped(from, r.To, r.Body, r.Kind, r.ReplyTo, r.Repo, r.Global)
 		if err != nil {
 			return proto.Response{Error: err.Error()}
 		}
-		resp.MsgID, resp.Recipients, resp.Dup = m.ID, n, dup
+		resp.MsgID, resp.Recipients, resp.Skipped, resp.Dup = m.ID, n, skipped, dup
 	case "ask":
 		name, ok := b.NameOf(r.ID)
 		if !ok {
@@ -422,6 +422,9 @@ func TestToolsListAndJSONRPC(t *testing.T) {
 	sendProps, _ := byName["agentbus_send"].InputSchema["properties"].(map[string]any)
 	if _, ok := sendProps["reply_to"]; !ok {
 		t.Errorf("agentbus_send schema missing reply_to property: %+v", sendProps)
+	}
+	if _, ok := sendProps["global"]; !ok {
+		t.Errorf("agentbus_send schema missing global property: %+v", sendProps)
 	}
 }
 
@@ -647,6 +650,76 @@ func TestMCPToolDispatchAndLeaveOnEOF(t *testing.T) {
 		t.Fatal("session sid:mcp-agy-conv should have left the bus")
 	}
 	_ = fmt.Sprint(charlie.Name)
+}
+
+func TestMCPSendScopedGlobalAndSortedReceipts(t *testing.T) {
+	home, b := startTestBusServer(t)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := gitRepo(cwd)
+
+	alice, _, err := b.Register("sid:alice", "alice", "claude-code", cwd, "main", 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.SetRepo(alice.ID, repo)
+
+	zoe, _, err := b.Register("sid:zoe", "zoe", "codex", "/tmp/other-repo", "main", 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.SetRepo(zoe.ID, "/tmp/other-repo/.git")
+
+	r := &runner{
+		home:   home,
+		getenv: envLookup(map[string]string{"AGENTBUS_SESSION_ID": "sender-1"}),
+		detect: func() procinfo.Agent { return procinfo.Agent{} },
+		getpid: func() int { return 5555 },
+		getwd:  func() (string, error) { return cwd, nil },
+	}
+
+	// Default broadcast is repo-scoped: reaches alice, skips zoe.
+	text, isErr := r.callTool(mustMarshal(t, map[string]any{
+		"name":      "agentbus_send",
+		"arguments": map[string]any{"to": "all", "body": "repo notice", "kind": "notice"},
+	}))
+	if isErr || !strings.Contains(text, "1 recipient(s)") || !strings.Contains(text, "1 in other repos skipped; pass global=true") {
+		t.Fatalf("scoped broadcast = (%q, %v)", text, isErr)
+	}
+
+	// Global broadcast reaches both alice and zoe.
+	text, isErr = r.callTool(mustMarshal(t, map[string]any{
+		"name":      "agentbus_send",
+		"arguments": map[string]any{"to": "all", "body": "global notice", "kind": "notice", "global": true},
+	}))
+	if isErr || !strings.Contains(text, "2 recipient(s)") || strings.Contains(text, "skipped") {
+		t.Fatalf("global broadcast = (%q, %v)", text, isErr)
+	}
+
+	msgs, _, err := b.Poll(alice.ID, true, 0)
+	if err != nil || len(msgs) != 2 {
+		t.Fatalf("alice msgs = (%+v, %v)", msgs, err)
+	}
+	globalMsgID := msgs[1].ID
+
+	// Receipt lines are sorted alphabetically (alice before zoe) and omit empty ().
+	text, isErr = r.callTool(mustMarshal(t, map[string]any{
+		"name":      "agentbus_receipt",
+		"arguments": map[string]any{"message_id": globalMsgID},
+	}))
+	if isErr {
+		t.Fatalf("agentbus_receipt error: %s", text)
+	}
+	aliceIdx := strings.Index(text, "alice: accepted (hook)")
+	zoeIdx := strings.Index(text, "zoe: queued\n")
+	if aliceIdx < 0 || zoeIdx < 0 || aliceIdx > zoeIdx {
+		t.Fatalf("receipt output not sorted or formatted cleanly:\n%s", text)
+	}
+	if strings.Contains(text, "()") {
+		t.Fatalf("receipt output must not contain empty (): %q", text)
+	}
 }
 
 func mustMarshal(t *testing.T, v any) json.RawMessage {

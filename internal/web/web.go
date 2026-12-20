@@ -40,8 +40,16 @@ type server struct {
 // AGENTBUS_WEB=0; port via AGENTBUS_WEB_PORT (default 8787); bearer token via
 // AGENTBUS_WEB_TOKEN.
 func Start(b *bus.Bus, version string, started time.Time, onChange func()) string {
+	addr, _ := StartWithShutdown(b, version, started, onChange)
+	return addr
+}
+
+// StartWithShutdown launches the dashboard/A2A listener on 127.0.0.1 and
+// returns its bound address along with a shutdown function that closes the
+// HTTP listener cleanly.
+func StartWithShutdown(b *bus.Bus, version string, started time.Time, onChange func()) (string, func()) {
 	if os.Getenv("AGENTBUS_WEB") == "0" {
-		return ""
+		return "", func() {}
 	}
 	port := os.Getenv("AGENTBUS_WEB_PORT")
 	if port == "" {
@@ -51,7 +59,7 @@ func Start(b *bus.Bus, version string, started time.Time, onChange func()) strin
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		log.Printf("[agentbus] web disabled: %v", err)
-		return ""
+		return "", func() {}
 	}
 	s := &server{b: b, version: version, started: started, token: os.Getenv("AGENTBUS_WEB_TOKEN"), baseURL: "http://" + addr, onChange: onChange}
 	httpSrv := &http.Server{
@@ -62,7 +70,7 @@ func Start(b *bus.Bus, version string, started time.Time, onChange func()) strin
 		IdleTimeout:       60 * time.Second,
 	}
 	go func() { _ = httpSrv.Serve(ln) }()
-	return addr
+	return addr, func() { _ = httpSrv.Close() }
 }
 
 func (s *server) handler() http.Handler {

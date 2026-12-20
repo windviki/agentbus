@@ -161,8 +161,20 @@ func Run(home string) error {
 	_ = os.Chmod(sock, 0o600)
 	pidFile := filepath.Join(home, "daemon.pid")
 	_ = os.WriteFile(pidFile, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600)
+	stopCh := make(chan struct{})
+
+	// Web dashboard + A2A boundary on loopback (disable: AGENTBUS_WEB=0).
+	var webClose func()
+	s.webAddr, webClose = web.StartWithShutdown(s.b, Version, s.started, func() {
+		s.save()
+		s.triggerFlush()
+	})
 	s.stop = func() {
 		s.stopOnce.Do(func() {
+			close(stopCh)
+			if webClose != nil {
+				webClose()
+			}
 			s.saveNow()
 			_ = ln.Close()
 			_ = localconn.Cleanup(home)
@@ -170,37 +182,45 @@ func Run(home string) error {
 		})
 	}
 
-	// Web dashboard + A2A boundary on loopback (disable: AGENTBUS_WEB=0).
-	s.webAddr = web.Start(s.b, Version, s.started, func() {
-		s.save()
-		s.triggerFlush()
-	})
-
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sig)
 	go func() {
-		<-sig
-		s.stop()
-		if lockFile != nil {
-			_ = lockFile.Close()
+		select {
+		case <-sig:
+			s.stop()
+			if lockFile != nil {
+				_ = lockFile.Close()
+			}
+			os.Exit(0)
+		case <-stopCh:
 		}
-		os.Exit(0)
 	}()
 	go func() {
 		t := time.NewTicker(20 * time.Second)
 		defer t.Stop()
-		for range t.C {
-			s.b.Reap()
-			s.pruneRetryAt()
-			s.saveNow()
+		for {
+			select {
+			case <-t.C:
+				s.b.Reap()
+				s.pruneRetryAt()
+				s.saveNow()
+			case <-stopCh:
+				return
+			}
 		}
 	}()
 	go func() {
 		t := time.NewTicker(1 * time.Second)
 		defer t.Stop()
-		for range t.C {
-			if len(s.b.PendingNative()) > 0 {
-				s.triggerFlush()
+		for {
+			select {
+			case <-t.C:
+				if len(s.b.PendingNative()) > 0 {
+					s.triggerFlush()
+				}
+			case <-stopCh:
+				return
 			}
 		}
 	}()

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -378,6 +379,43 @@ func TestKimiUninstallRemovesCreatedFiles(t *testing.T) {
 	}
 	if fileExists(filepath.Join(home, ".kimi-code", "AGENTS.md")) {
 		t.Fatal("uninstall left an empty AGENTS.md")
+	}
+}
+
+func TestQuoteHookExeAndFreshKimiConfig(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		exe := `C:\Program Files\agentbus\agentbus.exe`
+		want := `"C:\Program Files\agentbus\agentbus.exe"`
+		if got := quoteHookExe(exe); got != want {
+			t.Fatalf("quoteHookExe(%q) = %q, want %q", exe, got, want)
+		}
+	} else {
+		exe := `/opt/my "tools"\agentbus`
+		want := `"/opt/my \"tools\"\\agentbus"`
+		if got := quoteHookExe(exe); got != want {
+			t.Fatalf("quoteHookExe(%q) = %q, want %q", exe, got, want)
+		}
+	}
+
+	home := testHome(t)
+	dir := filepath.Join(home, ".kimi-code")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	spec := discoverAgents(home)[2]
+	if a := wireKimi(spec, home, true); a.Warning != "" || !a.Changed {
+		t.Fatalf("wireKimi fresh failed: %+v", a)
+	}
+	cfgPath := filepath.Join(dir, "config.toml")
+	data, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(data), "# >>> agentbus") {
+		t.Fatalf("fresh config.toml should start immediately with managed header, got:\n%q", string(data))
+	}
+	if a := wireKimi(spec, home, true); a.Changed {
+		t.Fatalf("second wireKimi on fresh config should be idempotent: %+v", a)
 	}
 }
 

@@ -143,17 +143,205 @@ func executableBase(name string) string {
 	return filepath.Base(name)
 }
 
-func agentbusWrapper(cmdline string) bool {
-	for _, arg := range strings.Fields(cmdline) {
-		arg = strings.ToLower(strings.Trim(arg, "\"'"))
-		arg = strings.ReplaceAll(arg, "\\", "/")
-		for _, suffix := range []string{"agentbus", "agentbus.exe", "agentbus.js", "agentbus.cmd", "agentbus.bat", "agentbus.ps1"} {
-			if arg == suffix || strings.HasSuffix(arg, "/"+suffix) {
-				return true
+var wrapperHosts = map[string]bool{
+	"node": true, "nodejs": true, "bun": true, "deno": true,
+	"pwsh": true, "powershell": true, "cmd": true,
+	"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true,
+	"env": true, "timeout": true, "nice": true, "nohup": true,
+	"setsid": true, "sudo": true, "doas": true,
+}
+
+func isAgentbusExecutable(base string) bool {
+	switch base {
+	case "agentbus", "agentbus.exe", "agentbus.js", "agentbus.cmd", "agentbus.bat", "agentbus.ps1":
+		return true
+	}
+	return false
+}
+
+func stripWrapperExt(base string) string {
+	for _, ext := range []string{".exe", ".cmd", ".bat", ".com"} {
+		base = strings.TrimSuffix(base, ext)
+	}
+	return base
+}
+
+func splitCommandTokens(s string) []string {
+	var tokens []string
+	i := 0
+	for i < len(s) {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		var b strings.Builder
+		for i < len(s) && s[i] != ' ' && s[i] != '\t' {
+			if s[i] == '"' || s[i] == '\'' {
+				q := s[i]
+				i++
+				for i < len(s) && s[i] != q {
+					b.WriteByte(s[i])
+					i++
+				}
+				if i < len(s) {
+					i++
+				}
+				continue
 			}
+			b.WriteByte(s[i])
+			i++
+		}
+		if b.Len() > 0 {
+			tokens = append(tokens, b.String())
+		}
+	}
+	return tokens
+}
+
+func trimFirstCommandArg(cl, first string) string {
+	s := strings.TrimSpace(cl)
+	if s == "" || first == "" {
+		return ""
+	}
+	if s[0] == '"' || s[0] == '\'' {
+		quote := s[0]
+		if end := strings.IndexByte(s[1:], quote); end >= 0 {
+			return strings.TrimSpace(s[end+2:])
+		}
+		return ""
+	}
+	if strings.HasPrefix(s, first) {
+		return strings.TrimSpace(s[len(first):])
+	}
+	return ""
+}
+
+func runtimeFlagTakesValue(host, flag string) bool {
+	switch host {
+	case "pwsh", "powershell":
+		switch flag {
+		case "-executionpolicy", "-ep", "-inputformat", "-outputformat", "-windowstyle", "-configurationname", "-workingdirectory":
+			return true
+		}
+	case "node", "nodejs":
+		switch flag {
+		case "-r", "--require", "--import", "--conditions", "-c", "--loader", "--experimental-loader", "--env-file":
+			return true
+		}
+	case "bash", "sh", "zsh", "dash", "ksh":
+		switch flag {
+		case "-o", "+o":
+			return true
+		}
+	case "env":
+		switch flag {
+		case "-u", "--unset", "-c", "--chdir", "-s", "--split-string":
+			return true
+		}
+	case "timeout":
+		switch flag {
+		case "-k", "--kill-after", "-s", "--signal":
+			return true
+		}
+	case "nice":
+		switch flag {
+		case "-n", "--adjustment":
+			return true
+		}
+	case "sudo":
+		switch flag {
+		case "-u", "-g", "-c", "-p", "-h", "-r", "-t":
+			return true
+		}
+	case "doas":
+		switch flag {
+		case "-u", "-c":
+			return true
 		}
 	}
 	return false
+}
+
+func agentbusWrapper(cmdline string) bool {
+	cl := strings.ToLower(strings.TrimSpace(cmdline))
+	if cl == "" {
+		return false
+	}
+	first := firstCommandArg(cl)
+	base := executableBase(first)
+	if isAgentbusExecutable(base) {
+		return true
+	}
+	host := stripWrapperExt(base)
+	if !wrapperHosts[host] {
+		return false
+	}
+	rest := trimFirstCommandArg(cl, first)
+	if rest == "" {
+		return false
+	}
+	tokens := splitCommandTokens(rest)
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
+		if host == "env" && strings.Contains(tok, "=") && !strings.HasPrefix(tok, "-") {
+			continue
+		}
+		if host == "cmd" && strings.HasPrefix(tok, "/") {
+			continue
+		}
+		if host == "pwsh" || host == "powershell" {
+			if tok == "-file" || tok == "-f" {
+				if i+1 < len(tokens) {
+					return isAgentbusExecutable(executableBase(tokens[i+1]))
+				}
+				return false
+			}
+			if tok == "-command" || tok == "-c" {
+				if i+1 < len(tokens) {
+					return agentbusWrapper(strings.Join(tokens[i+1:], " "))
+				}
+				return false
+			}
+		}
+		if strings.HasPrefix(tok, "-") && tok != "-" {
+			if runtimeFlagTakesValue(host, tok) && i+1 < len(tokens) {
+				i++
+			}
+			continue
+		}
+		if host == "timeout" {
+			// Skip the duration positional argument before the wrapped command.
+			if isDurationToken(tok) {
+				continue
+			}
+		}
+		if isNestedWrapper := wrapperHosts[stripWrapperExt(executableBase(tok))]; isNestedWrapper && i+1 < len(tokens) {
+			return agentbusWrapper(strings.Join(tokens[i:], " "))
+		}
+		return isAgentbusExecutable(executableBase(tok))
+	}
+	return false
+}
+
+func isDurationToken(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	hasDigit := false
+	for i := 0; i < len(tok); i++ {
+		c := tok[i]
+		if c >= '0' && c <= '9' || c == '.' {
+			hasDigit = true
+			continue
+		}
+		if (c == 's' || c == 'm' || c == 'h' || c == 'd') && i == len(tok)-1 && hasDigit {
+			return true
+		}
+		return false
+	}
+	return hasDigit
 }
 
 func stripScriptExt(name string) string {

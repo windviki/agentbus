@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -11,8 +12,10 @@ import (
 	"time"
 
 	"github.com/windviki/agentbus/internal/bus"
+	"github.com/windviki/agentbus/internal/client"
 	"github.com/windviki/agentbus/internal/localconn"
 	"github.com/windviki/agentbus/internal/proto"
+	"github.com/windviki/agentbus/internal/web"
 )
 
 // newTestServer builds the dispatch surface without a socket or state file
@@ -318,4 +321,55 @@ func TestDaemonLockAndRetryEviction(t *testing.T) {
 	if !hasA || hasGone {
 		t.Fatalf("pruneRetryAt: hasA=%v hasGone=%v", hasA, hasGone)
 	}
+}
+
+func TestServerRunShutdownReleasesWebListener(t *testing.T) {
+	// Pick an ephemeral free port for the web listener.
+	probeLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := probeLn.Addr().(*net.TCPAddr).Port
+	_ = probeLn.Close()
+
+	t.Setenv("AGENTBUS_WEB", "1")
+	t.Setenv("AGENTBUS_WEB_PORT", fmt.Sprintf("%d", port))
+
+	home := t.TempDir()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- Run(home)
+	}()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for !client.Alive(home) && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !client.Alive(home) {
+		t.Fatal("server did not start listening")
+	}
+	if !web.ServeHTTPCheck() {
+		t.Fatalf("web listener not reachable on port %d", port)
+	}
+
+	resp, err := client.Call(home, false, proto.Request{Op: "shutdown"})
+	if err != nil || !resp.Ok {
+		t.Fatalf("shutdown RPC failed: resp=%+v err=%v", resp, err)
+	}
+
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("Run returned error on shutdown: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run did not exit after shutdown")
+	}
+
+	// Port must be released immediately after Run returns.
+	rebind, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatalf("web port %d was not released after shutdown: %v", port, err)
+	}
+	_ = rebind.Close()
 }

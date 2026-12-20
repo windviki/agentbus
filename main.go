@@ -1475,7 +1475,7 @@ func cmdPeers(args []string) int {
 	}
 	hidden := 0
 	if !*all {
-		hidden = len(same) - len(bus.WorkingOnly(same))
+		hidden = (len(same) - len(bus.WorkingOnly(same))) + (len(sameRepo) - len(bus.WorkingOnly(sameRepo)))
 		same = bus.WorkingOnly(same)
 		sameRepo = bus.WorkingOnly(sameRepo)
 		other = bus.WorkingOnly(other)
@@ -1934,6 +1934,10 @@ func cmdLeave(args []string) int {
 	return 0
 }
 
+func formatLogTime(ts int64) string {
+	return time.Unix(ts, 0).Format("01-02 15:04:05")
+}
+
 func cmdLog(args []string) int {
 	fs := newFlagSet("log")
 	n := fs.Int("n", 20, "number of messages")
@@ -1952,7 +1956,7 @@ func cmdLog(args []string) int {
 		return 0
 	}
 	for _, m := range resp.Recent {
-		fmt.Printf("%s %s\n", time.Unix(m.Ts, 0).Format("01-02 15:04:04"), msgCompact(m))
+		fmt.Printf("%s %s\n", formatLogTime(m.Ts), msgCompact(m))
 	}
 	return 0
 }
@@ -2244,7 +2248,7 @@ func agentbusBinaryName() string {
 
 func agentbusCommandNames() []string {
 	if runtime.GOOS == "windows" {
-		return []string{"agentbus.exe", "agentbus.cmd", "agentbus.bat", "agentbus"}
+		return []string{"agentbus.exe", "agentbus.cmd", "agentbus.bat"}
 	}
 	return []string{"agentbus"}
 }
@@ -2268,7 +2272,7 @@ func binaryVersion(bin string) string {
 		if comspec == "" {
 			comspec = "cmd.exe"
 		}
-		cmd = exec.CommandContext(ctx, comspec, "/c", bin, "version")
+		cmd = exec.CommandContext(ctx, comspec, "/d", "/c", bin, "version")
 	} else {
 		cmd = exec.CommandContext(ctx, bin, "version")
 	}

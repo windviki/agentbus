@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -82,6 +83,7 @@ var tools = []toolDef{
 				"body":     map[string]any{"type": "string"},
 				"kind":     map[string]any{"type": "string", "enum": []string{"chat", "request", "reply", "notice", "urgent"}},
 				"reply_to": map[string]any{"type": "string", "description": "optional messageId this message replies to"},
+				"global":   map[string]any{"type": "boolean", "description": "broadcast across all repos (default for to=\"all\" is same repo)"},
 			},
 			"required": []string{"to", "body"},
 		},
@@ -584,8 +586,9 @@ func (r *runner) callTool(params json.RawMessage) (string, bool) {
 		if replyTo == "" {
 			replyTo = str("replyTo")
 		}
+		global, _ := args["global"].(bool)
 		resp, err := client.Call(r.home, true, proto.Request{
-			Op: "send", ID: key, To: str("to"), Body: str("body"), Kind: str("kind"), ReplyTo: replyTo,
+			Op: "send", ID: key, To: str("to"), Body: str("body"), Kind: str("kind"), ReplyTo: replyTo, Global: global,
 		})
 		if err != nil {
 			return err.Error(), true
@@ -596,7 +599,11 @@ func (r *runner) callTool(params json.RawMessage) (string, bool) {
 		if resp.Dup {
 			return "duplicate suppressed (identical message sent moments ago)", false
 		}
-		return fmt.Sprintf("message %s queued for '%s' (%d recipient(s)); inspect acceptance with agentbus_receipt", resp.MsgID, str("to"), resp.Recipients), false
+		skipNote := ""
+		if resp.Skipped > 0 {
+			skipNote = fmt.Sprintf(" (%d in other repos skipped; pass global=true to include)", resp.Skipped)
+		}
+		return fmt.Sprintf("message %s queued for '%s' (%d recipient(s))%s; inspect acceptance with agentbus_receipt", resp.MsgID, str("to"), resp.Recipients, skipNote), false
 
 	case "agentbus_ask":
 		key, err := r.sessionID()
@@ -679,9 +686,19 @@ func (r *runner) callTool(params json.RawMessage) (string, bool) {
 		if len(resp.Receipts) == 0 {
 			return "no delivery receipt for " + str("message_id"), true
 		}
+		names := make([]string, 0, len(resp.Receipts))
+		for name := range resp.Receipts {
+			names = append(names, name)
+		}
+		sort.Strings(names)
 		var b strings.Builder
-		for name, r := range resp.Receipts {
-			fmt.Fprintf(&b, "%s: %s (%s)", name, r.State, r.Driver)
+		for _, name := range names {
+			r := resp.Receipts[name]
+			if r.Driver != "" {
+				fmt.Fprintf(&b, "%s: %s (%s)", name, r.State, r.Driver)
+			} else {
+				fmt.Fprintf(&b, "%s: %s", name, r.State)
+			}
 			if r.Error != "" {
 				b.WriteString(" — " + r.Error)
 			}

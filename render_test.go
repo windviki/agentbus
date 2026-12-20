@@ -127,3 +127,10 @@ func TestCompactRefresherAndOverlapWarning(t *testing.T) {
 		t.Fatalf("primerText should list Antigravity and Codex:\n%s", primer)
 	}
 }
+
+func TestFormatLogTimeUsesSecondsNotRepeatedMinutes(t *testing.T) {
+	ts := time.Date(2026, 12, 20, 9, 34, 56, 0, time.Local).Unix()
+	if got := formatLogTime(ts); got != "12-20 09:34:56" {
+		t.Fatalf("formatLogTime = %q, want 12-20 09:34:56", got)
+	}
+}

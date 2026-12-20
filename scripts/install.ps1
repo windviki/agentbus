@@ -31,6 +31,45 @@ function Test-DirInPath([string]$PathValue, [string]$Dir) {
     return $false
 }
 
+function Add-UserPathEntry([string]$Dir) {
+    $envKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+    if (-not $envKey) {
+        throw 'Unable to open HKCU\Environment for writing.'
+    }
+    try {
+        $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+        $rawPath = ''
+        if ($envKey.GetValueNames() -contains 'Path') {
+            $kind = $envKey.GetValueKind('Path')
+            $rawPath = [string]$envKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        }
+        $entries = @($rawPath -split ';' | Where-Object { $_ })
+        $newPath = (@($entries) + $Dir) -join ';'
+        $envKey.SetValue('Path', $newPath, $kind)
+    } finally {
+        $envKey.Dispose()
+    }
+    try {
+        if (-not ('Agentbus.NativeMethods' -as [type])) {
+            Add-Type -Namespace Agentbus -Name NativeMethods -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern System.IntPtr SendMessageTimeout(
+    System.IntPtr hWnd,
+    uint Msg,
+    System.UIntPtr wParam,
+    string lParam,
+    uint fuFlags,
+    uint uTimeout,
+    out System.UIntPtr lpdwResult);
+'@ | Out-Null
+        }
+        [UIntPtr]$result = [UIntPtr]::Zero
+        [void][Agentbus.NativeMethods]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [UIntPtr]::Zero, 'Environment', 0x0002, 5000, [ref]$result)
+    } catch {
+        # Best-effort broadcast; new shells still read the updated registry value.
+    }
+}
+
 $Root = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 if (-not (Test-Path (Join-Path $Root 'go.mod'))) {
     throw 'Run this installer from an agentbus source checkout.'
@@ -105,15 +144,21 @@ try {
         }
         Write-Log "   installed: $Exe $(& $Exe version)"
 
+        if (-not $Restart) {
+            & $Exe status *> $null
+            if ($LASTEXITCODE -eq 0) {
+                & $Exe stop *> $null
+                $Restart = $true
+            }
+        }
+
         if ($Restart) {
             Write-Log "   restarted: stopped running daemon (will auto-start v$Version on next use)"
         }
 
         if (-not $NoPath) {
-            $entries = @($UserPathBefore -split ';' | Where-Object { $_ })
             if (-not $WasInUserPath) {
-                $newPath = (@($entries) + $BinDir) -join ';'
-                [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
+                Add-UserPathEntry $BinDir
                 $AddedToUserPath = $true
                 Write-Log "   PATH: added $BinDir to the user environment"
             }

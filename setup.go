@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -93,7 +94,7 @@ func discoverAgents(home string) []agentSpec {
 			ID: "antigravity", Name: "Antigravity", Method: "native plugin",
 			Dir:    join(".gemini", "antigravity-cli"),
 			Dirs:   []string{join(".gemini", "antigravity"), join(".gemini", "antigravity-ide")},
-			Bins:   []string{"agy"},
+			Bins:   []string{"agy", "antigravity", "antigravity-ide"},
 			Config: join(".gemini", "config", "plugins", "agentbus", "hooks.json"),
 		},
 	}
@@ -1124,6 +1125,14 @@ func kimiBlock() string {
 	return b.String()
 }
 
+func quoteHookExe(exe string) string {
+	if runtime.GOOS == "windows" {
+		return `"` + exe + `"`
+	}
+	replacer := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+	return `"` + replacer.Replace(exe) + `"`
+}
+
 func agentbusCommand() string {
 	if _, err := lookPathAgentbus(); err == nil {
 		return "agentbus hook"
@@ -1132,7 +1141,7 @@ func agentbusCommand() string {
 		// Quote the path: hook commands go through a shell, so a path with
 		// spaces must stay one word. TOML/JSON escaping is applied by the
 		// caller's %q.
-		return fmt.Sprintf("%q hook", exe)
+		return quoteHookExe(exe) + " hook"
 	}
 	return "agentbus hook"
 }
@@ -1157,7 +1166,11 @@ func stripKimiBlock(text string) (string, bool) {
 		}
 		out = append(out, lines[i])
 	}
-	return strings.TrimRight(strings.Join(out, "\n"), "\n") + "\n", found
+	joined := strings.Join(out, "\n")
+	if strings.TrimSpace(joined) == "" {
+		return "", found
+	}
+	return strings.TrimRight(joined, "\n") + "\n", found
 }
 
 // stripLooseKimiHooks removes [[hooks]] tables that run the agentbus hook but
