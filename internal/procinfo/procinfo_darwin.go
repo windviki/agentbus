@@ -226,7 +226,7 @@ func parseProcArgs2(buf []byte) (execPath, cmdline string) {
 		pos++
 	}
 	var args []string
-	for len(args) < argc && pos < len(rest) {
+	for i := 0; i < argc && pos < len(rest); i++ {
 		next := bytes.IndexByte(rest[pos:], 0)
 		var tok string
 		if next < 0 {
@@ -253,5 +253,11 @@ func formatDarwinArg(tok string) string {
 	if len(tok) >= 2 && ((tok[0] == '"' && tok[len(tok)-1] == '"') || (tok[0] == '\'' && tok[len(tok)-1] == '\'')) {
 		return tok
 	}
-	return `"` + strings.ReplaceAll(tok, `"`, `\"`) + `"`
+	if !strings.ContainsRune(tok, '"') {
+		return `"` + tok + `"`
+	}
+	if !strings.ContainsRune(tok, '\'') {
+		return `'` + tok + `'`
+	}
+	return `"` + strings.ReplaceAll(tok, `"`, "") + `"`
 }

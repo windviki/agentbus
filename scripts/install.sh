@@ -127,7 +127,11 @@ if [ "$EXE" = "agentbus.exe" ] && [ -x "$BIN_DEST/$EXE" ]; then
 fi
 log "== building agentbus v$VERSION"
 mkdir -p "$BIN_DEST"
-(cd "$ROOT" && CGO_ENABLED=0 go build -trimpath -ldflags "-X $LDVERSION=$VERSION" -o "$BIN_DEST/$EXE" .)
+TMP_BIN="$BIN_DEST/.$EXE.tmp.$$"
+trap 'rm -f "$TMP_BIN"' EXIT
+(cd "$ROOT" && CGO_ENABLED=0 go build -trimpath -ldflags "-X $LDVERSION=$VERSION" -o "$TMP_BIN" .)
+mv -f "$TMP_BIN" "$BIN_DEST/$EXE"
+trap - EXIT
 log "   installed: $BIN_DEST/$EXE ($("$BIN_DEST/$EXE" version))"
 
 if [ "$DRY_RUN" = "0" ] && [ "$UNINSTALL" = "0" ]; then
@@ -138,7 +142,11 @@ if [ "$DRY_RUN" = "0" ] && [ "$UNINSTALL" = "0" ]; then
 fi
 
 echo
-"$BIN_DEST/$EXE" setup "${SETUP_ARGS[@]}"
+if [ "${#SETUP_ARGS[@]}" -gt 0 ]; then
+  "$BIN_DEST/$EXE" setup "${SETUP_ARGS[@]}"
+else
+  "$BIN_DEST/$EXE" setup
+fi
 
 case ":$PATH:" in
   *":$BIN_DEST:"*) ;;

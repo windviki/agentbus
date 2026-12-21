@@ -64,6 +64,25 @@ func TestParseProcArgs2(t *testing.T) {
 		t.Fatalf("matchLabel(%q) = %q, want antigravity", spacedCmd, got)
 	}
 
+	// Empty argv entries must still count toward argc so envp never leaks.
+	withEmpty := buildProcArgs2(
+		"/opt/homebrew/bin/node",
+		[]string{"node", "", "/opt/dsh/dist/cli.js"},
+		[]string{"ANTIGRAVITY_AGENT=1", "CLAUDE_SESSION_ID=secret"},
+	)
+	_, withEmptyCmd := parseProcArgs2(withEmpty)
+	if strings.Contains(withEmptyCmd, "ANTIGRAVITY") || strings.Contains(withEmptyCmd, "CLAUDE") {
+		t.Fatalf("empty argv caused envp leak: %q", withEmptyCmd)
+	}
+	if got := matchLabel(withEmptyCmd); got != "dsh" {
+		t.Fatalf("matchLabel(%q) = %q, want dsh", withEmptyCmd, got)
+	}
+
+	// Argument containing both spaces and double quotes stays single-quoted.
+	if got := formatDarwinArg(`say "hi" now`); got != `'say "hi" now'` {
+		t.Fatalf("formatDarwinArg = %q", got)
+	}
+
 	// Truncated/corrupt buffers fail safely.
 	for _, bad := range [][]byte{nil, {}, {1, 2}, {0, 0, 0, 0}} {
 		if ep, cl := parseProcArgs2(bad); ep != "" || cl != "" {

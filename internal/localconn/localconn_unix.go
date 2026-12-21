@@ -22,25 +22,23 @@ var maxUnixSocketPath = len(syscall.RawSockaddrUnix{}.Path) - 1
 
 func directPath(home string) string { return filepath.Join(home, "bus.sock") }
 
-// Path returns the Unix domain socket path for home. When <home>/bus.sock fits
-// within the OS sockaddr_un.sun_path limit it is used directly; otherwise a
-// deterministic short path in a private per-user directory under /tmp is used
-// so long AGENTBUS_HOME or macOS $TMPDIR paths never fail bind(2) with EINVAL.
+// Path returns the Unix domain socket path for home. When both <home>/bus.sock
+// and its canonicalized form fit within the OS sockaddr_un.sun_path limit,
+// <home>/bus.sock is used directly; otherwise a deterministic short path in a
+// private per-user directory under /tmp is used so long AGENTBUS_HOME or macOS
+// $TMPDIR paths never fail bind(2) with EINVAL or split across symlink aliases
+// such as /var vs /private/var.
 func Path(home string) string {
 	direct := directPath(home)
-	if len(direct) <= maxUnixSocketPath {
-		return direct
-	}
-	return fallbackSocketPath(home)
-}
-
-func fallbackSocketPath(home string) string {
 	abs, err := filepath.Abs(home)
 	if err != nil {
 		abs = filepath.Clean(home)
 	}
-	abs = canonicalUnixPath(abs)
-	sum := sha256.Sum256([]byte(abs))
+	canonical := canonicalUnixPath(abs)
+	if len(direct) <= maxUnixSocketPath && len(directPath(canonical)) <= maxUnixSocketPath {
+		return direct
+	}
+	sum := sha256.Sum256([]byte(canonical))
 	return filepath.Join("/tmp", fmt.Sprintf("ab-%d-%x", os.Getuid(), sum[:8]), "bus.sock")
 }
 
@@ -76,7 +74,7 @@ func canonicalUnixPath(p string) string {
 }
 
 func ensurePrivateDir(dir string) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.Mkdir(dir, 0o700); err != nil && !os.IsExist(err) {
 		return err
 	}
 	info, err := os.Lstat(dir)

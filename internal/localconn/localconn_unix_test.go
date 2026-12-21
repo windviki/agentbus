@@ -114,3 +114,41 @@ func TestUnixShortAndLongHomePaths(t *testing.T) {
 		t.Fatalf("fallback socket dir %s still exists after Cleanup: err=%v", filepath.Dir(sock), err)
 	}
 }
+
+func TestUnixBoundarySymlinkAndPrivateDirSecurity(t *testing.T) {
+	// A short symlink pointing to a long canonical target (> maxUnixSocketPath)
+	// must agree with the canonical target on the fallback socket path.
+	base := t.TempDir()
+	longTarget := filepath.Join(base, strings.Repeat("deep-", 22), "bus-home")
+	if err := os.MkdirAll(longTarget, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	shortAliasDir, err := os.MkdirTemp("/tmp", "ab-a-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(shortAliasDir)
+	shortAlias := filepath.Join(shortAliasDir, "h")
+	if err := os.Symlink(longTarget, shortAlias); err != nil {
+		t.Fatal(err)
+	}
+	if len(directPath(shortAlias)) > maxUnixSocketPath {
+		t.Fatalf("shortAlias direct path unexpectedly long: %q", directPath(shortAlias))
+	}
+	if got, want := Path(shortAlias), Path(longTarget); got != want {
+		t.Fatalf("boundary symlink Path(%q) = %q, want %q", shortAlias, got, want)
+	}
+
+	// ensurePrivateDir must reject symlinks instead of following them.
+	targetDir := filepath.Join(base, "real-dir")
+	if err := os.MkdirAll(targetDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	symlinkDir := filepath.Join(base, "sym-dir")
+	if err := os.Symlink(targetDir, symlinkDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensurePrivateDir(symlinkDir); err == nil {
+		t.Fatal("ensurePrivateDir accepted a symlink")
+	}
+}

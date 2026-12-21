@@ -28,6 +28,9 @@ func Alive(pid int, start string) bool {
 	if pid <= 0 {
 		return false
 	}
+	if strings.HasPrefix(psField(pid, "stat="), "Z") {
+		return false
+	}
 	cur := psField(pid, "lstart=")
 	if cur == "" {
 		return false // ps knows no such process

@@ -419,8 +419,7 @@ func parseAgentSelection(csv string) (map[string]bool, error) {
 }
 
 func stdinIsTTY() bool {
-	st, err := os.Stdin.Stat()
-	return err == nil && st.Mode()&os.ModeCharDevice != 0
+	return isTerminalFile(os.Stdin)
 }
 
 func printSetupBanner(specs []agentSpec, opts setupOptions, selected []agentSpec) {
