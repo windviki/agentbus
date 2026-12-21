@@ -227,14 +227,40 @@ flag 放在位置参数之前（Go `flag` 约定）：
 - **MCP** —— `agentbus mcp` 把 `who`、`peers`、`announce`、`send`、`ask`、
   `reply`、`inbox`、`receipt`、`state` 暴露成工具，供没有 hook 的 harness 使用。
 
-所有 HTTP 端点只绑 loopback。`AGENTBUS_WEB_TOKEN` 加 bearer token，
-`AGENTBUS_WEB=0` 关闭 HTTP，`AGENTBUS_WEB_PORT` 换端口。
+所有 HTTP 端点默认只绑 loopback。是否托管 Web 看板与 HTTP 服务可通过配置文件
+`~/.agentbus/config.toml`、环境变量或 `agentbus serve` 参数自由控制：
+
+```bash
+agentbus config --init             # 生成默认 ~/.agentbus/config.toml（启用 Web）
+agentbus config --init --no-web    # 关闭整个 HTTP 服务（web.enabled = false，不监听端口）
+agentbus config --init --no-web-ui # 仅关闭前端页面托管（web.ui = false，保留 /api 与 /a2a）
+agentbus config                    # 查看当前生效配置
+agentbus serve --detach --no-web   # 单次启动覆盖
+```
 
 ## 配置
+
+可选 TOML 配置文件：`$AGENTBUS_HOME/config.toml`（默认 `~/.agentbus/config.toml`，
+可用 `AGENTBUS_CONFIG` 覆盖）。配置优先级：**CLI 参数 > `AGENTBUS_*` 环境变量 >
+`config.toml` > 默认值**。
+
+```toml
+[web]
+enabled = true       # false 关闭整个本地 HTTP 服务
+ui = true            # false 仅禁用 `/` 前端页面托管（保留 /api 与 /a2a）
+host = "127.0.0.1"
+port = 8787
+# token = ""         # 可选 bearer token
+
+[bus]
+# idle_ttl = 86400   # 空闲会话超时秒数（0 表示禁用）
+# busy_ttl = 1200    # 无活动时 working 状态有效秒数
+```
 
 | 变量 | 作用 |
 |---|---|
 | `AGENTBUS_HOME` | 状态目录，默认 `~/.agentbus` |
+| `AGENTBUS_CONFIG` | `config.toml` 路径，默认 `$AGENTBUS_HOME/config.toml` |
 | `AGENTBUS_AGENT` | 强制 agent 标签 |
 | `AGENTBUS_NAME` | hook 注册时的期望名字 |
 | `AGENTBUS_SESSION_ID` | hook 外的身份覆盖 |
@@ -242,7 +268,8 @@ flag 放在位置参数之前（Go `flag` 约定）：
 | `AGENTBUS_WAKE` | `request`（默认）、`urgent` 或 `all` |
 | `AGENTBUS_PUSH` | `0` 禁用原生推送注册，保留 hooks |
 | `AGENTBUS_KIMI_URL` / `AGENTBUS_KIMI_TOKEN` | 可选 Kimi Server API loopback 覆盖 |
-| `AGENTBUS_WEB` / `AGENTBUS_WEB_PORT` / `AGENTBUS_WEB_TOKEN` | 看板/API |
+| `AGENTBUS_WEB` / `AGENTBUS_WEB_UI` | `0` 关闭整个 HTTP 服务 / 仅禁用 `/` 前端页面托管 |
+| `AGENTBUS_WEB_HOST` / `AGENTBUS_WEB_PORT` / `AGENTBUS_WEB_TOKEN` | HTTP 监听地址、端口与可选 bearer token |
 | `AGENTBUS_BIN` | 覆盖 npm launcher 使用的二进制 |
 | `CLAUDE_CONFIG_DIR` / `KIMI_CODE_HOME` / `CODEX_HOME` / `DSH_HOME` | 覆盖探测与 setup 使用的各 agent 配置根目录 |
 

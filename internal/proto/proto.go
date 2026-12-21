@@ -62,25 +62,26 @@ type Request struct {
 
 // Response is the daemon's answer. Ok=false means Error carries the reason.
 type Response struct {
-	Ok          bool                   `json:"ok"`
-	Error       string                 `json:"error,omitempty"`
-	Version     string                 `json:"version,omitempty"`
-	Home        string                 `json:"home,omitempty"`
-	Uptime      int64                  `json:"uptime,omitempty"`
-	Name        string                 `json:"name,omitempty"`
-	Peer        string                 `json:"peer,omitempty"`
-	RenamedFrom string                 `json:"renamed_from,omitempty"`
-	Agent       string                 `json:"agent,omitempty"`
-	MsgID       string                 `json:"msg_id,omitempty"`
-	Dup         bool                   `json:"dup,omitempty"`
-	Recipients  int                    `json:"recipients,omitempty"`
-	Sessions    []bus.Session          `json:"sessions,omitempty"`
-	Messages    []bus.Msg              `json:"messages,omitempty"`
-	Mine        []bus.Msg              `json:"mine,omitempty"`
-	Recent      []bus.Msg              `json:"recent,omitempty"`
-	Receipts    map[string]bus.Receipt `json:"receipts,omitempty"`
-	WebAddr     string                 `json:"web_addr,omitempty"`
-	Pruned      int                    `json:"pruned,omitempty"`
-	Skipped     int                    `json:"skipped,omitempty"`
-	Overlaps    []FileOverlap          `json:"overlaps,omitempty"`
+	Ok            bool                   `json:"ok"`
+	Error         string                 `json:"error,omitempty"`
+	Version       string                 `json:"version,omitempty"`
+	Home          string                 `json:"home,omitempty"`
+	Uptime        int64                  `json:"uptime,omitempty"`
+	Name          string                 `json:"name,omitempty"`
+	Peer          string                 `json:"peer,omitempty"`
+	RenamedFrom   string                 `json:"renamed_from,omitempty"`
+	Agent         string                 `json:"agent,omitempty"`
+	MsgID         string                 `json:"msg_id,omitempty"`
+	Dup           bool                   `json:"dup,omitempty"`
+	Recipients    int                    `json:"recipients,omitempty"`
+	Sessions      []bus.Session          `json:"sessions,omitempty"`
+	Messages      []bus.Msg              `json:"messages,omitempty"`
+	Mine          []bus.Msg              `json:"mine,omitempty"`
+	Recent        []bus.Msg              `json:"recent,omitempty"`
+	Receipts      map[string]bus.Receipt `json:"receipts,omitempty"`
+	WebAddr       string                 `json:"web_addr,omitempty"`
+	WebUIDisabled bool                   `json:"web_ui_disabled,omitempty"`
+	Pruned        int                    `json:"pruned,omitempty"`
+	Skipped       int                    `json:"skipped,omitempty"`
+	Overlaps      []FileOverlap          `json:"overlaps,omitempty"`
 }

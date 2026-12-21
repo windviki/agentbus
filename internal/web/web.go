@@ -15,10 +15,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/windviki/agentbus/internal/bus"
+	"github.com/windviki/agentbus/internal/config"
 )
 
 const maxPostBodyBytes = 1 << 20 // 1 MiB
@@ -26,42 +28,125 @@ const maxPostBodyBytes = 1 << 20 // 1 MiB
 //go:embed index.html
 var indexHTML []byte
 
-type server struct {
-	b        *bus.Bus
-	version  string
-	started  time.Time
-	token    string
-	baseURL  string
-	onChange func()
+// Options configures the local HTTP dashboard and A2A listener.
+type Options struct {
+	Enabled bool
+	UI      bool
+	Host    string
+	Port    int
+	Token   string
 }
 
-// Start launches the dashboard/A2A listener on 127.0.0.1. It never blocks and
-// never fails the daemon: on bind error it logs and returns "". Disable with
-// AGENTBUS_WEB=0; port via AGENTBUS_WEB_PORT (default 8787); bearer token via
-// AGENTBUS_WEB_TOKEN.
+// OptionsFromConfig maps config.WebConfig into web.Options.
+func OptionsFromConfig(c config.WebConfig) Options {
+	return Options{
+		Enabled: c.Enabled,
+		UI:      c.UI,
+		Host:    c.Host,
+		Port:    c.Port,
+		Token:   c.Token,
+	}
+}
+
+// OptionsFromEnv reads web options from AGENTBUS_WEB* environment variables.
+func OptionsFromEnv() Options {
+	opts := Options{
+		Enabled: true,
+		UI:      true,
+		Host:    config.DefaultWebHost,
+		Port:    config.DefaultWebPort,
+		Token:   strings.TrimSpace(os.Getenv("AGENTBUS_WEB_TOKEN")),
+	}
+	if raw := strings.TrimSpace(os.Getenv("AGENTBUS_WEB")); raw != "" {
+		if b, err := config.ParseBool(raw); err == nil {
+			opts.Enabled = b
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("AGENTBUS_WEB_UI")); raw != "" {
+		if b, err := config.ParseBool(raw); err == nil {
+			opts.UI = b
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("AGENTBUS_WEB_HOST")); raw != "" {
+		opts.Host = raw
+	}
+	if raw := strings.TrimSpace(os.Getenv("AGENTBUS_WEB_PORT")); raw != "" {
+		if p, err := strconv.Atoi(raw); err == nil && p >= 1 && p <= 65535 {
+			opts.Port = p
+		}
+	}
+	return opts
+}
+
+func normalizeOptions(opts Options) Options {
+	opts.Host = strings.TrimSpace(opts.Host)
+	if opts.Host == "" {
+		opts.Host = config.DefaultWebHost
+	}
+	if opts.Port < 1 || opts.Port > 65535 {
+		opts.Port = config.DefaultWebPort
+	}
+	return opts
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+type server struct {
+	b          *bus.Bus
+	version    string
+	started    time.Time
+	token      string
+	baseURL    string
+	uiDisabled bool
+	onChange   func()
+}
+
+// Start launches the dashboard/A2A listener using environment variables. It
+// never blocks and never fails the daemon: on bind error it logs and returns "".
 func Start(b *bus.Bus, version string, started time.Time, onChange func()) string {
 	addr, _ := StartWithShutdown(b, version, started, onChange)
 	return addr
 }
 
-// StartWithShutdown launches the dashboard/A2A listener on 127.0.0.1 and
-// returns its bound address along with a shutdown function that closes the
-// HTTP listener cleanly.
+// StartWithShutdown launches the dashboard/A2A listener using environment
+// variables and returns its bound address along with a shutdown function.
 func StartWithShutdown(b *bus.Bus, version string, started time.Time, onChange func()) (string, func()) {
-	if os.Getenv("AGENTBUS_WEB") == "0" {
+	return StartWithOptions(b, version, started, OptionsFromEnv(), onChange)
+}
+
+// StartWithOptions launches the HTTP dashboard/A2A listener according to opts
+// and returns its bound address along with a shutdown function. When
+// opts.Enabled is false, no TCP port is opened and ("", noop) is returned.
+func StartWithOptions(b *bus.Bus, version string, started time.Time, opts Options, onChange func()) (string, func()) {
+	if !opts.Enabled {
 		return "", func() {}
 	}
-	port := os.Getenv("AGENTBUS_WEB_PORT")
-	if port == "" {
-		port = "8787"
+	opts = normalizeOptions(opts)
+	addr := net.JoinHostPort(opts.Host, strconv.Itoa(opts.Port))
+	if !isLoopbackHost(opts.Host) && opts.Token == "" {
+		log.Printf("[agentbus] warning: web server bound to non-loopback %s without web.token", addr)
 	}
-	addr := "127.0.0.1:" + port
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		log.Printf("[agentbus] web disabled: %v", err)
 		return "", func() {}
 	}
-	s := &server{b: b, version: version, started: started, token: os.Getenv("AGENTBUS_WEB_TOKEN"), baseURL: "http://" + addr, onChange: onChange}
+	s := &server{
+		b:          b,
+		version:    version,
+		started:    started,
+		token:      opts.Token,
+		baseURL:    "http://" + addr,
+		uiDisabled: !opts.UI,
+		onChange:   onChange,
+	}
 	httpSrv := &http.Server{
 		Handler:           s.handler(),
 		ReadHeaderTimeout: 5 * time.Second,
@@ -84,16 +169,18 @@ func (s *server) handler() http.Handler {
 	return mux
 }
 
-// Addr returns the loopback address of the web listener ("" when disabled).
-func Addr() string {
-	if os.Getenv("AGENTBUS_WEB") == "0" {
+// AddrFor returns the resolved bind address for opts ("" when disabled).
+func AddrFor(opts Options) string {
+	if !opts.Enabled {
 		return ""
 	}
-	port := os.Getenv("AGENTBUS_WEB_PORT")
-	if port == "" {
-		port = "8787"
-	}
-	return "127.0.0.1:" + port
+	opts = normalizeOptions(opts)
+	return net.JoinHostPort(opts.Host, strconv.Itoa(opts.Port))
+}
+
+// Addr returns the bind address derived from environment variables ("" when disabled).
+func Addr() string {
+	return AddrFor(OptionsFromEnv())
 }
 
 func tokenMatch(got, want string) bool {
@@ -207,20 +294,25 @@ func (s *server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if s.uiDisabled {
+		http.Error(w, "web dashboard UI disabled", http.StatusNotFound)
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write(indexHTML)
 }
 
 type stateDTO struct {
-	OK       bool                              `json:"ok"`
-	Version  string                            `json:"version"`
-	Uptime   int64                             `json:"uptime"`
-	Now      int64                             `json:"now"`
-	WebIdent string                            `json:"web_identity"`
-	Sessions []bus.Session                     `json:"sessions"`
-	Messages []bus.Msg                         `json:"messages"`
-	Unread   map[string][]string               `json:"unread,omitempty"`
-	Receipts map[string]map[string]bus.Receipt `json:"receipts,omitempty"`
+	OK        bool                              `json:"ok"`
+	Version   string                            `json:"version"`
+	Uptime    int64                             `json:"uptime"`
+	Now       int64                             `json:"now"`
+	WebIdent  string                            `json:"web_identity"`
+	UIEnabled bool                              `json:"ui_enabled"`
+	Sessions  []bus.Session                     `json:"sessions"`
+	Messages  []bus.Msg                         `json:"messages"`
+	Unread    map[string][]string               `json:"unread,omitempty"`
+	Receipts  map[string]map[string]bus.Receipt `json:"receipts,omitempty"`
 }
 
 func (s *server) handleState(w http.ResponseWriter, r *http.Request) {
@@ -229,15 +321,16 @@ func (s *server) handleState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, stateDTO{
-		OK:       true,
-		Version:  s.version,
-		Uptime:   int64(time.Since(s.started) / time.Second),
-		Now:      time.Now().Unix(),
-		WebIdent: "user-web",
-		Sessions: s.b.Who(),
-		Messages: s.b.Log(100),
-		Unread:   s.b.UnreadByMessage(),
-		Receipts: s.b.ReceiptsByMessage(),
+		OK:        true,
+		Version:   s.version,
+		Uptime:    int64(time.Since(s.started) / time.Second),
+		Now:       time.Now().Unix(),
+		WebIdent:  "user-web",
+		UIEnabled: !s.uiDisabled,
+		Sessions:  s.b.Who(),
+		Messages:  s.b.Log(100),
+		Unread:    s.b.UnreadByMessage(),
+		Receipts:  s.b.ReceiptsByMessage(),
 	})
 }
 
@@ -464,13 +557,26 @@ func (s *server) handleA2A(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// ServeHTTPCheck pings the dashboard (used by doctor).
-func ServeHTTPCheck() bool {
-	addr := Addr()
-	if addr == "" {
+// CheckHTTP pings the HTTP listener described by opts.
+func CheckHTTP(opts Options) bool {
+	if !opts.Enabled {
 		return false
 	}
-	return checkHTTP("http://"+addr+"/api/state", os.Getenv("AGENTBUS_WEB_TOKEN"))
+	opts = normalizeOptions(opts)
+	probeHost := opts.Host
+	switch strings.Trim(probeHost, "[]") {
+	case "0.0.0.0":
+		probeHost = "127.0.0.1"
+	case "::":
+		probeHost = "::1"
+	}
+	addr := net.JoinHostPort(probeHost, strconv.Itoa(opts.Port))
+	return checkHTTP("http://"+addr+"/api/state", opts.Token)
+}
+
+// ServeHTTPCheck pings the dashboard using environment variables (used by doctor/tests).
+func ServeHTTPCheck() bool {
+	return CheckHTTP(OptionsFromEnv())
 }
 
 func checkHTTP(targetURL, token string) bool {

@@ -21,6 +21,7 @@ import (
 
 	"github.com/windviki/agentbus/internal/bus"
 	"github.com/windviki/agentbus/internal/client"
+	"github.com/windviki/agentbus/internal/config"
 	"github.com/windviki/agentbus/internal/delivery"
 	"github.com/windviki/agentbus/internal/localconn"
 	"github.com/windviki/agentbus/internal/proto"
@@ -115,26 +116,66 @@ func isPseudoVersion(v string) bool {
 }
 
 type Server struct {
-	home         string
-	b            *bus.Bus
-	started      time.Time
-	statePath    string
-	saveMu       sync.Mutex
-	writeMu      sync.Mutex
-	saving       bool
-	webAddr      string
-	flushMu      sync.Mutex
-	flushStateMu sync.Mutex
-	flushRunning bool
-	flushPending bool
-	retryMu      sync.Mutex
-	retryAt      map[string]time.Time
-	stopOnce     sync.Once
-	stop         func()
+	home          string
+	b             *bus.Bus
+	started       time.Time
+	statePath     string
+	saveMu        sync.Mutex
+	writeMu       sync.Mutex
+	saving        bool
+	webAddr       string
+	webUIDisabled bool
+	flushMu       sync.Mutex
+	flushStateMu  sync.Mutex
+	flushRunning  bool
+	flushPending  bool
+	retryMu       sync.Mutex
+	retryAt       map[string]time.Time
+	stopOnce      sync.Once
+	stop          func()
 }
 
-// Run serves in the foreground until SIGTERM/SIGINT or a shutdown op.
+// RunOptions overrides config.toml and AGENTBUS_* environment variables for
+// a single daemon invocation (CLI flags > env > config.toml > defaults).
+type RunOptions struct {
+	ConfigPath string
+	WebEnabled *bool
+	WebUI      *bool
+	WebHost    string
+	WebPort    int
+}
+
+// Run serves in the foreground until SIGTERM/SIGINT or a shutdown op, loading
+// configuration from <home>/config.toml (or AGENTBUS_CONFIG) and env vars.
 func Run(home string) error {
+	return RunWithOptions(home, RunOptions{})
+}
+
+// RunWithOptions serves in the foreground with optional CLI-level overrides.
+func RunWithOptions(home string, opt RunOptions) error {
+	cfg, err := config.LoadPath(home, opt.ConfigPath)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(opt.ConfigPath) != "" && !cfg.Exists {
+		return fmt.Errorf("config file not found: %s", cfg.Path)
+	}
+	if opt.WebEnabled != nil {
+		cfg.Web.Enabled = *opt.WebEnabled
+	}
+	if opt.WebUI != nil {
+		cfg.Web.UI = *opt.WebUI
+	}
+	if h := strings.TrimSpace(opt.WebHost); h != "" {
+		cfg.Web.Host = h
+	}
+	if opt.WebPort != 0 {
+		if opt.WebPort < 1 || opt.WebPort > 65535 {
+			return fmt.Errorf("invalid --web-port %d (expected 1-65535)", opt.WebPort)
+		}
+		cfg.Web.Port = opt.WebPort
+	}
+
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return err
 	}
@@ -149,7 +190,10 @@ func Run(home string) error {
 		return fmt.Errorf("agentbus daemon already running (%s)", client.SocketPath(home))
 	}
 	s := &Server{home: home, started: time.Now(), statePath: filepath.Join(home, "state.json"), retryAt: map[string]time.Time{}}
-	s.b = bus.New(bus.DefaultOptions())
+	busOpts := bus.DefaultOptions()
+	busOpts.IdleTTLSeconds = cfg.Bus.IdleTTLSeconds
+	busOpts.BusyTTLSeconds = cfg.Bus.BusyTTLSeconds
+	s.b = bus.New(busOpts)
 	s.loadState()
 
 	sock := client.SocketPath(home)
@@ -163,12 +207,14 @@ func Run(home string) error {
 	_ = os.WriteFile(pidFile, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600)
 	stopCh := make(chan struct{})
 
-	// Web dashboard + A2A boundary on loopback (disable: AGENTBUS_WEB=0).
+	// Web dashboard + A2A boundary (configure via config.toml, AGENTBUS_WEB*, or serve flags).
 	var webClose func()
-	s.webAddr, webClose = web.StartWithShutdown(s.b, Version, s.started, func() {
+	webOpts := web.OptionsFromConfig(cfg.Web)
+	s.webAddr, webClose = web.StartWithOptions(s.b, Version, s.started, webOpts, func() {
 		s.save()
 		s.triggerFlush()
 	})
+	s.webUIDisabled = s.webAddr != "" && !webOpts.UI
 	s.stop = func() {
 		s.stopOnce.Do(func() {
 			close(stopCh)
@@ -521,7 +567,7 @@ func (s *Server) dispatchCtx(ctx context.Context, r *proto.Request, deferCommit 
 	case "log":
 		resp.Recent = s.b.Log(r.N)
 	case "status":
-		resp.Version, resp.Home, resp.WebAddr = Version, s.home, s.webAddr
+		resp.Version, resp.Home, resp.WebAddr, resp.WebUIDisabled = Version, s.home, s.webAddr, s.webUIDisabled
 		resp.Uptime = int64(time.Since(s.started) / time.Second)
 		resp.Sessions = s.b.Who()
 	case "shutdown":

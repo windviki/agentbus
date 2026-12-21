@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/windviki/agentbus/internal/bus"
 	"github.com/windviki/agentbus/internal/client"
+	"github.com/windviki/agentbus/internal/config"
 	"github.com/windviki/agentbus/internal/mcp"
 	"github.com/windviki/agentbus/internal/pathutil"
 	"github.com/windviki/agentbus/internal/procinfo"
@@ -82,6 +84,8 @@ func run(args []string) int {
 		return cmdLog(rest)
 	case "doctor":
 		return cmdDoctor(rest)
+	case "config":
+		return cmdConfig(rest)
 	case "setup":
 		return cmdSetup(rest)
 	case "version", "--version", "-v":
@@ -130,8 +134,11 @@ Usage:
                                              # ones you pick (hooks/plugin/skill).
                                              # --agents claude,zcode,kimi,dsh,codex,antigravity
                                              # --uninstall removes agentbus wiring
+  agentbus config [--init] [--no-web] [--no-web-ui] [--json] [--path]
+                                             # inspect or generate config.toml
   agentbus status | doctor [--probe]         # daemon state / installation & live checks
-  agentbus serve [--detach] | stop           # daemon lifecycle (auto-spawns anyway)
+  agentbus serve [--detach] [--no-web] [--no-web-ui] [--web-host H] [--web-port P] | stop
+                                             # daemon lifecycle (auto-spawns anyway)
 
 Communication patterns: send (direct or broadcast via "all"), ask (request-
 reply; --wait 0 is asynchronous), notify (one-way), urgent kind (wake for real
@@ -142,13 +149,18 @@ Session identity: taken from $AGENTBUS_SESSION_ID / $CLAUDE_SESSION_ID / the
 hook JSON session_id, or from the owning agent process. Pass --session <key>
 to override; humans without a session send as "user".
 
-Env: AGENTBUS_HOME (default ~/.agentbus), AGENTBUS_AGENT (force agent label),
+Config file: $AGENTBUS_HOME/config.toml (default ~/.agentbus/config.toml,
+             override via AGENTBUS_CONFIG). Precedence: CLI flags > env > config.toml > defaults.
+
+Env: AGENTBUS_HOME (default ~/.agentbus), AGENTBUS_CONFIG (config.toml path),
+     AGENTBUS_AGENT (force agent label),
      AGENTBUS_NAME (preferred name for hook registration),
      AGENTBUS_PRIMER=0 (omit the session contract from the join summary),
      AGENTBUS_WAKE (default request = urgent + direct request; urgent; all),
      AGENTBUS_PUSH=0 (disable native push), AGENTBUS_KIMI_URL / AGENTBUS_KIMI_TOKEN
      (optional loopback Kimi Server API override),
-     AGENTBUS_WEB_PORT (dashboard port, default 8787), AGENTBUS_WEB=0 (disable),
+     AGENTBUS_WEB=0 (disable HTTP server), AGENTBUS_WEB_UI=0 (disable dashboard HTML at /),
+     AGENTBUS_WEB_HOST (default 127.0.0.1), AGENTBUS_WEB_PORT (default 8787),
      AGENTBUS_WEB_TOKEN (require bearer token on the dashboard/A2A HTTP API).
 
 Web dashboard: http://127.0.0.1:8787/ — behind code-server use /proxy/8787/.
@@ -577,23 +589,304 @@ func fail(format string, a ...any) int {
 
 // --- commands ---------------------------------------------------------------
 
+func webPortOf(addr string) string {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil || port == "" {
+		return strings.TrimPrefix(addr, "127.0.0.1:")
+	}
+	return port
+}
+
 func cmdServe(args []string) int {
 	fs := newFlagSet("serve")
 	detach := fs.Bool("detach", false, "spawn the daemon in the background")
-	if err := fs.Parse(args); err != nil {
+	detachShort := fs.Bool("d", false, "alias for --detach")
+	cfgPath := fs.String("config", "", "path to config.toml")
+	enableWeb := fs.Bool("web", false, "enable the local HTTP server (overrides config/env)")
+	noWeb := fs.Bool("no-web", false, "disable the local HTTP server completely (overrides config/env)")
+	enableWebUI := fs.Bool("web-ui", false, "enable hosting the dashboard HTML page at /")
+	noWebUI := fs.Bool("no-web-ui", false, "disable hosting the dashboard HTML page at / (keeps /api and /a2a)")
+	webHost := fs.String("web-host", "", "bind host for the local HTTP server (default 127.0.0.1)")
+	webPort := fs.Int("web-port", 0, "bind port for the local HTTP server (default 8787)")
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		return fail("bad flags: %v", err)
 	}
+	if *enableWeb && *noWeb {
+		return fail("cannot specify both --web and --no-web")
+	}
+	if *enableWebUI && *noWebUI {
+		return fail("cannot specify both --web-ui and --no-web-ui")
+	}
+	if *webPort < 0 || *webPort > 65535 {
+		return fail("invalid --web-port %d (expected 1-65535)", *webPort)
+	}
+
 	home := busHome()
-	if *detach {
+	runOpt := server.RunOptions{
+		ConfigPath: *cfgPath,
+		WebHost:    *webHost,
+		WebPort:    *webPort,
+	}
+	if *enableWeb {
+		v := true
+		runOpt.WebEnabled = &v
+	} else if *noWeb {
+		v := false
+		runOpt.WebEnabled = &v
+	}
+	if *enableWebUI {
+		v := true
+		runOpt.WebUI = &v
+	} else if *noWebUI {
+		v := false
+		runOpt.WebUI = &v
+	}
+
+	if *detach || *detachShort {
+		// Validate config early so typos surface immediately instead of only in daemon.log.
+		cfg, err := config.LoadPath(home, runOpt.ConfigPath)
+		if err != nil {
+			return fail("%v", err)
+		}
+		if strings.TrimSpace(runOpt.ConfigPath) != "" && !cfg.Exists {
+			return fail("config file not found: %s", cfg.Path)
+		}
+		hasOverrides := runOpt.ConfigPath != "" || runOpt.WebEnabled != nil || runOpt.WebUI != nil || runOpt.WebHost != "" || runOpt.WebPort != 0
+		if client.Alive(home) {
+			if hasOverrides {
+				return fail("daemon already running at %s — restart with `agentbus stop` first to apply new serve flags", client.SocketPath(home))
+			}
+			fmt.Printf("[agentbus] daemon running at %s\n", client.SocketPath(home))
+			return 0
+		}
+		if runOpt.ConfigPath != "" {
+			_ = os.Setenv("AGENTBUS_CONFIG", cfg.Path)
+		}
+		if runOpt.WebEnabled != nil {
+			if *runOpt.WebEnabled {
+				_ = os.Setenv("AGENTBUS_WEB", "1")
+			} else {
+				_ = os.Setenv("AGENTBUS_WEB", "0")
+			}
+		}
+		if runOpt.WebUI != nil {
+			if *runOpt.WebUI {
+				_ = os.Setenv("AGENTBUS_WEB_UI", "1")
+			} else {
+				_ = os.Setenv("AGENTBUS_WEB_UI", "0")
+			}
+		}
+		if runOpt.WebHost != "" {
+			_ = os.Setenv("AGENTBUS_WEB_HOST", runOpt.WebHost)
+		}
+		if runOpt.WebPort != 0 {
+			_ = os.Setenv("AGENTBUS_WEB_PORT", strconv.Itoa(runOpt.WebPort))
+		}
 		if err := client.EnsureRunning(home); err != nil {
 			return fail("%v", err)
 		}
 		fmt.Printf("[agentbus] daemon running at %s\n", client.SocketPath(home))
 		return 0
 	}
-	if err := server.Run(home); err != nil {
+	if err := server.RunWithOptions(home, runOpt); err != nil {
 		return fail("%v", err)
 	}
+	return 0
+}
+
+func cmdConfig(args []string) int {
+	fs := newFlagSet("config")
+	initFile := fs.Bool("init", false, "write a documented starter config.toml")
+	force := fs.Bool("force", false, "overwrite an existing config.toml with --init")
+	cfgPath := fs.String("config", "", "config file path override")
+	showPath := fs.Bool("path", false, "print the resolved config.toml path")
+	noWeb := fs.Bool("no-web", false, "with --init: set [web] enabled = false (disable HTTP server)")
+	noWebUI := fs.Bool("no-web-ui", false, "with --init: set [web] ui = false (disable dashboard HTML page)")
+	webHost := fs.String("web-host", config.DefaultWebHost, "with --init: bind host under [web]")
+	webPort := fs.Int("web-port", config.DefaultWebPort, "with --init: bind port under [web]")
+	asJSON := fs.Bool("json", false, "output effective configuration as JSON")
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
+		return fail("bad flags: %v", err)
+	}
+
+	home := busHome()
+	if *showPath {
+		if strings.TrimSpace(*cfgPath) != "" {
+			fmt.Println(*cfgPath)
+		} else {
+			fmt.Println(config.DefaultPath(home))
+		}
+		return 0
+	}
+
+	if *initFile {
+		if *webPort < 1 || *webPort > 65535 {
+			return fail("invalid --web-port %d (expected 1-65535)", *webPort)
+		}
+		opts := config.InitOptions{
+			WebEnabled: !*noWeb,
+			WebUI:      !*noWebUI,
+			WebHost:    *webHost,
+			WebPort:    *webPort,
+		}
+		written, err := config.WriteDefault(home, *cfgPath, opts, *force)
+		if err != nil {
+			return fail("%v", err)
+		}
+		fmt.Printf("[agentbus] wrote %s (web.enabled=%t, web.ui=%t, web.host=%s, web.port=%d)\n",
+			written, opts.WebEnabled, opts.WebUI, opts.WebHost, opts.WebPort)
+		if client.Alive(home) {
+			fmt.Println("[agentbus] daemon is currently running — restart with `agentbus stop && agentbus serve --detach` to apply changes")
+		}
+		return 0
+	}
+
+	cfg, err := config.LoadPath(home, *cfgPath)
+	if err != nil {
+		return fail("%v", err)
+	}
+	if *asJSON {
+		out := struct {
+			ConfigPath   string `json:"config_path"`
+			ConfigExists bool   `json:"config_exists"`
+			Web          struct {
+				Enabled  bool   `json:"enabled"`
+				UI       bool   `json:"ui"`
+				Host     string `json:"host"`
+				Port     int    `json:"port"`
+				TokenSet bool   `json:"token_set"`
+			} `json:"web"`
+			Bus config.BusConfig `json:"bus"`
+		}{
+			ConfigPath:   cfg.Path,
+			ConfigExists: cfg.Exists,
+			Bus:          cfg.Bus,
+		}
+		out.Web.Enabled = cfg.Web.Enabled
+		out.Web.UI = cfg.Web.UI
+		out.Web.Host = cfg.Web.Host
+		out.Web.Port = cfg.Web.Port
+		out.Web.TokenSet = cfg.Web.Token != ""
+		printJSON(out)
+		return 0
+	}
+
+	stateStr := "not created (using defaults; run `agentbus config --init`)"
+	if cfg.Exists {
+		stateStr = "loaded"
+	}
+	tokenStr := "(not set)"
+	if cfg.Web.Token != "" {
+		tokenStr = "(set)"
+	}
+	fmt.Printf("[agentbus] config: %s (%s)\n", cfg.Path, stateStr)
+	fmt.Printf("  [web]\n")
+	fmt.Printf("    enabled = %t\n", cfg.Web.Enabled)
+	fmt.Printf("    ui      = %t\n", cfg.Web.UI)
+	fmt.Printf("    host    = %q\n", cfg.Web.Host)
+	fmt.Printf("    port    = %d\n", cfg.Web.Port)
+	fmt.Printf("    token   = %s\n", tokenStr)
+	fmt.Printf("  [bus]\n")
+	fmt.Printf("    idle_ttl = %d\n", cfg.Bus.IdleTTLSeconds)
+	fmt.Printf("    busy_ttl = %d\n", cfg.Bus.BusyTTLSeconds)
+	return 0
+}
+
+func cmdConfig(args []string) int {
+	fs := newFlagSet("config")
+	initFile := fs.Bool("init", false, "write a documented starter config.toml")
+	force := fs.Bool("force", false, "overwrite an existing config.toml with --init")
+	cfgPath := fs.String("config", "", "config file path override")
+	showPath := fs.Bool("path", false, "print the resolved config.toml path")
+	noWeb := fs.Bool("no-web", false, "with --init: set [web] enabled = false (disable HTTP server)")
+	noWebUI := fs.Bool("no-web-ui", false, "with --init: set [web] ui = false (disable dashboard HTML page)")
+	webHost := fs.String("web-host", config.DefaultWebHost, "with --init: bind host under [web]")
+	webPort := fs.Int("web-port", config.DefaultWebPort, "with --init: bind port under [web]")
+	asJSON := fs.Bool("json", false, "output effective configuration as JSON")
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
+		return fail("bad flags: %v", err)
+	}
+
+	home := busHome()
+	if *showPath {
+		if strings.TrimSpace(*cfgPath) != "" {
+			fmt.Println(*cfgPath)
+		} else {
+			fmt.Println(config.DefaultPath(home))
+		}
+		return 0
+	}
+
+	if *initFile {
+		if *webPort < 1 || *webPort > 65535 {
+			return fail("invalid --web-port %d (expected 1-65535)", *webPort)
+		}
+		opts := config.InitOptions{
+			WebEnabled: !*noWeb,
+			WebUI:      !*noWebUI,
+			WebHost:    *webHost,
+			WebPort:    *webPort,
+		}
+		written, err := config.WriteDefault(home, *cfgPath, opts, *force)
+		if err != nil {
+			return fail("%v", err)
+		}
+		fmt.Printf("[agentbus] wrote %s (web.enabled=%t, web.ui=%t, web.host=%s, web.port=%d)\n",
+			written, opts.WebEnabled, opts.WebUI, opts.WebHost, opts.WebPort)
+		if client.Alive(home) {
+			fmt.Println("[agentbus] daemon is currently running — restart with `agentbus stop && agentbus serve --detach` to apply changes")
+		}
+		return 0
+	}
+
+	cfg, err := config.LoadPath(home, *cfgPath)
+	if err != nil {
+		return fail("%v", err)
+	}
+	if *asJSON {
+		out := struct {
+			ConfigPath   string           `json:"config_path"`
+			ConfigExists bool             `json:"config_exists"`
+			Web          struct {
+				Enabled  bool   `json:"enabled"`
+				UI       bool   `json:"ui"`
+				Host     string `json:"host"`
+				Port     int    `json:"port"`
+				TokenSet bool   `json:"token_set"`
+			} `json:"web"`
+			Bus config.BusConfig `json:"bus"`
+		}{
+			ConfigPath:   cfg.Path,
+			ConfigExists: cfg.Exists,
+			Bus:          cfg.Bus,
+		}
+		out.Web.Enabled = cfg.Web.Enabled
+		out.Web.UI = cfg.Web.UI
+		out.Web.Host = cfg.Web.Host
+		out.Web.Port = cfg.Web.Port
+		out.Web.TokenSet = cfg.Web.Token != ""
+		printJSON(out)
+		return 0
+	}
+
+	stateStr := "not created (using defaults; run `agentbus config --init`)"
+	if cfg.Exists {
+		stateStr = "loaded"
+	}
+	tokenStr := "(not set)"
+	if cfg.Web.Token != "" {
+		tokenStr = "(set)"
+	}
+	fmt.Printf("[agentbus] config: %s (%s)\n", cfg.Path, stateStr)
+	fmt.Printf("  [web]\n")
+	fmt.Printf("    enabled = %t\n", cfg.Web.Enabled)
+	fmt.Printf("    ui      = %t\n", cfg.Web.UI)
+	fmt.Printf("    host    = %q\n", cfg.Web.Host)
+	fmt.Printf("    port    = %d\n", cfg.Web.Port)
+	fmt.Printf("    token   = %s\n", tokenStr)
+	fmt.Printf("  [bus]\n")
+	fmt.Printf("    idle_ttl = %d\n", cfg.Bus.IdleTTLSeconds)
+	fmt.Printf("    busy_ttl = %d\n", cfg.Bus.BusyTTLSeconds)
 	return 0
 }
 
@@ -659,8 +952,14 @@ func cmdStatus(args []string) int {
 	fmt.Printf("[agentbus] daemon %s up %s · %d working · %d idle · home %s\n",
 		resp.Version, dur(time.Duration(resp.Uptime)*time.Second), working, idle, home)
 	if resp.WebAddr != "" {
-		fmt.Printf("[agentbus] web: http://%s/ (code-server: /proxy/%s/)\n",
-			resp.WebAddr, strings.TrimPrefix(resp.WebAddr, "127.0.0.1:"))
+		if resp.WebUIDisabled {
+			fmt.Printf("[agentbus] web: http://%s/ (API/A2A only; dashboard UI disabled)\n", resp.WebAddr)
+		} else {
+			fmt.Printf("[agentbus] web: http://%s/ (code-server: /proxy/%s/)\n",
+				resp.WebAddr, webPortOf(resp.WebAddr))
+		}
+	} else {
+		fmt.Println("[agentbus] web: disabled")
 	}
 	for _, s := range bus.WorkingOnly(resp.Sessions) {
 		fmt.Printf("  %s\n", rosterLine(s))
@@ -2058,12 +2357,28 @@ func cmdDoctor(args []string) int {
 		}
 	}
 
-	if web.ServeHTTPCheck() {
-		fmt.Printf("[ok] web: http://%s/ (code-server: /proxy/%s/)\n", web.Addr(), strings.TrimPrefix(web.Addr(), "127.0.0.1:"))
-	} else if os.Getenv("AGENTBUS_WEB") == "0" {
-		fmt.Println("[--] web: disabled (AGENTBUS_WEB=0)")
+	cfg, cfgErr := config.Load(home)
+	if cfgErr != nil {
+		note(false, "config: %v", cfgErr)
+		cfg = config.DefaultConfig(home)
+	} else if cfg.Exists {
+		fmt.Printf("[ok] config: %s\n", cfg.Path)
 	} else {
-		note(false, "web: not reachable on %s (port busy? see AGENTBUS_WEB_PORT)", web.Addr())
+		fmt.Printf("[--] config: %s (not created; using defaults — `agentbus config --init`)\n", cfg.Path)
+	}
+
+	webOpts := web.OptionsFromConfig(cfg.Web)
+	if !webOpts.Enabled {
+		fmt.Println("[--] web: disabled (config / AGENTBUS_WEB=0)")
+	} else if web.CheckHTTP(webOpts) {
+		addr := web.AddrFor(webOpts)
+		if !webOpts.UI {
+			fmt.Printf("[ok] web: http://%s/ (API/A2A active; dashboard UI disabled)\n", addr)
+		} else {
+			fmt.Printf("[ok] web: http://%s/ (code-server: /proxy/%s/)\n", addr, webPortOf(addr))
+		}
+	} else {
+		note(false, "web: not reachable on %s (port busy? see config.toml or AGENTBUS_WEB_PORT)", web.AddrFor(webOpts))
 	}
 
 	userHome, _ := os.UserHomeDir()

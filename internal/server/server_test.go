@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -372,4 +373,130 @@ func TestServerRunShutdownReleasesWebListener(t *testing.T) {
 		t.Fatalf("web port %d was not released after shutdown: %v", port, err)
 	}
 	_ = rebind.Close()
+}
+
+func freeLocalPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port
+}
+
+func startServerForTest(t *testing.T, home string, opt RunOptions) {
+	t.Helper()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- RunWithOptions(home, opt)
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for !client.Alive(home) && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !client.Alive(home) {
+		select {
+		case err := <-errCh:
+			t.Fatalf("server exited early: %v", err)
+		default:
+			t.Fatal("server did not start listening")
+		}
+	}
+	t.Cleanup(func() {
+		_, _ = client.Call(home, false, proto.Request{Op: "shutdown"})
+		select {
+		case err := <-errCh:
+			if err != nil {
+				t.Errorf("server shutdown error: %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Error("server did not exit after shutdown")
+		}
+	})
+}
+
+func TestServerConfigDisablesWebHost(t *testing.T) {
+	for _, k := range []string{"AGENTBUS_CONFIG", "AGENTBUS_WEB", "AGENTBUS_WEB_UI", "AGENTBUS_WEB_HOST", "AGENTBUS_WEB_PORT", "AGENTBUS_WEB_TOKEN"} {
+		t.Setenv(k, "")
+	}
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("[web]\nenabled = false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	startServerForTest(t, home, RunOptions{})
+
+	st, err := client.Call(home, false, proto.Request{Op: "status"})
+	if err != nil || !st.Ok {
+		t.Fatalf("status RPC failed: st=%+v err=%v", st, err)
+	}
+	if st.WebAddr != "" {
+		t.Fatalf("WebAddr = %q, want empty when [web] enabled = false", st.WebAddr)
+	}
+}
+
+func TestServerConfigDisablesWebUIOnly(t *testing.T) {
+	for _, k := range []string{"AGENTBUS_CONFIG", "AGENTBUS_WEB", "AGENTBUS_WEB_UI", "AGENTBUS_WEB_HOST", "AGENTBUS_WEB_PORT", "AGENTBUS_WEB_TOKEN"} {
+		t.Setenv(k, "")
+	}
+	port := freeLocalPort(t)
+	home := t.TempDir()
+	cfgText := fmt.Sprintf("[web]\nenabled = true\nui = false\nhost = \"127.0.0.1\"\nport = %d\n", port)
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(cfgText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	startServerForTest(t, home, RunOptions{})
+
+	st, err := client.Call(home, false, proto.Request{Op: "status"})
+	if err != nil || !st.Ok {
+		t.Fatalf("status RPC failed: st=%+v err=%v", st, err)
+	}
+	wantAddr := fmt.Sprintf("127.0.0.1:%d", port)
+	if st.WebAddr != wantAddr || !st.WebUIDisabled {
+		t.Fatalf("status = (WebAddr=%q, WebUIDisabled=%v), want (%q, true)", st.WebAddr, st.WebUIDisabled, wantAddr)
+	}
+
+	respRoot, err := http.Get("http://" + wantAddr + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	respRoot.Body.Close()
+	if respRoot.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET / = %d, want 404 when [web] ui = false", respRoot.StatusCode)
+	}
+
+	respAPI, err := http.Get("http://" + wantAddr + "/api/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	respAPI.Body.Close()
+	if respAPI.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/state = %d, want 200 when [web] ui = false", respAPI.StatusCode)
+	}
+}
+
+func TestServerRunOptionsOverrideConfig(t *testing.T) {
+	for _, k := range []string{"AGENTBUS_CONFIG", "AGENTBUS_WEB", "AGENTBUS_WEB_UI", "AGENTBUS_WEB_HOST", "AGENTBUS_WEB_PORT", "AGENTBUS_WEB_TOKEN"} {
+		t.Setenv(k, "")
+	}
+	port := freeLocalPort(t)
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("[web]\nenabled = false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	enable := true
+	startServerForTest(t, home, RunOptions{WebEnabled: &enable, WebPort: port})
+
+	st, err := client.Call(home, false, proto.Request{Op: "status"})
+	if err != nil || !st.Ok {
+		t.Fatalf("status RPC failed: st=%+v err=%v", st, err)
+	}
+	wantAddr := fmt.Sprintf("127.0.0.1:%d", port)
+	if st.WebAddr != wantAddr || st.WebUIDisabled {
+		t.Fatalf("CLI override failed: WebAddr=%q WebUIDisabled=%v, want %q false", st.WebAddr, st.WebUIDisabled, wantAddr)
+	}
 }

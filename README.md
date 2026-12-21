@@ -252,14 +252,41 @@ Flags go before positional arguments (Go `flag` convention):
 - **MCP** — `agentbus mcp` exposes `who`, `peers`, `announce`, `send`, `ask`,
   `reply`, `inbox`, `receipt` and `state` as tools for hook-less harnesses.
 
-All HTTP endpoints bind loopback. Set `AGENTBUS_WEB_TOKEN` for a bearer token,
-`AGENTBUS_WEB=0` to disable HTTP, `AGENTBUS_WEB_PORT` to move the port.
+All HTTP endpoints bind loopback by default. Hosting the web dashboard and HTTP
+server can be configured or disabled via `~/.agentbus/config.toml`, environment
+variables, or `agentbus serve` flags:
+
+```bash
+agentbus config --init            # create ~/.agentbus/config.toml (web enabled)
+agentbus config --init --no-web   # disable the HTTP server completely (web.enabled = false)
+agentbus config --init --no-web-ui # keep /api and /a2a, disable hosting / HTML (web.ui = false)
+agentbus config                   # inspect resolved configuration
+agentbus serve --detach --no-web  # one-shot override for the daemon
+```
 
 ## Configuration
+
+Optional TOML config file: `$AGENTBUS_HOME/config.toml` (default
+`~/.agentbus/config.toml`, override with `AGENTBUS_CONFIG`). Precedence:
+**CLI flags > `AGENTBUS_*` environment variables > `config.toml` > defaults**.
+
+```toml
+[web]
+enabled = true       # false disables the HTTP listener completely
+ui = true            # false disables hosting the dashboard HTML at / (keeps /api and /a2a)
+host = "127.0.0.1"
+port = 8787
+# token = ""         # optional bearer token
+
+[bus]
+# idle_ttl = 86400   # seconds before idle sessions expire (0 disables)
+# busy_ttl = 1200    # seconds a working state stays valid without activity
+```
 
 | Variable | Purpose |
 |---|---|
 | `AGENTBUS_HOME` | state directory, default `~/.agentbus` |
+| `AGENTBUS_CONFIG` | path to `config.toml`, default `$AGENTBUS_HOME/config.toml` |
 | `AGENTBUS_AGENT` | force the agent label |
 | `AGENTBUS_NAME` | preferred name for hook registration |
 | `AGENTBUS_SESSION_ID` | identity override outside hooks |
@@ -267,7 +294,8 @@ All HTTP endpoints bind loopback. Set `AGENTBUS_WEB_TOKEN` for a bearer token,
 | `AGENTBUS_WAKE` | `request` (default), `urgent` or `all` |
 | `AGENTBUS_PUSH` | `0` disables native push registration; hooks remain |
 | `AGENTBUS_KIMI_URL` / `AGENTBUS_KIMI_TOKEN` | optional loopback Kimi Server API override |
-| `AGENTBUS_WEB` / `AGENTBUS_WEB_PORT` / `AGENTBUS_WEB_TOKEN` | dashboard/API knobs |
+| `AGENTBUS_WEB` / `AGENTBUS_WEB_UI` | `0` disables HTTP server / disables dashboard HTML at `/` |
+| `AGENTBUS_WEB_HOST` / `AGENTBUS_WEB_PORT` / `AGENTBUS_WEB_TOKEN` | HTTP bind host/port and optional bearer token |
 | `AGENTBUS_BIN` | override the binary used by the npm launcher |
 | `CLAUDE_CONFIG_DIR` / `KIMI_CODE_HOME` / `CODEX_HOME` / `DSH_HOME` | override agent config roots during detection and setup |
 

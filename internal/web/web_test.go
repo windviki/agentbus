@@ -127,6 +127,28 @@ func TestIndexDashboardFixes(t *testing.T) {
 	}
 }
 
+func TestIndexThemeAndEnhancements(t *testing.T) {
+	page := string(indexHTML)
+	for _, want := range []string{
+		`[data-theme="light"]`,
+		`[data-theme="dark"]`,
+		`id="themeLight"`,
+		`id="themeDark"`,
+		`localStorage.getItem("ab-theme")`,
+		`id="rosterSearch"`,
+		`id="feedSearch"`,
+		`id="sessionStrip"`,
+		`function formatBody(`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("index.html missing expected token %q", want)
+		}
+	}
+	if strings.Contains(page, "radial-gradient(") {
+		t.Error("index.html should avoid decorative radial-gradient background glows")
+	}
+}
+
 func TestHandleState(t *testing.T) {
 	s, b, _ := newTestServer(t, "")
 	if _, _, err := b.Register("sid:a", "alice", "antigravity", "/repo", "main", 0, ""); err != nil {
@@ -506,5 +528,78 @@ func TestServeHTTPCheck(t *testing.T) {
 	t.Setenv("AGENTBUS_WEB_PORT", strconv.Itoa(8787))
 	if ServeHTTPCheck() {
 		t.Fatal("ServeHTTPCheck() with AGENTBUS_WEB=0 = true, want false")
+	}
+}
+
+func TestWebUIDisabledKeepsAPIAndA2A(t *testing.T) {
+	s, _, _ := newTestServer(t, "")
+	s.uiDisabled = true
+	h := s.handler()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("GET / with uiDisabled=true = %d, want 404", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/state", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/state with uiDisabled=true = %d, want 200", rec.Code)
+	}
+	var got stateDTO
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.OK || got.UIEnabled {
+		t.Fatalf("unexpected stateDTO when uiDisabled=true: %+v", got)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/.well-known/agent-card.json", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /.well-known/agent-card.json with uiDisabled=true = %d, want 200", rec.Code)
+	}
+}
+
+func TestStartWithOptionsDisabledAndUIOptOut(t *testing.T) {
+	b := bus.New(bus.Options{
+		Now:      func() time.Time { return time.Unix(1700000000, 0) },
+		PidAlive: func(int, string) bool { return true },
+	})
+
+	addr, stop := StartWithOptions(b, "0.5.0-test", time.Now(), Options{Enabled: false, UI: true, Host: "127.0.0.1", Port: 18999}, nil)
+	defer stop()
+	if addr != "" {
+		t.Fatalf("StartWithOptions(Enabled=false) addr = %q, want empty", addr)
+	}
+	if CheckHTTP(Options{Enabled: false, Host: "127.0.0.1", Port: 18999}) {
+		t.Fatal("CheckHTTP(Enabled=false) = true, want false")
+	}
+
+	// Pick an ephemeral port, then bind with UI=false.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+
+	opts := Options{Enabled: true, UI: false, Host: "127.0.0.1", Port: port}
+	addr, stop2 := StartWithOptions(b, "0.5.0-test", time.Now(), opts, nil)
+	defer stop2()
+	if addr != "127.0.0.1:"+strconv.Itoa(port) {
+		t.Fatalf("addr = %q, want 127.0.0.1:%d", addr, port)
+	}
+	if !CheckHTTP(opts) {
+		t.Fatal("CheckHTTP(Enabled=true, UI=false) = false, want true")
+	}
+	resp, err := http.Get("http://" + addr + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET / on UI-disabled listener = %d, want 404", resp.StatusCode)
 	}
 }
