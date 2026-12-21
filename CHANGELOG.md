@@ -28,6 +28,7 @@ All notable user-visible changes are documented here. The format follows
 - TTY detection now rejects redirected character devices such as `/dev/null`,
   and shell installs replace the executable atomically after a successful build.
 - Release checksums and setup tests support both `sha256sum` and macOS `shasum`.
+- macOS CI and release artifacts use a current Go toolchain for macOS 26 compatibility.
 
 ## [0.5.0] - 2026-12-20
 
