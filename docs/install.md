@@ -19,14 +19,17 @@ Two supported entry points produce the same result:
 
 ## Requirements
 
-- **OS**: Linux and native Windows (PID-based liveness), or macOS (TTL-based
-  liveness). Windows x64/arm64 packages are included.
+- **OS**: Linux, macOS (Darwin `sysctl`), and native Windows (Win32) — all
+  with native process ancestry and PID + start-time liveness. Prebuilt
+  x64/arm64 binaries are shipped for all three platforms.
 - **Node.js 18+** for the npm package; the CLI itself is a Go binary.
 - **Go 1.22+** only when building from source. The native Windows source
   installer supports Windows PowerShell 5.1 and PowerShell 7+.
 - No database, no service to configure. The daemon starts on first use and
-  listens on a private unix socket under `~/.agentbus` on Linux/macOS, or a
-  per-user named pipe on Windows.
+  listens on a private unix socket under `~/.agentbus` on Linux/macOS (with an
+  automatic short private `/tmp` fallback when a custom `AGENTBUS_HOME` exceeds
+  the OS `sun_path` limit, e.g. 103 bytes on macOS), or a per-user named pipe
+  on Windows.
 
 ## npm
 
@@ -206,6 +209,7 @@ Files that were modified are backed up as `*.agentbus-bak`; restore one with
 | Dashboard port 8787 is busy | `AGENTBUS_WEB_PORT=8788 agentbus status` (the daemon reads the env at start; `agentbus stop` first) |
 | Messages arrive twice | both a plugin and hooks are active; pick one — `agentbus setup` uses hooks, the plugin bundle is the alternative |
 | `dsh plugin add` failed | the plugin was still extracted; run the printed `dsh plugin --profile web add <path>` manually, or add the loader row from [integrations/dsh.md](integrations/dsh.md) |
-| macOS sessions linger after a crash | liveness is TTL-based on macOS; `agentbus leave` or wait for the TTL, or `agentbus stop` to reset the daemon |
+| macOS GUI app hooks cannot find `agentbus` | GUI-launched apps on macOS may not inherit `~/.zshrc` `PATH`; link or install `agentbus` into a system/Homebrew bin dir on the app's `PATH`, or run `agentbus doctor` from inside the app's terminal |
+| Session lingers after a crash (no PID attached) | sessions with an owning agent PID are reaped immediately on Linux, macOS, and Windows; PID-less sessions use TTL, or run `agentbus prune` / `agentbus leave` |
 
 More troubleshooting per agent: [the integration guides](integrations/).

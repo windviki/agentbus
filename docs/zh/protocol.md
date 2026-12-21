@@ -75,7 +75,7 @@ reason 映射为 `agent.steer`。
 
 | 平台 | 端点 |
 |---|---|
-| Linux / macOS | `$AGENTBUS_HOME/bus.sock`，0600 |
+| Linux / macOS | `$AGENTBUS_HOME/bus.sock`，0600（当路径超过系统 `sun_path` 上限时自动回退到 `/tmp/ab-<uid>-<hash>/bus.sock`，目录权限 `0700`：macOS 上限 103 字节、Linux 107 字节） |
 | 原生 Windows | `\\.\pipe\agentbus-<hash>`，由规范化 `AGENTBUS_HOME` 派生；管道 ACL 只允许当前用户访问 |
 
 `agentbus status` / `doctor` 会打印当前端点。客户端应使用 Go client transport，
@@ -204,8 +204,8 @@ A2A 排队后同步返回，不代表模型已处理。streaming/tasks/artifacts
 | `agentbus_receipt` | `message_id` | `receipt` |
 | `agentbus_state` | `state` | `state` |
 
-身份由原生进程祖先链决定（Linux `/proc`、Windows Toolhelp/Win32、macOS `ps`）；
-同一 agent 进程的工具调用共享信箱。
+身份由原生进程祖先链决定（Linux `/proc`、macOS Darwin `sysctl`、Windows
+Toolhelp/Win32、其他 Unix 平台 `ps`）；同一 agent 进程的工具调用共享信箱。
 
 ## 9. 环境变量
 

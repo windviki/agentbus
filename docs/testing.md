@@ -36,8 +36,9 @@ On native Windows, also run:
 powershell -ExecutionPolicy Bypass -File .\test\install-windows.ps1
 ```
 
-CI runs the unit, installer, bus, DSH and npm suites on `windows-latest`, and
-cross-builds Windows x64/arm64 alongside Linux and macOS.
+CI runs the unit, installer, bus, DSH and npm suites on `ubuntu-latest`,
+`macos-latest`, and `windows-latest`, and cross-builds Linux, macOS, and
+Windows x64/arm64 binaries.
 
 The script starts its own daemon inside a `mktemp`ed `AGENTBUS_HOME` (dashboard
 port defaults to 18787 and can be overridden with `AGENTBUS_WEB_PORT`), stops
@@ -206,6 +207,18 @@ Claude authenticated frames and disconnect-safe long polls. `test/setup.sh`,
 `test/install-windows.ps1` and `scripts/test-npm.sh` exercise the actual Windows
 binary, installer and daemon without requiring model quota.
 
+### Native macOS verification (2026-12-21)
+
+The full unit (`go test -race ./...`), installer (`test/setup.sh`), end-to-end
+(`test/e2e.sh`), native transport (`test/native-push.mjs`), DSH
+(`test/dsh-idle-wake.sh`) and npm packaging (`scripts/test-npm.sh`) suites pass
+on native macOS (`darwin/arm64`, Go 1.25.7). Native Darwin `sysctl`
+(`kern.proc.pid` / `kern.procargs2`) covers process ancestry, macOS `.app`
+bundle / space-containing paths, and immediate PID + microsecond start-time
+liveness; `localconn` automatically handles macOS's 103-byte `sun_path` limit
+for long `AGENTBUS_HOME` / `$TMPDIR` paths; and `pathutil` normalizes
+`/tmp`↔`/private/tmp`, `/var`↔`/private/var`, and `/etc`↔`/private/etc`.
+
 ## 9. Dashboard shows 0 sessions: troubleshooting
 
 If `agentbus who` has sessions but the dashboard/API is empty:
@@ -213,7 +226,8 @@ If `agentbus who` has sessions but the dashboard/API is empty:
 ```bash
 curl -s http://127.0.0.1:8787/api/state | jq '.sessions|length'
 # find the process holding 8787 and check its AGENTBUS_HOME
-ss -ltnp | grep 8787   # or read /proc/net/tcp + /proc/<pid>/fd
+ss -ltnp | grep 8787                 # Linux (or /proc/net/tcp + /proc/<pid>/fd)
+lsof -nP -iTCP:8787 -sTCP:LISTEN     # macOS
 ```
 
 Common cause: an early test daemon still holds 8787, so the daemon for

@@ -120,7 +120,14 @@ for target in $TARGETS; do
 done
 
 echo "== checksums"
-(cd "$OUT" && sha256sum ./*.tgz ./*.tar.gz > SHA256SUMS)
+if command -v sha256sum >/dev/null 2>&1; then
+  (cd "$OUT" && sha256sum ./*.tgz ./*.tar.gz > SHA256SUMS)
+elif command -v shasum >/dev/null 2>&1; then
+  (cd "$OUT" && shasum -a 256 ./*.tgz ./*.tar.gz > SHA256SUMS)
+else
+  echo "build-release: neither sha256sum nor shasum found" >&2
+  exit 1
+fi
 
 echo "== artifacts in $OUT"
 ls -lh "$OUT"

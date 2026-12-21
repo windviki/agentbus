@@ -108,8 +108,8 @@ agentbus version
 agentbus setup --dry-run
 ```
 
-同时运行 `sha256sum -c SHA256SUMS`，并解包一个二进制验证。发布有问题时发 patch，
-不要 unpublish；必要时 deprecate：
+同时运行 `sha256sum -c SHA256SUMS`（macOS 也可用 `shasum -a 256 -c SHA256SUMS`），
+并解包一个二进制验证。发布有问题时发 patch，不要 unpublish；必要时 deprecate：
 
 ```bash
 npm deprecate @aixyzstudio/agentbus-cli@0.2.0 "broken binary; use 0.2.1"

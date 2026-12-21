@@ -22,7 +22,22 @@ if [ "$(go env GOOS)" = "windows" ]; then EXE=agentbus.exe; fi
 BIN="$TMP/bin/$EXE"
 mkdir -p "$HOME_DIR/.claude" "$HOME_DIR/.zcode/cli" "$HOME_DIR/.kimi-code" "$HOME_DIR/.codex" "$HOME_DIR/.gemini/antigravity-cli" "$TMP/bin"
 
-fail() { echo "setup-test: FAIL: $*" >&2; echo "--- tree ---" >&2; find "$HOME_DIR" -type f -maxdepth 6 >&2; exit 1; }
+fail() { echo "setup-test: FAIL: $*" >&2; echo "--- tree ---" >&2; find "$HOME_DIR" -maxdepth 6 -type f >&2; exit 1; }
+hash_stdin() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$@"
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$@"
+  else
+    "$PYTHON" -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
+  fi
+}
+tree_hash() {
+  (cd "$1" && find . -type f ! -name '*.agentbus-bak' | sort | while IFS= read -r f; do
+    printf '%s\n' "$f"
+    hash_stdin < "$f"
+  done | hash_stdin)
+}
 
 echo "== build"
 (cd "$ROOT" && go build -o "$BIN" .)
@@ -116,9 +131,9 @@ print("   files look correct")
 PY
 
 echo "== idempotent"
-before="$(cd "$HOME_DIR" && find . -type f ! -name '*.agentbus-bak' | sort | xargs sha256sum | sha256sum)"
+before="$(tree_hash "$HOME_DIR")"
 "$BIN" setup --yes --agents claude,zcode,kimi,codex,antigravity >"$TMP/install2.log"
-after="$(cd "$HOME_DIR" && find . -type f ! -name '*.agentbus-bak' | sort | xargs sha256sum | sha256sum)"
+after="$(tree_hash "$HOME_DIR")"
 [ "$before" = "$after" ] || fail "second setup changed files"
 grep -q 'agentbus setup' "$TMP/install2.log" || fail "second setup produced no report"
 

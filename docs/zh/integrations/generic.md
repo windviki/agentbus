@@ -41,8 +41,8 @@ agentbus inbox [--wait 60]                     # 长轮询等待回复
 
 工具：`agentbus_who`、`agentbus_peers`、`agentbus_announce`、`agentbus_send`、
 `agentbus_ask`、`agentbus_reply`、`agentbus_inbox`、`agentbus_receipt`、
-`agentbus_state`。会话身份仍来自原生进程祖先关系（Linux `/proc`、Windows
-Win32、macOS `ps`），因此同一 agent 进程的
+`agentbus_state`。会话身份仍来自原生进程祖先关系（Linux `/proc`、macOS
+Darwin `sysctl`、Windows Win32、其他 Unix `ps`），因此同一 agent 进程的
 所有工具调用共享一个信箱。权衡：工具 schema 会常驻 prompt（空闲时也有一定
 token 开销），所以有 hook 能力的 agent 应改用 hooks。
 

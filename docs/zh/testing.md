@@ -36,8 +36,8 @@ node test/native-push.mjs  # 通过真实二进制验证原生传输
 powershell -ExecutionPolicy Bypass -File .\test\install-windows.ps1
 ```
 
-CI 在 `windows-latest` 运行单元、安装器、总线、DSH 与 npm 测试，并在 Linux、
-macOS 之外交叉构建 Windows x64/arm64。
+CI 在 `ubuntu-latest`、`macos-latest` 与 `windows-latest` 运行单元、安装器、
+总线、DSH 与 npm 测试，并交叉构建 Linux、macOS 与 Windows 的 x64/arm64 二进制。
 
 脚本会在 `mktemp` 的 `AGENTBUS_HOME` 中自起 daemon（看板端口默认 18787，
 可用 `AGENTBUS_WEB_PORT` 覆盖），退出时停止 daemon，不碰真实 `~/.agentbus`。
@@ -182,6 +182,17 @@ socket frame（含空闲策略且不重复）、Kimi `steer` + 幂等空闲 `pro
 `test/native-push.mjs`、`test/dsh-idle-wake.mjs`、`test/install-windows.ps1` 和
 `scripts/test-npm.sh` 均运行真实 Windows 二进制、安装器与 daemon，不消耗模型额度。
 
+### 原生 macOS 验证（2026-12-21）
+
+单元（`go test -race ./...`）、安装器（`test/setup.sh`）、端到端（`test/e2e.sh`）、
+原生传输（`test/native-push.mjs`）、DSH（`test/dsh-idle-wake.sh`）与 npm 打包
+（`scripts/test-npm.sh`）测试均在原生 macOS（`darwin/arm64`，Go 1.25.7）全部通过。
+原生 Darwin `sysctl`（`kern.proc.pid` / `kern.procargs2`）覆盖进程祖先探测、
+macOS `.app` 包与含空格路径，以及基于微秒启动时间的即时 PID 存活检测；`localconn`
+自动兼容 macOS 103 字节 `sun_path` 上限（长 `AGENTBUS_HOME` / `$TMPDIR`）；
+`pathutil` 统一规范 `/tmp`↔`/private/tmp`、`/var`↔`/private/var` 与
+`/etc`↔`/private/etc`。
+
 ## 9. 看板显示 0 会话的排查
 
 若 `agentbus who` 有会话但看板/API 为空：
@@ -189,7 +200,8 @@ socket frame（含空闲策略且不重复）、Kimi `steer` + 幂等空闲 `pro
 ```bash
 curl -s http://127.0.0.1:8787/api/state | jq '.sessions|length'
 # 找到占用 8787 的进程，核对它的 AGENTBUS_HOME
-ss -ltnp | grep 8787   # 或读 /proc/net/tcp + /proc/<pid>/fd
+ss -ltnp | grep 8787                 # Linux（或读 /proc/net/tcp + /proc/<pid>/fd）
+lsof -nP -iTCP:8787 -sTCP:LISTEN     # macOS
 ```
 
 常见原因：早期测试 daemon 仍占用 8787，而 `~/.agentbus` 的 daemon 绑定失败

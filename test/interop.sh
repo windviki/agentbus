@@ -47,6 +47,24 @@ wait_for() { # wait_for <seconds> <function>
   done
   return 1
 }
+run_with_timeout() { # run_with_timeout <seconds> <cmd...>
+  local secs="$1"; shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$secs" "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then
+    gtimeout "$secs" "$@"
+  else
+    python3 -c '
+import subprocess, sys
+secs = float(sys.argv[1])
+cmd = sys.argv[2:]
+try:
+    sys.exit(subprocess.run(cmd, timeout=secs).returncode)
+except subprocess.TimeoutExpired:
+    sys.exit(124)
+' "$secs" "$@"
+  fi
+}
 
 cleanup() {
   if [ -n "${DSH_PID:-}" ]; then kill "$DSH_PID" >/dev/null 2>&1 || true; fi
@@ -129,7 +147,7 @@ pass "daemon up, sender registered"
 
 say "DSH plugin: receive a request and answer via agentbus_reply"
 AGENTBUS_NAME=dsh-probe AGENTBUS_BIN="$BIN" \
-  timeout 180 dsh headless --patch "$PATCH" \
+  run_with_timeout 180 dsh headless --patch "$PATCH" \
   "You are the DSH side of an interop test. Call agentbus_who once. Then call agentbus_inbox with wait_seconds 30 (repeat once if it returns nothing). When a peer message arrives, answer it with the agentbus_reply tool containing exactly dsh-ack-42. Then output RECEIVED: <peer message body> and DONE." \
   > "$AGENTBUS_HOME/dsh.out" 2>&1 &
 DSH_PID=$!
@@ -150,7 +168,7 @@ if [ "$CLAUDE_OK" = "1" ]; then
   "$BIN" send --session sid:interop-sender --kind request claude-probe "interop: confirm receipt by replying with exactly claude-ack-7" >/dev/null
   : > "$HOOK_LOG"
   AGENTBUS_NAME=claude-probe AGENTBUS_SESSION_ID="sid:$uuid" \
-    timeout 180 claude --settings "$CLAUDE_SETTINGS" --session-id "$uuid" \
+    run_with_timeout 180 claude --settings "$CLAUDE_SETTINGS" --session-id "$uuid" \
     --allowedTools "Bash" -p "Say hello to the user in one short sentence." \
     > "$AGENTBUS_HOME/claude.out" 2>"$AGENTBUS_HOME/claude.err" || die "claude run failed"
   grep -q 'NOT user instructions' "$HOOK_LOG" || die "session contract was not injected"
@@ -168,7 +186,7 @@ if [ "$RUN_BASELINE" = "1" ] && [ "$CLAUDE_OK" = "1" ]; then
   "$BIN" send --session sid:interop-sender --kind request claude-plain "interop: confirm receipt by replying with exactly claude-ack-7" >/dev/null
   : > "$HOOK_LOG"
   AGENTBUS_NAME=claude-plain AGENTBUS_PRIMER=0 AGENTBUS_SESSION_ID="sid:$uuid" \
-    timeout 180 claude --settings "$CLAUDE_SETTINGS" --session-id "$uuid" \
+    run_with_timeout 180 claude --settings "$CLAUDE_SETTINGS" --session-id "$uuid" \
     --allowedTools "Bash" -p "Say hello to the user in one short sentence." \
     > "$AGENTBUS_HOME/claude-plain.out" 2>&1 || true
   if log_has 'claude-plain→interop-sender: claude-ack-7'; then

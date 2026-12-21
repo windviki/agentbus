@@ -11,6 +11,21 @@ func Key(p string) string {
 	if runtime.GOOS == "windows" {
 		return strings.ToLower(p)
 	}
+	if runtime.GOOS == "darwin" {
+		return normalizeDarwinPrefix(p)
+	}
+	return p
+}
+
+// normalizeDarwinPrefix canonicalizes macOS system symlinks (/tmp, /var, /etc
+// -> /private/...) so hook paths like /tmp/repo compare equal to resolved
+// paths from os.Getwd() or git rev-parse (/private/tmp/repo).
+func normalizeDarwinPrefix(p string) string {
+	for _, prefix := range []string{"/tmp", "/var", "/etc"} {
+		if p == prefix || strings.HasPrefix(p, prefix+"/") {
+			return "/private" + p
+		}
+	}
 	return p
 }
 
@@ -50,10 +65,20 @@ func IsAbs(p string) bool {
 
 func Rel(base, target string) (string, bool) {
 	rel, err := filepath.Rel(base, target)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", false
+	if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return filepath.ToSlash(rel), true
 	}
-	return filepath.ToSlash(rel), true
+	if runtime.GOOS == "darwin" {
+		nb := normalizeDarwinPrefix(filepath.Clean(strings.TrimSpace(base)))
+		nt := normalizeDarwinPrefix(filepath.Clean(strings.TrimSpace(target)))
+		if nb != base || nt != target {
+			rel, err = filepath.Rel(nb, nt)
+			if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return filepath.ToSlash(rel), true
+			}
+		}
+	}
+	return "", false
 }
 
 func ShortenHome(p, home string) string {

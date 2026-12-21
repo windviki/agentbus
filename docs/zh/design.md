@@ -64,10 +64,12 @@ loopback Server API、DSH 的 `agent.steer` 与 Codex 异步 hooks 降低延迟�
 统一为 `sid:<id>`。hook 写入私有 pid→sid 映射，让没有会话环境变量的 Bash 子进程
 也解析到同一信箱。映射按工作区隔离，支持父目录与旧格式回退，避免共享宿主 PID
 的多个会话都变成最后写入者。最后兜底是原生进程祖先链得到的
-`pid:<pid>:<starttime>`（Linux `/proc`、Windows Toolhelp/Win32、macOS `ps`）。
+`pid:<pid>:<starttime>`（Linux `/proc`、macOS Darwin `sysctl`
+`kern.proc.pid`/`kern.procargs2`、Windows Toolhelp/Win32、其他 Unix 平台 `ps`）。
 
-名字规范化为 `[a-z0-9-]{1,32}`，冲突追加 `-2` 等。Linux 与 Windows 用 PID +
-启动时间判断存活，macOS 使用 6 小时 TTL。离开的名字保留 1 小时墓碑。
+名字规范化为 `[a-z0-9-]{1,32}`，冲突追加 `-2` 等。Linux、macOS 与 Windows 均用
+PID + 启动时间判断存活；无 PID 会话与其他平台回退为 6 小时 TTL。离开的名字保留
+1 小时墓碑。
 
 presence 与 activity 分离：`working` 表示在 turn 内，`idle` 表示仍在 prompt 等待。
 prompt/tool/turn-start 上报 working，Stop/Interrupt/StopFailure 上报 idle。超过

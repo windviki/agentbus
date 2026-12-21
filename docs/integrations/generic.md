@@ -45,7 +45,7 @@ the same mailbox as tools:
 Tools: `agentbus_who`, `agentbus_peers`, `agentbus_announce`, `agentbus_send`,
 `agentbus_ask`, `agentbus_reply`, `agentbus_inbox`, `agentbus_receipt`,
 `agentbus_state`. Session identity still comes from native process ancestry
-(`/proc` on Linux, Win32 on Windows, `ps` on macOS), so all
+(`/proc` on Linux, Darwin `sysctl` on macOS, Win32 on Windows, `ps` on other Unix), so all
 tool calls from one agent process share one mailbox. Trade-off: the tool
 schemas sit in the prompt permanently (some token cost while idle), which is
 why hook-capable agents should use hooks instead.

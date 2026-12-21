@@ -17,13 +17,15 @@ skill。
 
 ## 环境要求
 
-- **操作系统**：Linux 与原生 Windows（基于 PID 的 liveness），或 macOS
-  （基于 TTL 的 liveness）。包含 Windows x64/arm64 安装包。
+- **操作系统**：Linux、macOS（Darwin `sysctl`）与原生 Windows（Win32），三者均
+  支持原生进程祖先探测与 PID + 启动时间存活检测。三平台均提供 x64/arm64 预构建包。
 - **Node.js 18+** 用于 npm 包；CLI 本身是 Go 二进制。
 - **Go 1.22+** 仅在从源码构建时需要。原生 Windows 源码安装器支持 Windows
   PowerShell 5.1 与 PowerShell 7+。
 - 无需数据库，也无需配置服务。daemon 首次使用时启动，在 Linux/macOS 监听
-  `~/.agentbus` 下的私有 unix socket，在 Windows 使用每用户命名管道。
+  `~/.agentbus` 下的私有 unix socket（当自定义 `AGENTBUS_HOME` 超过系统
+  `sun_path` 上限时，例如 macOS 的 103 字节，会自动回退到 `/tmp` 下的私有短目录），
+  在 Windows 使用每用户命名管道。
 
 ## npm
 
@@ -196,6 +198,7 @@ npm uninstall -g @aixyzstudio/agentbus-cli     # or: rm ~/.local/bin/agentbus
 | 看板端口 8787 被占用 | `AGENTBUS_WEB_PORT=8788 agentbus status`（daemon 在启动时读取环境变量；先执行 `agentbus stop`） |
 | 消息收到两次 | 插件与 hooks 同时生效；二选一——`agentbus setup` 用 hooks，插件包是另一种方案 |
 | `dsh plugin add` 失败 | 插件已经解出；手动运行打印出的 `dsh plugin --profile web add <path>`，或按 [integrations/dsh.md](integrations/dsh.md) 添加 loader 行 |
-| macOS 崩溃后会话残留 | macOS 上 liveness 基于 TTL；`agentbus leave` 或等待 TTL 过期，或 `agentbus stop` 重置 daemon |
+| macOS GUI 应用内 hook 找不到 `agentbus` | 从 Finder/Dock 启动的 macOS 应用未必继承 `~/.zshrc` 的 `PATH`；将 `agentbus` 放到应用可见的目录（如 Homebrew bin 目录），或在应用内置终端运行 `agentbus doctor` 检查 |
+| 崩溃后无 PID 会话残留 | 关联了宿主 PID 的会话在 Linux、macOS 与 Windows 都会立即回收；无 PID 会话按 TTL 过期，或执行 `agentbus prune` / `agentbus leave` |
 
 各 agent 的更多排障见 [集成指南](integrations/)。

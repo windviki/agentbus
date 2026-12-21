@@ -77,7 +77,7 @@ The wire format is one JSON-lines request/response per line on every platform:
 
 | Platform | Endpoint |
 |---|---|
-| Linux / macOS | `$AGENTBUS_HOME/bus.sock`, mode 0600 |
+| Linux / macOS | `$AGENTBUS_HOME/bus.sock`, mode 0600 (or `/tmp/ab-<uid>-<hash>/bus.sock` inside a `0700` dir when `$AGENTBUS_HOME/bus.sock` exceeds the OS `sun_path` limit: 103 bytes on macOS, 107 on Linux) |
 | Native Windows | `\\.\pipe\agentbus-<hash>`, derived from the canonical `AGENTBUS_HOME`; the pipe ACL grants access only to the current user |
 
 `agentbus status` / `doctor` prints the active endpoint. Clients should use the
@@ -216,8 +216,9 @@ tools/call.
 | `agentbus_receipt` | `message_id` | `receipt` |
 | `agentbus_state` | `state` | `state` |
 
-Identity uses native process ancestry (`/proc` on Linux, Toolhelp/Win32 on
-Windows, `ps` on macOS); calls from one agent process share a mailbox.
+Identity uses native process ancestry (`/proc` on Linux, Darwin `sysctl` on
+macOS, Toolhelp/Win32 on Windows, `ps` on other Unix platforms); calls from one
+agent process share a mailbox.
 
 ## 9. Environment variables
 

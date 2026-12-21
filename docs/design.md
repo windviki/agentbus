@@ -75,11 +75,12 @@ so Bash subprocesses without a session variable resolve the same mailbox. Maps
 are scoped by workspace with parent-directory lookup and legacy fallback, so a
 multiplexed host PID does not collapse sessions into the last writer. The final
 fallback is `pid:<pid>:<starttime>` from native process ancestry (`/proc` on
-Linux, Toolhelp/Win32 on Windows, `ps` on macOS).
+Linux, Darwin `sysctl` `kern.proc.pid`/`kern.procargs2` on macOS,
+Toolhelp/Win32 on Windows, `ps` on other Unix platforms).
 
-Names are normalized to `[a-z0-9-]{1,32}`; collisions receive `-2`, etc. Linux
-and Windows use PID + start-time liveness; macOS uses a six-hour TTL. Departed
-names are tombstoned for an hour.
+Names are normalized to `[a-z0-9-]{1,32}`; collisions receive `-2`, etc. Linux,
+macOS, and Windows use PID + start-time liveness; PID-less sessions and other
+platforms fall back to a six-hour TTL. Departed names are tombstoned for an hour.
 
 Presence is separate from activity. `working` means inside a turn; `idle` means
 alive at a prompt. Prompt/tool/turn-start events assert working, Stop/Interrupt/

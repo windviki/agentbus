@@ -273,10 +273,11 @@ harness 集成。
 
 ## 状态
 
-`agentbus` 处于 1.0 之前。Linux 与 Windows 支持 PID 存活检测；macOS 可用但
-存活回收退化为 TTL。daemon 在 Linux/macOS 使用 unix socket，在原生 Windows
-使用每用户命名管道。公开接口（CLI、hook JSON、socket op）有文档，变更会写入
-CHANGELOG。
+`agentbus` 处于 1.0 之前。Linux、macOS 与 Windows 均支持原生进程祖先探测与
+PID + 启动时间存活检测。daemon 在 Linux/macOS 使用 unix socket（当
+`AGENTBUS_HOME` 超过系统 `sun_path` 长度上限时自动回退到 `/tmp` 下的私有短目录），
+在原生 Windows 使用每用户命名管道。公开接口（CLI、hook JSON、socket op）有
+文档，变更会写入 CHANGELOG。
 
 如果它每天替你省下一次"你也在改这个文件？"的打断，它就值了。
 

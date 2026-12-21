@@ -11,7 +11,7 @@ var skipComms = map[string]bool{
 	"ksh": true, "ash": true, "csh": true, "tcsh": true, "nu": true,
 	"env": true, "timeout": true, "nice": true, "nohup": true,
 	"setsid": true, "sudo": true, "doas": true, "stdbuf": true,
-	"watch": true, "xargs": true, "script": true,
+	"watch": true, "xargs": true, "script": true, "arch": true,
 	"cmd": true, "powershell": true, "pwsh": true, "conhost": true,
 	"openconsole": true, "windowsterminal": true,
 }
@@ -148,7 +148,7 @@ var wrapperHosts = map[string]bool{
 	"pwsh": true, "powershell": true, "cmd": true,
 	"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true,
 	"env": true, "timeout": true, "nice": true, "nohup": true,
-	"setsid": true, "sudo": true, "doas": true,
+	"setsid": true, "sudo": true, "doas": true, "arch": true,
 }
 
 func isAgentbusExecutable(base string) bool {
@@ -260,8 +260,23 @@ func runtimeFlagTakesValue(host, flag string) bool {
 		case "-u", "-c":
 			return true
 		}
+	case "arch":
+		switch flag {
+		case "-arch", "-e":
+			return true
+		}
 	}
 	return false
+}
+
+func normalizeUnixComm(comm string) string {
+	comm = strings.TrimSpace(comm)
+	if comm == "" {
+		return ""
+	}
+	comm = executableBase(comm)
+	comm = strings.TrimPrefix(comm, "-")
+	return strings.ToLower(comm)
 }
 
 func agentbusWrapper(cmdline string) bool {
@@ -282,7 +297,10 @@ func agentbusWrapper(cmdline string) bool {
 	if rest == "" {
 		return false
 	}
-	tokens := splitCommandTokens(rest)
+	return agentbusWrapperTokens(host, splitCommandTokens(rest))
+}
+
+func agentbusWrapperTokens(host string, tokens []string) bool {
 	for i := 0; i < len(tokens); i++ {
 		tok := tokens[i]
 		if host == "env" && strings.Contains(tok, "=") && !strings.HasPrefix(tok, "-") {
@@ -317,8 +335,8 @@ func agentbusWrapper(cmdline string) bool {
 				continue
 			}
 		}
-		if isNestedWrapper := wrapperHosts[stripWrapperExt(executableBase(tok))]; isNestedWrapper && i+1 < len(tokens) {
-			return agentbusWrapper(strings.Join(tokens[i:], " "))
+		if nestedHost := stripWrapperExt(executableBase(tok)); wrapperHosts[nestedHost] && i+1 < len(tokens) {
+			return agentbusWrapperTokens(nestedHost, tokens[i+1:])
 		}
 		return isAgentbusExecutable(executableBase(tok))
 	}

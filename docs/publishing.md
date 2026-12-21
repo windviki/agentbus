@@ -111,8 +111,9 @@ agentbus version
 agentbus setup --dry-run
 ```
 
-Also verify `sha256sum -c SHA256SUMS` and one unpacked binary. Publish a patch
-for a broken release; do not unpublish. Deprecate if needed:
+Also verify `sha256sum -c SHA256SUMS` (or `shasum -a 256 -c SHA256SUMS` on
+macOS) and one unpacked binary. Publish a patch for a broken release; do not
+unpublish. Deprecate if needed:
 
 ```bash
 npm deprecate @aixyzstudio/agentbus-cli@0.2.0 "broken binary; use 0.2.1"

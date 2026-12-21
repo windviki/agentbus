@@ -327,7 +327,7 @@ func recordPidMapFor(home, key string, pid int, start, cwd string) {
 const pidMapPruneInterval = 5 * time.Minute
 
 func maybePrunePidMap(home string) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+	if runtime.GOOS != "linux" && runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
 		return
 	}
 	dir := filepath.Join(home, "pidmap")

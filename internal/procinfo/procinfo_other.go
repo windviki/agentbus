@@ -1,10 +1,7 @@
-//go:build !linux && !windows
+//go:build !linux && !windows && !darwin
 
-// Package procinfo: non-Linux/non-Windows fallback (macOS and other platforms without /proc).
-// Sessions fall back to TTL-based liveness and a best-effort identity from
-// the parent process. The label is derived from the process command line via
-// `ps`, so MCP clients on macOS still attribute tool calls to the right
-// agent CLI (opencode, claude, codex, ...). AGENTBUS_AGENT overrides it.
+// Package procinfo: fallback for Unix/BSD platforms without /proc or Darwin
+// sysctl helpers. Uses `ps` for best-effort ancestor inspection and liveness.
 package procinfo
 
 import (
@@ -38,37 +35,51 @@ func Alive(pid int, start string) bool {
 	return start == "" || cur == start
 }
 
-// FallbackAgent builds a best-effort identity for the given pid (the MCP
-// server's parent, i.e. the agent CLI) using `ps` to read its command line
-// and lstart. Label detection honors AGENTBUS_AGENT.
+// FallbackAgent builds a best-effort identity starting at pid (the MCP
+// server's parent, i.e. the agent CLI) using `ps` to walk past shells and
+// agentbus wrappers. Label detection honors AGENTBUS_AGENT.
 func FallbackAgent(pid int) Agent {
-	if pid <= 1 {
-		return Agent{}
-	}
-	envLabel := os.Getenv("AGENTBUS_AGENT")
-	comm := psField(pid, "comm=")
-	start := psField(pid, "lstart=")
-	if envLabel != "" {
-		return Agent{Pid: pid, Start: start, Label: envLabel}
-	}
-	if skipComms[strings.TrimSpace(comm)] {
-		return Agent{}
-	}
-	cmdline := psField(pid, "command=")
-	label := "unknown"
-	if cmdline != "" {
-		if detected := matchLabel(cmdline); detected != "" {
+	envLabel := strings.TrimSpace(os.Getenv("AGENTBUS_AGENT"))
+	seen := map[int]bool{}
+	for depth := 0; depth < 16 && pid > 1; depth++ {
+		if seen[pid] {
+			break
+		}
+		seen[pid] = true
+		comm := normalizeUnixComm(psField(pid, "comm="))
+		ppid, _ := strconv.Atoi(strings.TrimSpace(psField(pid, "ppid=")))
+		if comm == "" && ppid <= 0 {
+			break
+		}
+		if skipComms[comm] {
+			pid = ppid
+			continue
+		}
+		cmdline := psField(pid, "command=")
+		if comm == "agentbus" || agentbusWrapper(cmdline) {
+			pid = ppid
+			continue
+		}
+		start := psField(pid, "lstart=")
+		if envLabel != "" {
+			return Agent{Pid: pid, Start: start, Label: envLabel}
+		}
+		label := "unknown"
+		if comm == "agy" {
+			label = "antigravity"
+		} else if detected := matchLabel(cmdline); detected != "" {
+			label = detected
+		} else if detected := matchLabel(comm); detected != "" {
 			label = detected
 		}
+		return Agent{Pid: pid, Start: start, Label: label}
 	}
-	return Agent{Pid: pid, Start: start, Label: label}
+	return Agent{}
 }
 
-// psField reads one field of `ps -p <pid> -o field`; empty on any failure.
-// The environment is rebuilt with a pinned C locale so the lstart value
-// stays a stable comparison key regardless of the invoking process's locale
-// (a VS Code-spawned MCP server may inherit zh-CN while the daemon runs
-// under en-US; both must produce the same string).
+// psField reads one field of `ps -ww -p <pid> -o field`; empty on any failure.
+// The environment is rebuilt with pinned C locale and UTC timezone so lstart
+// stays a stable comparison key across processes with different locales or TZ.
 func psField(pid int, field string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -79,13 +90,13 @@ func psField(pid int, field string) string {
 			k = kv[:i]
 		}
 		switch k {
-		case "LC_ALL", "LC_TIME", "LANG", "LC_COLLATE", "LC_CTYPE", "LC_MESSAGES", "LC_NUMERIC", "LC_MONETARY":
+		case "LC_ALL", "LC_TIME", "LANG", "LC_COLLATE", "LC_CTYPE", "LC_MESSAGES", "LC_NUMERIC", "LC_MONETARY", "TZ":
 			continue // replaced below
 		}
 		env = append(env, kv)
 	}
-	env = append(env, "LC_ALL=C", "LANG=C")
-	cmd := exec.CommandContext(ctx, "ps", "-p", strconv.Itoa(pid), "-o", field)
+	env = append(env, "LC_ALL=C", "LANG=C", "TZ=UTC")
+	cmd := exec.CommandContext(ctx, "ps", "-ww", "-p", strconv.Itoa(pid), "-o", field)
 	cmd.Env = env
 	out, err := cmd.Output()
 	if err != nil {

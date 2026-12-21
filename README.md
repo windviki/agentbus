@@ -298,10 +298,12 @@ documented; new harness integrations are welcome.
 
 ## Status
 
-`agentbus` is pre-1.0. Linux and Windows support PID-based liveness; macOS
-works with TTL-based liveness. The daemon uses a unix socket on Linux/macOS and
-a per-user named pipe on native Windows. The public surface (CLI, hook JSON,
-socket ops) is documented and changes with a CHANGELOG entry.
+`agentbus` is pre-1.0. Linux, macOS, and Windows all support native process
+ancestry and PID + start-time liveness. The daemon uses a unix socket on
+Linux/macOS (automatically falling back to a short private `/tmp` directory
+when `AGENTBUS_HOME` exceeds the OS `sun_path` limit) and a per-user named pipe
+on native Windows. The public surface (CLI, hook JSON, socket ops) is
+documented and changes with a CHANGELOG entry.
 
 If this replaces one "hey, are you editing that file too?" interruption per
 day, it is doing its job.

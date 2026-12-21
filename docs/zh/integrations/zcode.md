@@ -36,7 +36,7 @@ agentbus setup --agents zcode
   事件。Claude/Kimi/DSH 有原生路径，Codex 有活动 turn 异步 watcher，但完全空闲时
   各 Harness 行为不同。
 - `${CLAUDE_SESSION_ID}` 在 hooks 中可用。Bash 没有 session id，AgentBus 通过
-  原生进程祖先链（Linux `/proc`、Windows Win32）解析 hook 记录的 pid→sid 映射，无需手动 `--session`。
+  原生进程祖先链（Linux `/proc`、macOS Darwin `sysctl`、Windows Win32）解析 hook 记录的 pid→sid 映射，无需手动 `--session`。
 - `SessionStart` 注入会话契约（`AGENTBUS_PRIMER=0` 可关闭）。
 - 看板默认在 `http://127.0.0.1:8787/`；`agentbus status` 输出实际 URL。
 
