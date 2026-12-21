@@ -6,6 +6,29 @@ All notable user-visible changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-21
+
+### Added
+
+- Redesigned the web dashboard with persistent light/dark themes, session and
+  message search, collapsible workspaces, session context details, safe inline
+  code/link formatting, mobile navigation, and two-step unread-message deletion.
+- Added `$AGENTBUS_HOME/config.toml` (override with `AGENTBUS_CONFIG`) and the
+  `agentbus config` command. Web host, port, bearer token, HTTP/UI switches, and
+  bus TTLs follow CLI flag > environment > config file > default precedence.
+- Added native macOS process discovery using Darwin sysctl, including stable
+  start-time liveness checks and ancestor identification without shelling out.
+
+### Fixed
+
+- Unix-domain sockets now use a deterministic private fallback path when home
+  paths exceed platform limits, including consistent handling of symlink aliases.
+- macOS path comparison normalizes system symlink prefixes; process parsing
+  handles wrappers, empty arguments, zombies, and paths containing spaces.
+- TTY detection now rejects redirected character devices such as `/dev/null`,
+  and shell installs replace the executable atomically after a successful build.
+- Release checksums and setup tests support both `sha256sum` and macOS `shasum`.
+
 ## [0.5.0] - 2026-12-20
 
 ### Added

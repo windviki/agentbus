@@ -1,6 +1,6 @@
 {
   "name": "@aixyzstudio/agentbus-cli-win32-arm64",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Prebuilt agentbus binary for Windows arm64.",
   "homepage": "https://github.com/windviki/agentbus",
   "repository": {
