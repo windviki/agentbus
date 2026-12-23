@@ -21,12 +21,17 @@ func captureStdout(t *testing.T, fn func() int) (int, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var buf bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = io.Copy(&buf, r)
+	}()
 	os.Stdout = w
 	code := fn()
 	_ = w.Close()
 	os.Stdout = old
-	var buf bytes.Buffer
-	_, _ = io.Copy(&buf, r)
+	<-done
 	_ = r.Close()
 	return code, buf.String()
 }
@@ -38,14 +43,18 @@ func captureStdinStdout(t *testing.T, stdin string, fn func() int) (int, string)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = io.WriteString(inW, stdin)
-	_ = inW.Close()
-	os.Stdin = inR
-	defer func() {
-		os.Stdin = oldIn
-		_ = inR.Close()
+	writeDone := make(chan struct{})
+	go func() {
+		defer close(writeDone)
+		_, _ = io.WriteString(inW, stdin)
+		_ = inW.Close()
 	}()
-	return captureStdout(t, fn)
+	os.Stdin = inR
+	code, out := captureStdout(t, fn)
+	os.Stdin = oldIn
+	_ = inR.Close()
+	<-writeDone
+	return code, out
 }
 
 func clearConfigCLIEnv(t *testing.T) {
