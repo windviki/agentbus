@@ -930,6 +930,160 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
     border-radius: 4px; padding: 1px 5px; line-height: 1.4;
   }
 
+  /* ---- settings modal --------------------------------------------------- */
+  .modal-backdrop {
+    position: fixed; inset: 0; z-index: 60;
+    background: var(--scrim);
+    display: flex; align-items: center; justify-content: center;
+    padding: 16px;
+  }
+  .modal-backdrop.hidden { display: none; }
+  .modal {
+    width: min(560px, 100%); max-height: min(88vh, 720px);
+    display: flex; flex-direction: column;
+    background: var(--bg-sidebar); border: 1px solid var(--border-strong);
+    border-radius: 10px; box-shadow: var(--shadow-md);
+    overflow: hidden;
+  }
+  .modal-head {
+    flex: 0 0 auto;
+    display: flex; align-items: flex-start; gap: 10px;
+    padding: 14px 16px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  .modal-head-text { min-width: 0; flex: 1; }
+  .modal-head h3 {
+    margin: 0; font-size: 15px; font-weight: 650; color: var(--fg);
+    display: flex; align-items: center; gap: 8px;
+  }
+  .modal-path {
+    margin-top: 3px; font-family: var(--mono); font-size: 11px; color: var(--fg-muted);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .modal-body {
+    flex: 1; overflow-y: auto; padding: 14px 16px;
+    display: flex; flex-direction: column; gap: 14px;
+  }
+  .cfg-group {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 8px; padding: 12px 14px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .cfg-group-title {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 12px; font-weight: 650; color: var(--fg-2); letter-spacing: 0.02em;
+  }
+  .cfg-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .cfg-row.col {
+    flex-direction: column; align-items: stretch; gap: 5px;
+  }
+  .cfg-label {
+    min-width: 0; flex: 1;
+    display: flex; flex-direction: column; gap: 2px;
+  }
+  .cfg-label b {
+    font-size: 13px; font-weight: 550; color: var(--fg);
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  }
+  .cfg-label small { font-size: 11.5px; color: var(--fg-muted); line-height: 1.45; }
+  .cfg-key {
+    font-family: var(--mono); font-size: 10.5px; font-weight: 500;
+    color: var(--fg-muted); background: var(--bg-elev);
+    border: 1px solid var(--border); border-radius: 4px; padding: 0 5px;
+  }
+  .env-badge {
+    font-family: var(--mono); font-size: 10px; font-weight: 550;
+    color: var(--warn); background: var(--warn-soft);
+    border: 1px solid var(--warn-border); border-radius: 4px; padding: 0 5px;
+  }
+  .svc-pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-family: var(--mono); font-size: 10.5px;
+    padding: 1px 7px; border-radius: 5px;
+    border: 1px solid var(--border); background: var(--bg-elev); color: var(--fg-2);
+  }
+  .svc-pill.ok { color: var(--ok); border-color: var(--ok-border); background: var(--ok-soft); }
+  .cfg-grid {
+    display: grid; grid-template-columns: 1fr 120px; gap: 10px;
+  }
+  .cfg-input {
+    width: 100%; height: 32px; padding: 0 9px;
+    background: var(--bg-sidebar); color: var(--fg);
+    border: 1px solid var(--border-strong); border-radius: 6px;
+    font-family: var(--mono); font-size: 12.5px; outline: none;
+    transition: border-color var(--dur-fast) var(--ease);
+  }
+  .cfg-input:focus { border-color: var(--acc); }
+  .cfg-switch {
+    position: relative; display: inline-flex; align-items: center; flex: 0 0 auto; cursor: pointer;
+  }
+  .cfg-switch input {
+    position: absolute; opacity: 0; width: 0; height: 0;
+  }
+  .cfg-slider {
+    width: 38px; height: 22px; border-radius: 99px;
+    background: var(--bg-elev); border: 1px solid var(--border-strong);
+    position: relative; transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+  }
+  .cfg-slider::after {
+    content: ""; position: absolute; top: 2px; left: 2px;
+    width: 16px; height: 16px; border-radius: 50%;
+    background: var(--fg-2); transition: transform var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+  }
+  .cfg-switch input:checked + .cfg-slider {
+    background: var(--acc); border-color: var(--acc);
+  }
+  .cfg-switch input:checked + .cfg-slider::after {
+    transform: translateX(16px); background: var(--acc-fg);
+  }
+  .cfg-switch input:focus-visible + .cfg-slider {
+    outline: 2px solid var(--acc); outline-offset: 2px;
+  }
+  .cfg-token-row {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  .cfg-token-row .cfg-input { flex: 1 1 180px; }
+  .cfg-check {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 12px; color: var(--fg-2); white-space: nowrap; cursor: pointer;
+  }
+  .cfg-cli-hint {
+    font-family: var(--mono); font-size: 11px; color: var(--fg-muted);
+    background: var(--bg-code); border: 1px solid var(--border);
+    border-radius: 6px; padding: 8px 10px; line-height: 1.55;
+  }
+  .cfg-banner {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px 10px; border-radius: 6px; font-size: 12px;
+    border: 1px solid transparent;
+  }
+  .cfg-banner.hidden { display: none; }
+  .cfg-banner.ok { background: var(--ok-soft); border-color: var(--ok-border); color: var(--ok); }
+  .cfg-banner.warn { background: var(--warn-soft); border-color: var(--warn-border); color: var(--warn); }
+  .cfg-banner.err { background: var(--err-soft); border-color: var(--err-border); color: var(--err); }
+  .modal-foot {
+    flex: 0 0 auto;
+    display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+    padding: 10px 16px;
+    border-top: 1px solid var(--border);
+    background: var(--bg-sidebar);
+  }
+  .btn-sec {
+    height: 30px; padding: 0 12px; border-radius: 6px;
+    border: 1px solid var(--border-strong); background: var(--bg); color: var(--fg-2);
+    font-size: 12.5px; font-weight: 500;
+  }
+  .btn-sec:hover { background: var(--bg-hover); color: var(--fg); }
+  .btn-pri {
+    height: 30px; padding: 0 14px; border-radius: 6px; border: 0;
+    background: var(--acc); color: var(--acc-fg);
+    font-size: 12.5px; font-weight: 600;
+  }
+  .btn-pri:hover { filter: brightness(1.08); }
+  .btn-pri:disabled { opacity: 0.55; cursor: wait; }
+
   /* ---- responsive ------------------------------------------------------- */
   @media (hover: none) {
     .msg-actions {
@@ -1028,6 +1182,10 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
           <span class="lbl">深色</span>
         </button>
       </div>
+
+      <button id="settingsBtn" class="icon-btn" type="button" aria-label="设置" aria-haspopup="dialog" aria-expanded="false" title="设置 (Alt+,)">
+        <svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      </button>
 
       <button id="helpBtn" class="icon-btn" type="button" aria-label="快捷键说明" aria-expanded="false" title="快捷键 (?)">
         <svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 0 1 4.9.8c0 1.7-2.4 2.2-2.4 3.7"/><path d="M12 17h.01"/></svg>
@@ -1166,8 +1324,121 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
     <div class="sc-row"><span>换行</span><span><kbd>Shift</kbd> + <kbd>Enter</kbd></span></div>
     <div class="sc-row"><span>搜索消息</span><span><kbd>/</kbd></span></div>
     <div class="sc-row"><span>切换浅色 / 深色</span><span><kbd>Alt</kbd> + <kbd>T</kbd></span></div>
+    <div class="sc-row"><span>打开 / 关闭设置</span><span><kbd>Alt</kbd> + <kbd>,</kbd></span></div>
     <div class="sc-row"><span>上下切换会话</span><span><kbd>Alt</kbd> + <kbd>↑</kbd>/<kbd>↓</kbd></span></div>
     <div class="sc-row"><span>清除搜索 / 取消回复</span><span><kbd>Esc</kbd></span></div>
+  </div>
+</div>
+
+<div id="settingsBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+  <div id="settingsModal" class="modal">
+    <div class="modal-head">
+      <div class="modal-head-text">
+        <h3 id="settingsTitle">配置与自启动设置</h3>
+        <div id="cfgPathLine" class="modal-path">正在读取配置…</div>
+      </div>
+      <button id="settingsClose" class="icon-btn" type="button" aria-label="关闭设置">
+        <svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+
+    <div class="modal-body">
+      <div id="cfgBanner" class="cfg-banner hidden" role="status" aria-live="polite">
+        <span id="cfgBannerText"></span>
+        <button id="cfgCopyRestart" class="btn-sec hidden" type="button" style="height:24px;padding:0 8px;font-size:11.5px">复制重启命令</button>
+      </div>
+
+      <div class="cfg-group">
+        <div class="cfg-group-title">
+          <span>自启动服务 [service]</span>
+          <span id="cfgSvcPill" class="svc-pill">—</span>
+        </div>
+        <div class="cfg-row">
+          <div class="cfg-label">
+            <b>开机 / 登录自启动 <span class="cfg-key">service.autostart</span><span id="env-service.autostart" class="env-badge hidden"></span></b>
+            <small id="cfgSvcDesc">默认在 Linux (systemd) / macOS (launchd) / Windows (HKCU Run) 注册自启动；关闭后不常驻后台，agent 使用时会按需拉起或提示先运行 <code class="inline-code">agentbus serve --detach</code>。</small>
+          </div>
+          <label class="cfg-switch" aria-label="开机自启动开关">
+            <input id="cfgAutoStart" type="checkbox">
+            <span class="cfg-slider"></span>
+          </label>
+        </div>
+      </div>
+
+      <div class="cfg-group">
+        <div class="cfg-group-title"><span>Web 看板与 HTTP 服务 [web]</span></div>
+        <div class="cfg-row">
+          <div class="cfg-label">
+            <b>启用本地 HTTP 服务 <span class="cfg-key">web.enabled</span><span id="env-web.enabled" class="env-badge hidden"></span></b>
+            <small>关闭后不监听 HTTP 端口（同时关闭看板、/api/* 与 /a2a/*）。</small>
+          </div>
+          <label class="cfg-switch" aria-label="启用 HTTP 服务">
+            <input id="cfgWebEnabled" type="checkbox">
+            <span class="cfg-slider"></span>
+          </label>
+        </div>
+        <div class="cfg-row">
+          <div class="cfg-label">
+            <b>托管前端看板页面 <span class="cfg-key">web.ui</span><span id="env-web.ui" class="env-badge hidden"></span></b>
+            <small>关闭后仅禁用 <code class="inline-code">/</code> 页面，保留 <code class="inline-code">/api/*</code> 与 <code class="inline-code">/a2a/*</code>。</small>
+          </div>
+          <label class="cfg-switch" aria-label="托管前端页面">
+            <input id="cfgWebUI" type="checkbox">
+            <span class="cfg-slider"></span>
+          </label>
+        </div>
+        <div class="cfg-grid">
+          <div class="cfg-row col">
+            <div class="cfg-label"><b>监听地址 <span class="cfg-key">web.host</span><span id="env-web.host" class="env-badge hidden"></span></b></div>
+            <input id="cfgWebHost" class="cfg-input" type="text" placeholder="127.0.0.1" spellcheck="false" autocomplete="off">
+          </div>
+          <div class="cfg-row col">
+            <div class="cfg-label"><b>端口 <span class="cfg-key">web.port</span><span id="env-web.port" class="env-badge hidden"></span></b></div>
+            <input id="cfgWebPort" class="cfg-input" type="number" min="1" max="65535" placeholder="8787">
+          </div>
+        </div>
+        <div class="cfg-row col">
+          <div class="cfg-label">
+            <b>Bearer Token <span class="cfg-key">web.token</span><span id="cfgTokenState" class="cfg-key">未设置</span><span id="env-web.token" class="env-badge hidden"></span></b>
+            <small>留空表示保持当前 Token 不变；出于安全考虑不回显已保存的明文。</small>
+          </div>
+          <div class="cfg-token-row">
+            <input id="cfgWebToken" class="cfg-input" type="password" placeholder="输入新 Token（留空不改）" autocomplete="new-password">
+            <label class="cfg-check"><input id="cfgClearToken" type="checkbox"> 清除 Token</label>
+          </div>
+        </div>
+      </div>
+
+      <div class="cfg-group">
+        <div class="cfg-group-title"><span>会话存活周期 [bus]</span></div>
+        <div class="cfg-grid" style="grid-template-columns: 1fr 1fr">
+          <div class="cfg-row col">
+            <div class="cfg-label">
+              <b>空闲过期 (秒) <span class="cfg-key">bus.idle_ttl</span><span id="env-bus.idle_ttl" class="env-badge hidden"></span></b>
+              <small>0 表示禁用自动过期</small>
+            </div>
+            <input id="cfgIdleTTL" class="cfg-input" type="number" min="0" placeholder="86400">
+          </div>
+          <div class="cfg-row col">
+            <div class="cfg-label">
+              <b>工作中超时 (秒) <span class="cfg-key">bus.busy_ttl</span><span id="env-bus.busy_ttl" class="env-badge hidden"></span></b>
+              <small>无活动时保持 working 的秒数</small>
+            </div>
+            <input id="cfgBusyTTL" class="cfg-input" type="number" min="1" placeholder="1200">
+          </div>
+        </div>
+      </div>
+
+      <div class="cfg-cli-hint">
+        CLI 同步接口：<code>agentbus config --list</code> · <code>agentbus config &lt;key&gt;</code> · <code>agentbus config &lt;key&gt; &lt;val&gt;</code> · <code>agentbus config --unset &lt;key&gt;</code>
+      </div>
+    </div>
+
+    <div class="modal-foot">
+      <button id="cfgReload" class="btn-sec" type="button" style="margin-right:auto">重新加载</button>
+      <button id="cfgCancel" class="btn-sec" type="button">关闭</button>
+      <button id="cfgSave" class="btn-pri" type="button">保存设置</button>
+    </div>
   </div>
 </div>
 
@@ -2287,6 +2558,172 @@ document.addEventListener("click", (e) => {
   }
 });
 
+// ---- Settings modal -------------------------------------------------------
+let cfgSnapshot = null;
+let cfgSaving = false;
+
+function showCfgBanner(text, kind, showRestartCopy) {
+  const bar = $("cfgBanner");
+  if (!text) {
+    bar.className = "cfg-banner hidden";
+    $("cfgBannerText").textContent = "";
+    $("cfgCopyRestart").classList.add("hidden");
+    return;
+  }
+  $("cfgBannerText").textContent = text;
+  bar.className = "cfg-banner " + (kind || "ok");
+  $("cfgCopyRestart").classList.toggle("hidden", !showRestartCopy);
+}
+
+function populateConfigModal(data) {
+  cfgSnapshot = data;
+  const existsLabel = data.config_exists ? "已加载" : "未创建（使用默认值）";
+  $("cfgPathLine").textContent = `${data.config_path || "config.toml"} · ${existsLabel}`;
+  $("cfgPathLine").title = data.config_path || "";
+
+  const web = data.web || {};
+  const busCfg = data.bus || {};
+  const svc = data.service || {};
+
+  $("cfgAutoStart").checked = svc.autostart !== false;
+  $("cfgWebEnabled").checked = web.enabled !== false;
+  $("cfgWebUI").checked = web.ui !== false;
+  $("cfgWebHost").value = web.host || "127.0.0.1";
+  $("cfgWebPort").value = web.port != null ? String(web.port) : "8787";
+  $("cfgWebToken").value = "";
+  $("cfgClearToken").checked = false;
+  $("cfgTokenState").textContent = web.token_set ? "已设置" : "未设置";
+  $("cfgIdleTTL").value = busCfg.idle_ttl != null ? String(busCfg.idle_ttl) : "86400";
+  $("cfgBusyTTL").value = busCfg.busy_ttl != null ? String(busCfg.busy_ttl) : "1200";
+
+  const pill = $("cfgSvcPill");
+  const svcLabel = [svc.backend || "service", svc.installed ? "已注册" : "未注册"].join(" · ");
+  pill.textContent = svcLabel;
+  pill.className = "svc-pill" + (svc.installed ? " ok" : "");
+  pill.title = [svc.target, svc.detail].filter(Boolean).join("\n");
+
+  const entries = Array.isArray(data.entries) ? data.entries : [];
+  for (const key of ["service.autostart", "web.enabled", "web.ui", "web.host", "web.port", "web.token", "bus.idle_ttl", "bus.busy_ttl"]) {
+    const badge = $("env-" + key);
+    if (!badge) continue;
+    const entry = entries.find((e) => e.key === key);
+    if (entry && entry.env_override) {
+      badge.textContent = "env: " + entry.env_var;
+      badge.classList.remove("hidden");
+    } else {
+      badge.textContent = "";
+      badge.classList.add("hidden");
+    }
+  }
+}
+
+async function loadConfigModal() {
+  showCfgBanner("", "ok", false);
+  $("cfgPathLine").textContent = "正在读取配置…";
+  try {
+    const data = await api("config");
+    if (!data || !data.ok) {
+      showCfgBanner("读取配置失败：" + ((data && data.error) || "unknown error"), "err", false);
+      return;
+    }
+    populateConfigModal(data);
+  } catch (e) {
+    if (!e || e.message !== "unauth") showCfgBanner("读取配置失败：无法连接到 daemon", "err", false);
+  }
+}
+
+function toggleSettings(force) {
+  const bd = $("settingsBackdrop");
+  const show = force !== undefined ? force : bd.classList.contains("hidden");
+  bd.classList.toggle("hidden", !show);
+  $("settingsBtn").classList.toggle("active", show);
+  $("settingsBtn").setAttribute("aria-expanded", show ? "true" : "false");
+  if (show) {
+    toggleHelp(false);
+    loadConfigModal();
+  }
+}
+
+async function saveConfigModal() {
+  if (cfgSaving) return;
+  const host = $("cfgWebHost").value.trim();
+  const port = Number($("cfgWebPort").value);
+  const idleTTL = Number($("cfgIdleTTL").value);
+  const busyTTL = Number($("cfgBusyTTL").value);
+  if (!host) { showCfgBanner("web.host 不能为空", "err", false); return; }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) { showCfgBanner("web.port 必须是 1-65535 的整数", "err", false); return; }
+  if (!Number.isInteger(idleTTL) || idleTTL < 0) { showCfgBanner("bus.idle_ttl 必须是 >= 0 的整数", "err", false); return; }
+  if (!Number.isInteger(busyTTL) || busyTTL <= 0) { showCfgBanner("bus.busy_ttl 必须是 > 0 的整数", "err", false); return; }
+
+  const updates = {};
+  const unsets = [];
+  const prevWeb = (cfgSnapshot && cfgSnapshot.web) || {};
+  const prevBus = (cfgSnapshot && cfgSnapshot.bus) || {};
+  const prevSvc = (cfgSnapshot && cfgSnapshot.service) || {};
+
+  const nextAutoStart = $("cfgAutoStart").checked;
+  const nextWebEnabled = $("cfgWebEnabled").checked;
+  const nextWebUI = $("cfgWebUI").checked;
+  const newToken = $("cfgWebToken").value.trim();
+  const clearToken = $("cfgClearToken").checked;
+
+  if (!cfgSnapshot || nextAutoStart !== (prevSvc.autostart !== false)) updates["service.autostart"] = nextAutoStart;
+  if (!cfgSnapshot || nextWebEnabled !== (prevWeb.enabled !== false)) updates["web.enabled"] = nextWebEnabled;
+  if (!cfgSnapshot || nextWebUI !== (prevWeb.ui !== false)) updates["web.ui"] = nextWebUI;
+  if (!cfgSnapshot || host !== (prevWeb.host || "127.0.0.1")) updates["web.host"] = host;
+  if (!cfgSnapshot || port !== Number(prevWeb.port || 8787)) updates["web.port"] = port;
+  if (!cfgSnapshot || idleTTL !== Number(prevBus.idle_ttl ?? 86400)) updates["bus.idle_ttl"] = idleTTL;
+  if (!cfgSnapshot || busyTTL !== Number(prevBus.busy_ttl ?? 1200)) updates["bus.busy_ttl"] = busyTTL;
+  if (clearToken) unsets.push("web.token");
+  else if (newToken) updates["web.token"] = newToken;
+
+  if (!Object.keys(updates).length && !unsets.length) {
+    showCfgBanner("没有配置变更需要保存", "ok", false);
+    return;
+  }
+
+  cfgSaving = true;
+  $("cfgSave").disabled = true;
+  try {
+    const res = await api("config", { method: "POST", body: JSON.stringify({ updates, unsets }) });
+    if (!res || !res.ok) {
+      showCfgBanner("保存失败：" + ((res && res.error) || "unknown error"), "err", false);
+      return;
+    }
+    populateConfigModal(res);
+    const msgs = ["已保存到 config.toml"];
+    if (res.service_note) msgs.push(res.service_note);
+    if (res.service_warning) msgs.push("自启动警告：" + res.service_warning);
+    if (res.restart_required) {
+      msgs.push("Web / Bus 配置需重启 daemon 生效");
+      showCfgBanner(msgs.join(" · "), "warn", true);
+    } else {
+      showCfgBanner(msgs.join(" · "), res.service_warning ? "warn" : "ok", false);
+    }
+  } catch (e) {
+    if (!e || e.message !== "unauth") showCfgBanner("保存失败：网络或权限错误", "err", false);
+  } finally {
+    cfgSaving = false;
+    $("cfgSave").disabled = false;
+  }
+}
+
+$("settingsBtn").addEventListener("click", (e) => { e.stopPropagation(); toggleSettings(); });
+$("settingsClose").addEventListener("click", () => toggleSettings(false));
+$("cfgCancel").addEventListener("click", () => toggleSettings(false));
+$("cfgReload").addEventListener("click", () => loadConfigModal());
+$("cfgSave").addEventListener("click", () => saveConfigModal());
+$("cfgCopyRestart").addEventListener("click", () => copyText("agentbus stop && agentbus serve --detach", $("cfgCopyRestart")));
+$("settingsBackdrop").addEventListener("click", (e) => {
+  if (e.target === $("settingsBackdrop")) toggleSettings(false);
+});
+$("cfgClearToken").addEventListener("change", () => {
+  if ($("cfgClearToken").checked) $("cfgWebToken").value = "";
+});
+$("cfgWebToken").addEventListener("input", () => {
+  if ($("cfgWebToken").value) $("cfgClearToken").checked = false;
+});
+
 $("rosterSearch").addEventListener("input", (e) => {
   rosterQuery = e.target.value;
   $("rosterSearchClear").classList.toggle("hidden", !rosterQuery);
@@ -2447,6 +2884,11 @@ document.addEventListener("keydown", (e) => {
     applyTheme(currentTheme() === "dark" ? "light" : "dark", true);
     return;
   }
+  if (e.altKey && e.key === ",") {
+    e.preventDefault();
+    toggleSettings();
+    return;
+  }
   if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
     e.preventDefault();
     const order = ["all", ...state.sessions.filter((s) => !workingOnly || s.working).map((s) => s.name)];
@@ -2456,6 +2898,7 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (e.key === "Escape") {
+    if (!$("settingsBackdrop").classList.contains("hidden")) { toggleSettings(false); return; }
     if (!$("helpPopover").classList.contains("hidden")) { toggleHelp(false); return; }
     if (document.body.classList.contains("drawer-open")) { closeDrawer(); return; }
     if (document.activeElement === $("feedSearch") && feedQuery) {

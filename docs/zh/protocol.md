@@ -16,7 +16,11 @@
 ```
 agentbus hook [--async-watch]           # 生命周期入口；异步模式供 Codex 使用
 agentbus setup [--yes] [--agents claude,zcode,kimi,dsh,codex,antigravity|all|none]
-                                        # [--dry-run] [--uninstall] [--json]
+                                        # [--no-autostart] [--dry-run] [--uninstall] [--json]
+agentbus config [--list|-l|list] [--show-origin] [--json] [--path]
+agentbus config [--get|get] <key> | [set] <key> <value> | [--unset|unset] <key>
+agentbus config --init [--force] [--no-web] [--no-web-ui] [--no-autostart]
+agentbus service status|install|uninstall|start|stop|restart
 agentbus register [--name bob] [--agent dsh] [--cwd DIR] [--print-name] [--json]
 agentbus who [--all] [-v|--json]       # 正在工作；--all 含空闲
 agentbus peers [--cwd DIR] [--all] [--json]
@@ -175,6 +179,8 @@ DSH 使用插件长轮询 + `agent.steer`。Codex 使用异步 hooks，不再向
 | `GET /api/state` | `{ok, version, uptime, now, web_identity, sessions[], messages[], unread, receipts}` |
 | `POST /api/send` | `{to, body, kind, from, replyTo?}` → `{ok, messageId, recipients, dup}` |
 | `POST /api/delete` | 删除未读 pending 副本；已接收历史返回 409 |
+| `GET /api/config` | 返回当前生效配置、各字段来源及平台自启动服务状态（Token 不回显） |
+| `POST /api/config` | `{updates?: {key: val}, unsets?: [key]}` — 原子写入 `config.toml` 并联动同步自启动服务 |
 | `GET /.well-known/agent-card.json` | 根 Agent Card |
 | `GET /a2a/<name>/.well-known/agent-card.json` | 会话 Agent Card |
 | `POST /a2a/<name>` | A2A JSON-RPC `message/send`，仅 text parts |
@@ -227,4 +233,5 @@ Toolhelp/Win32、其他 Unix 平台 `ps`）；同一 agent 进程的工具调用
 | `AGENTBUS_WEB` | 开 | `0` 关闭看板/A2A |
 | `AGENTBUS_WEB_PORT` | `8787` | web 端口 |
 | `AGENTBUS_WEB_TOKEN` | 空 | HTTP bearer token |
+| `AGENTBUS_AUTOSTART` | 开 | `0` 关闭平台登录自启动服务 |
 | `AGENTBUS_BIN` | 取决于 launcher | npm launcher/DSH 插件使用的二进制 |

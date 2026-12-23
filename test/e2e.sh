@@ -535,5 +535,34 @@ say "native Claude/Kimi push and Codex async delivery (separate daemon)"
 AGENTBUS_BIN="$BIN" node "$(native_path "$ROOT/test/native-push.mjs")"
 pass "native transports and async watcher work through the real binary"
 
+say "git-style config CLI, /api/config, and autostart-disabled agent startup hint"
+out="$("$BIN" config --list --show-origin)"
+grep -q 'service.autostart=true' <<<"$out"
+"$BIN" config bus.idle_ttl 7200 >/dev/null
+[ "$("$BIN" config bus.idle_ttl)" = "7200" ]
+"$BIN" config --unset bus.idle_ttl >/dev/null
+[ "$("$BIN" config bus.idle_ttl)" = "86400" ]
+
+cfg_json="$(curl -sf "http://127.0.0.1:$AGENTBUS_WEB_PORT/api/config")"
+grep -q '"autostart":true' <<<"$cfg_json"
+curl -sf -X POST "http://127.0.0.1:$AGENTBUS_WEB_PORT/api/config" \
+  -H 'Content-Type: application/json' \
+  -d '{"updates":{"service.autostart":false}}' | grep -q '"autostart":false'
+[ "$("$BIN" config service.autostart)" = "false" ]
+
+# Stop daemon; with autostart=false, SessionStart informs the agent without spawning,
+# while explicit agent commands still start the daemon on demand.
+"$BIN" stop >/dev/null
+out="$(hook SessionStart e2e-noauto /tmp)"
+grep -q 'agentbus serve --detach' <<<"$out"
+if "$BIN" status >/dev/null 2>&1; then
+  echo "FATAL: SessionStart spawned daemon while service.autostart=false"; exit 1
+fi
+out="$(hook PostToolUse e2e-noauto /tmp)"
+[ -z "$out" ]
+"$BIN" who >/dev/null
+"$BIN" status >/dev/null
+pass "git-style config, /api/config, and autostart-disabled agent guidance work"
+
 "$BIN" stop >/dev/null
 printf '\nALL E2E TESTS PASSED\n'

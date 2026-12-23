@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/windviki/agentbus/internal/bus"
+	"github.com/windviki/agentbus/internal/service"
 )
 
 func newTestServer(t *testing.T, token string) (*server, *bus.Bus, *int) {
@@ -139,6 +140,10 @@ func TestIndexThemeAndEnhancements(t *testing.T) {
 		`id="feedSearch"`,
 		`id="sessionStrip"`,
 		`function formatBody(`,
+		`id="settingsBtn"`,
+		`id="settingsModal"`,
+		`id="cfgAutoStart"`,
+		`api("config"`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("index.html missing expected token %q", want)
@@ -601,5 +606,144 @@ func TestStartWithOptionsDisabledAndUIOptOut(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("GET / on UI-disabled listener = %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestHandleConfigGetPostAndSecurity(t *testing.T) {
+	for _, k := range []string{
+		"AGENTBUS_CONFIG", "AGENTBUS_WEB", "AGENTBUS_WEB_UI", "AGENTBUS_WEB_HOST",
+		"AGENTBUS_WEB_PORT", "AGENTBUS_WEB_TOKEN", "AGENTBUS_IDLE_TTL", "AGENTBUS_BUSY_TTL",
+		"AGENTBUS_AUTOSTART",
+	} {
+		t.Setenv(k, "")
+	}
+
+	s, _, _ := newTestServer(t, "api-secret")
+	s.home = t.TempDir()
+	var synced []bool
+	s.serviceSync = func(enabled bool) (service.Result, error) {
+		synced = append(synced, enabled)
+		return service.Result{Backend: "mock", Changed: true, Note: "synced"}, nil
+	}
+	s.serviceInfo = func() service.Status {
+		return service.Status{
+			Platform: "linux", Backend: "mock", Supported: true,
+			Installed: len(synced) > 0 && synced[len(synced)-1],
+			Enabled:   len(synced) > 0 && synced[len(synced)-1],
+			Active:    true, Detail: "mock detail",
+		}
+	}
+	h := s.handler()
+
+	// Unauthenticated GET /api/config must fail with 401.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/config", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth GET /api/config = %d, want 401", rec.Code)
+	}
+
+	// Authenticated GET /api/config returns defaults and never leaks raw token.
+	t.Setenv("AGENTBUS_WEB_TOKEN", "env-super-secret")
+	req := httptest.NewRequest(http.MethodGet, "/api/config", nil)
+	req.Header.Set("Authorization", "Bearer api-secret")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/config = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "env-super-secret") {
+		t.Fatalf("GET /api/config leaked secret token: %s", rec.Body.String())
+	}
+	var got struct {
+		OK  bool `json:"ok"`
+		Web struct {
+			Enabled  bool   `json:"enabled"`
+			UI       bool   `json:"ui"`
+			Host     string `json:"host"`
+			Port     int    `json:"port"`
+			TokenSet bool   `json:"token_set"`
+		} `json:"web"`
+		Service struct {
+			AutoStart bool   `json:"autostart"`
+			Backend   string `json:"backend"`
+		} `json:"service"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.OK || !got.Web.Enabled || got.Web.Port != 8787 || !got.Web.TokenSet || !got.Service.AutoStart || got.Service.Backend != "mock" {
+		t.Fatalf("unexpected GET /api/config payload: %+v", got)
+	}
+	t.Setenv("AGENTBUS_WEB_TOKEN", "")
+
+	// Cross-origin POST /api/config must fail with 403.
+	badOrigin := httptest.NewRequest(http.MethodPost, "/api/config", strings.NewReader(`{"updates":{"service.autostart":false}}`))
+	badOrigin.Header.Set("Authorization", "Bearer api-secret")
+	badOrigin.Header.Set("Content-Type", "application/json")
+	badOrigin.Header.Set("Origin", "https://evil.example")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, badOrigin)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("evil origin POST /api/config = %d, want 403", rec.Code)
+	}
+
+	// Valid POST updating service.autostart=false and web.port=9095 triggers serviceSync and restart_required.
+	post := httptest.NewRequest(http.MethodPost, "/api/config", strings.NewReader(`{"updates":{"service.autostart":false,"web.port":9095,"web.token":"new-tok"}}`))
+	post.Header.Set("Authorization", "Bearer api-secret")
+	post.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, post)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/config = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "new-tok") {
+		t.Fatalf("POST /api/config leaked new token: %s", rec.Body.String())
+	}
+	var postResp struct {
+		OK              bool   `json:"ok"`
+		RestartRequired bool   `json:"restart_required"`
+		ServiceNote     string `json:"service_note"`
+		Web             struct {
+			Port     int  `json:"port"`
+			TokenSet bool `json:"token_set"`
+		} `json:"web"`
+		Service struct {
+			AutoStart bool `json:"autostart"`
+		} `json:"service"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &postResp); err != nil {
+		t.Fatal(err)
+	}
+	if !postResp.OK || !postResp.RestartRequired || postResp.Web.Port != 9095 || !postResp.Web.TokenSet || postResp.Service.AutoStart || postResp.ServiceNote != "synced" {
+		t.Fatalf("unexpected POST /api/config response: %+v", postResp)
+	}
+	if len(synced) != 1 || synced[0] != false {
+		t.Fatalf("expected serviceSync(false), got %v", synced)
+	}
+
+	// Unsetting web.token clears it cleanly.
+	unsetReq := httptest.NewRequest(http.MethodPost, "/api/config", strings.NewReader(`{"unsets":["web.token"]}`))
+	unsetReq.Header.Set("Authorization", "Bearer api-secret")
+	unsetReq.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, unsetReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST unset /api/config = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &postResp); err != nil {
+		t.Fatal(err)
+	}
+	if postResp.Web.TokenSet {
+		t.Fatal("expected web.token cleared after unset")
+	}
+
+	// Invalid key returns 400.
+	badKey := httptest.NewRequest(http.MethodPost, "/api/config", strings.NewReader(`{"updates":{"bad.key":"x"}}`))
+	badKey.Header.Set("Authorization", "Bearer api-secret")
+	badKey.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, badKey)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST invalid key = %d, want 400", rec.Code)
 	}
 }

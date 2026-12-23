@@ -114,7 +114,8 @@ AGENTBUS_BIN_DIR="$HOME/bin" ./scripts/install.sh
    Claude Code, ZCode and DSH) and to agent-specific skill directories that
    already exist.
 4. **Wires hooks or the native plugin** for the selected agents.
-5. **Backs up** every file it touches once as `<file>.agentbus-bak`.
+5. **Registers the platform login auto-start service** (unless `service.autostart = false` in `config.toml` or `--no-autostart` is passed): systemd `--user` on Linux, LaunchAgent on macOS, `HKCU\...\Run` on Windows.
+6. **Backs up** every file it touches once as `<file>.agentbus-bak`.
 
 It is idempotent: running it again replaces only agentbus-owned entries and
 leaves everything else (other hooks, env blocks, comments in the Kimi file)
@@ -130,6 +131,7 @@ untouched. That also means it is safe to run after an upgrade.
 | `--dry-run` | print the plan; write nothing (combines with `--uninstall` to preview removal) |
 | `--uninstall` | remove agentbus hooks, blocks, plugin and skill |
 | `--no-skill` | skip skill installation |
+| `--no-autostart` | skip registering the platform login auto-start service |
 | `--json` | machine-readable report (implies `--yes`) |
 
 ### Per-agent wiring

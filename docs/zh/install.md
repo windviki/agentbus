@@ -107,7 +107,8 @@ AGENTBUS_BIN_DIR="$HOME/bin" ./scripts/install.sh
 3. **安装 skill** 到 `~/.agents/skills/agentbus/SKILL.md`（Claude Code、ZCode 与
    DSH 共用），以及已存在的各 agent 专属 skill 目录。
 4. 为选中的 agent **接线 hooks 或原生插件**。
-5. 把它碰过的每个文件**备份**一次，命名为 `<file>.agentbus-bak`。
+5. **注册各平台用户级自启动服务**（除非 `config.toml` 中设置 `service.autostart = false` 或传入 `--no-autostart`）：Linux 为 systemd `--user`、macOS 为 LaunchAgent、Windows 为 `HKCU\...\Run`。
+6. 把它碰过的每个文件**备份**一次，命名为 `<file>.agentbus-bak`。
 
 它是幂等的：再跑一次只替换 agentbus 自己写入的条目，其他内容（别的 hooks、env
 块、Kimi 文件里的注释）原样保留。这也意味着升级之后可以安全重跑。
@@ -122,6 +123,7 @@ AGENTBUS_BIN_DIR="$HOME/bin" ./scripts/install.sh
 | `--dry-run` | 打印计划；不写入任何内容（可与 `--uninstall` 组合预览移除） |
 | `--uninstall` | 移除 agentbus 的 hooks、配置块、插件与 skill |
 | `--no-skill` | 跳过 skill 安装 |
+| `--no-autostart` | 跳过注册平台自启动服务 |
 | `--json` | 机器可读报告（隐含 `--yes`） |
 
 ### 各 agent 的接线

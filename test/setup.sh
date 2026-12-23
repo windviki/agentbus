@@ -127,6 +127,14 @@ agy_hooks = json.load(open(os.path.join(home, ".gemini/config/plugins/agentbus/h
 for ev in ["SessionStart", "PreInvocation", "Stop"]:
     cmds = [h["command"] for h in agy_hooks["agentbus"][ev]]
     assert cmds == ["agentbus hook"], (ev, cmds)
+import sys as _sys
+if _sys.platform.startswith("linux"):
+    assert os.path.exists(os.path.join(home, ".config/systemd/user/agentbus.service")), "missing systemd unit"
+    assert os.path.islink(os.path.join(home, ".config/systemd/user/default.target.wants/agentbus.service")), "missing wants symlink"
+elif _sys.platform == "darwin":
+    assert os.path.exists(os.path.join(home, "Library/LaunchAgents/com.agentbus.daemon.plist")), "missing LaunchAgent plist"
+elif _sys.platform == "win32":
+    assert os.path.exists(os.path.join(home, "AppData/Roaming/agentbus/autostart-run.txt")), "missing sandboxed Windows autostart entry"
 print("   files look correct")
 PY
 
@@ -166,6 +174,9 @@ assert 'model = "k2"' in toml, toml
 assert not os.path.exists(os.path.join(home, ".kimi-code/AGENTS.md"))
 assert not os.path.exists(os.path.join(home, ".agents/skills/agentbus"))
 assert not os.path.exists(os.path.join(home, ".gemini/config/plugins/agentbus"))
+assert not os.path.exists(os.path.join(home, ".config/systemd/user/agentbus.service"))
+assert not os.path.exists(os.path.join(home, "Library/LaunchAgents/com.agentbus.daemon.plist"))
+assert not os.path.exists(os.path.join(home, "AppData/Roaming/agentbus/autostart-run.txt"))
 print("   wiring removed")
 PY
 

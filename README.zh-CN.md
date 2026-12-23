@@ -187,7 +187,10 @@ agentbus 自己的条目。逐 agent 细节与手动接线见
 ## CLI
 
 ```console
-agentbus setup [--yes] [--agents ...] [--dry-run] [--uninstall]
+agentbus setup [--yes] [--agents ...] [--no-autostart] [--dry-run] [--uninstall]
+agentbus config [--list|-l|list] [--show-origin] [--json] [--path]
+agentbus config [--get|get] <key> | [set] <key> <value> | [--unset|unset] <key>
+agentbus service status|install|uninstall|start|stop|restart
 agentbus hook                              # hook 入口（从 stdin 读 JSON）
 agentbus register [--name bob]             # 手动加入
 agentbus who [--all] [-v|--json]           # 正在工作的会话（--all：含空闲）
@@ -227,18 +230,32 @@ flag 放在位置参数之前（Go `flag` 约定）：
 - **MCP** —— `agentbus mcp` 把 `who`、`peers`、`announce`、`send`、`ask`、
   `reply`、`inbox`、`receipt`、`state` 暴露成工具，供没有 hook 的 harness 使用。
 
-所有 HTTP 端点默认只绑 loopback。是否托管 Web 看板与 HTTP 服务可通过配置文件
-`~/.agentbus/config.toml`、环境变量或 `agentbus serve` 参数自由控制：
+所有 HTTP 端点默认只绑 loopback。Web 看板、HTTP 服务与各平台自启动服务均可通过
+`~/.agentbus/config.toml`、看板顶栏 **设置** 弹窗（`Alt+,`）、环境变量或类 git 风格的
+`agentbus config` 命令行管理：
 
 ```bash
-agentbus config --init             # 生成默认 ~/.agentbus/config.toml（启用 Web）
-agentbus config --init --no-web    # 关闭整个 HTTP 服务（web.enabled = false，不监听端口）
-agentbus config --init --no-web-ui # 仅关闭前端页面托管（web.ui = false，保留 /api 与 /a2a）
-agentbus config                    # 查看当前生效配置
-agentbus serve --detach --no-web   # 单次启动覆盖
+agentbus config                              # 打印当前生效配置与自启动服务状态
+agentbus config --list --show-origin         # 类 git 的 key=value 列表与来源
+agentbus config web.port                     # 读取单项配置（或 --get / get）
+agentbus config web.port 9090                # 写入单项配置（或 config set web.port 9090）
+agentbus config --unset web.port             # 删除配置项以恢复默认值
+agentbus config service.autostart false      # 关闭各平台自启动服务
+agentbus config --init [--no-web|--no-web-ui|--no-autostart]
+agentbus service status|install|uninstall|start|stop|restart
+agentbus serve --detach --no-web             # 单次启动覆盖
 ```
 
-## 配置
+## 配置与自启动服务
+
+`agentbus setup` 默认按平台注册用户级开机/登录自启动服务：
+Linux 使用 **systemd `--user`**（`~/.config/systemd/user/agentbus.service`），
+macOS 使用 **launchd**（`~/Library/LaunchAgents/com.agentbus.daemon.plist`），
+Windows 使用 **HKCU Run**（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`）。
+可随时通过 `agentbus config service.autostart false`、`agentbus service uninstall`、
+`agentbus setup --no-autostart`、`AGENTBUS_AUTOSTART=0` 或看板设置弹窗关闭。
+当自启动关闭且 daemon 未运行时，被动 hooks 保持静默（仅在 `SessionStart` 注入一行提示，
+让 agent 知道先执行 `agentbus serve --detach` 启动服务），显式 CLI/MCP 命令仍会按需拉起。
 
 可选 TOML 配置文件：`$AGENTBUS_HOME/config.toml`（默认 `~/.agentbus/config.toml`，
 可用 `AGENTBUS_CONFIG` 覆盖）。配置优先级：**CLI 参数 > `AGENTBUS_*` 环境变量 >
@@ -255,6 +272,9 @@ port = 8787
 [bus]
 # idle_ttl = 86400   # 空闲会话超时秒数（0 表示禁用）
 # busy_ttl = 1200    # 无活动时 working 状态有效秒数
+
+[service]
+autostart = true     # false 关闭各平台登录自启动（未自启动时仍可按需拉起）
 ```
 
 | 变量 | 作用 |
@@ -270,6 +290,7 @@ port = 8787
 | `AGENTBUS_KIMI_URL` / `AGENTBUS_KIMI_TOKEN` | 可选 Kimi Server API loopback 覆盖 |
 | `AGENTBUS_WEB` / `AGENTBUS_WEB_UI` | `0` 关闭整个 HTTP 服务 / 仅禁用 `/` 前端页面托管 |
 | `AGENTBUS_WEB_HOST` / `AGENTBUS_WEB_PORT` / `AGENTBUS_WEB_TOKEN` | HTTP 监听地址、端口与可选 bearer token |
+| `AGENTBUS_AUTOSTART` | `0` 关闭各平台登录自启动服务 |
 | `AGENTBUS_BIN` | 覆盖 npm launcher 使用的二进制 |
 | `CLAUDE_CONFIG_DIR` / `KIMI_CODE_HOME` / `CODEX_HOME` / `DSH_HOME` | 覆盖探测与 setup 使用的各 agent 配置根目录 |
 

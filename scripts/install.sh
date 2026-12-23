@@ -74,6 +74,7 @@ while [ "$#" -gt 0 ]; do
     --dry-run)             DRY_RUN=1; SETUP_ARGS+=(--dry-run) ;;
     --uninstall)           UNINSTALL=1; SETUP_ARGS+=(--uninstall) ;;
     --no-skill)            SETUP_ARGS+=(--no-skill) ;;
+    --no-autostart)        SETUP_ARGS+=(--no-autostart) ;;
     --json)                JSON=1; SETUP_ARGS+=(--json) ;;
     --agents)
       [ "$#" -gt 0 ] || die "--agents needs a value (claude,zcode,kimi,dsh,codex,antigravity,all)"

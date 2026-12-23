@@ -6,6 +6,7 @@ param(
     [switch]$DryRun,
     [switch]$Uninstall,
     [switch]$NoSkill,
+    [switch]$NoAutostart,
     [switch]$Json,
     [switch]$NoPath
 )
@@ -173,6 +174,7 @@ try {
     if ($DryRun) { $SetupArgs += '--dry-run' }
     if ($Uninstall) { $SetupArgs += '--uninstall' }
     if ($NoSkill) { $SetupArgs += '--no-skill' }
+    if ($NoAutostart) { $SetupArgs += '--no-autostart' }
     if ($Json) { $SetupArgs += '--json' }
     if ($Agents) { $SetupArgs += @('--agents', $Agents) }
     & $RunExe setup @SetupArgs

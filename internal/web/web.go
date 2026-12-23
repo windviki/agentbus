@@ -21,6 +21,7 @@ import (
 
 	"github.com/windviki/agentbus/internal/bus"
 	"github.com/windviki/agentbus/internal/config"
+	"github.com/windviki/agentbus/internal/service"
 )
 
 const maxPostBodyBytes = 1 << 20 // 1 MiB
@@ -30,11 +31,15 @@ var indexHTML []byte
 
 // Options configures the local HTTP dashboard and A2A listener.
 type Options struct {
-	Enabled bool
-	UI      bool
-	Host    string
-	Port    int
-	Token   string
+	Enabled     bool
+	UI          bool
+	Host        string
+	Port        int
+	Token       string
+	Home        string
+	ConfigPath  string
+	ServiceSync func(enabled bool) (service.Result, error)
+	ServiceInfo func() service.Status
 }
 
 // OptionsFromConfig maps config.WebConfig into web.Options.
@@ -99,13 +104,17 @@ func isLoopbackHost(host string) bool {
 }
 
 type server struct {
-	b          *bus.Bus
-	version    string
-	started    time.Time
-	token      string
-	baseURL    string
-	uiDisabled bool
-	onChange   func()
+	b           *bus.Bus
+	version     string
+	started     time.Time
+	token       string
+	baseURL     string
+	uiDisabled  bool
+	home        string
+	configPath  string
+	serviceSync func(enabled bool) (service.Result, error)
+	serviceInfo func() service.Status
+	onChange    func()
 }
 
 // Start launches the dashboard/A2A listener using environment variables. It
@@ -139,13 +148,17 @@ func StartWithOptions(b *bus.Bus, version string, started time.Time, opts Option
 		return "", func() {}
 	}
 	s := &server{
-		b:          b,
-		version:    version,
-		started:    started,
-		token:      opts.Token,
-		baseURL:    "http://" + addr,
-		uiDisabled: !opts.UI,
-		onChange:   onChange,
+		b:           b,
+		version:     version,
+		started:     started,
+		token:       opts.Token,
+		baseURL:     "http://" + addr,
+		uiDisabled:  !opts.UI,
+		home:        strings.TrimSpace(opts.Home),
+		configPath:  strings.TrimSpace(opts.ConfigPath),
+		serviceSync: opts.ServiceSync,
+		serviceInfo: opts.ServiceInfo,
+		onChange:    onChange,
 	}
 	httpSrv := &http.Server{
 		Handler:           s.handler(),
@@ -164,6 +177,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("/api/state", s.guard(s.handleState))
 	mux.HandleFunc("/api/send", s.guard(s.handleSend))
 	mux.HandleFunc("/api/delete", s.guard(s.handleDelete))
+	mux.HandleFunc("/api/config", s.guard(s.handleConfig))
 	mux.HandleFunc("/a2a/", s.guard(s.handleA2A))
 	mux.HandleFunc("/.well-known/agent-card.json", s.guard(s.handleRootCard))
 	return mux
@@ -413,6 +427,208 @@ func (s *server) handleDelete(w http.ResponseWriter, r *http.Request) {
 		s.onChange()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": n})
+}
+
+type configUpdateDTO struct {
+	Updates map[string]any `json:"updates,omitempty"`
+	Unsets  []string       `json:"unsets,omitempty"`
+}
+
+func (s *server) inspectService() service.Status {
+	if s.serviceInfo != nil {
+		return s.serviceInfo()
+	}
+	userHome, _ := os.UserHomeDir()
+	return service.Inspect(service.Options{
+		UserHome:   userHome,
+		BusHome:    s.home,
+		ConfigPath: s.configPath,
+	})
+}
+
+func (s *server) syncAutostartService(enabled bool) (note, warning string) {
+	if s.serviceSync != nil {
+		res, err := s.serviceSync(enabled)
+		if err != nil {
+			return "", err.Error()
+		}
+		return res.Note, res.Warning
+	}
+	userHome, _ := os.UserHomeDir()
+	if s.configPath != "" || strings.TrimSpace(os.Getenv("AGENTBUS_CONFIG")) != "" || !service.IsDefaultBusHome(userHome, s.home) {
+		return "custom config/home: run `agentbus service install` or `agentbus service uninstall` to update OS auto-start", ""
+	}
+	res, err := service.Sync(service.Options{
+		UserHome: userHome,
+		BusHome:  s.home,
+		StartNow: false,
+		StopNow:  false,
+	}, enabled)
+	if err != nil {
+		return "", err.Error()
+	}
+	return res.Note, res.Warning
+}
+
+func (s *server) configPayload(extra map[string]any) (map[string]any, error) {
+	cfg, entries, err := config.Entries(s.home, s.configPath, false)
+	if err != nil {
+		return nil, err
+	}
+	svc := s.inspectService()
+	out := map[string]any{
+		"ok":            true,
+		"config_path":   cfg.Path,
+		"config_exists": cfg.Exists,
+		"web": map[string]any{
+			"enabled":   cfg.Web.Enabled,
+			"ui":        cfg.Web.UI,
+			"host":      cfg.Web.Host,
+			"port":      cfg.Web.Port,
+			"token_set": cfg.Web.Token != "",
+		},
+		"bus": cfg.Bus,
+		"service": map[string]any{
+			"autostart": cfg.Service.AutoStart,
+			"platform":  svc.Platform,
+			"backend":   svc.Backend,
+			"supported": svc.Supported,
+			"installed": svc.Installed,
+			"enabled":   svc.Enabled,
+			"active":    svc.Active,
+			"target":    svc.Target,
+			"detail":    svc.Detail,
+		},
+		"entries": entries,
+	}
+	for k, v := range extra {
+		out[k] = v
+	}
+	return out, nil
+}
+
+func configValueToString(v any) (string, error) {
+	switch x := v.(type) {
+	case string:
+		return x, nil
+	case bool:
+		return strconv.FormatBool(x), nil
+	case float64:
+		if x != float64(int64(x)) {
+			return "", fmt.Errorf("expected integer, got %v", x)
+		}
+		return strconv.FormatInt(int64(x), 10), nil
+	case json.Number:
+		return x.String(), nil
+	default:
+		return "", fmt.Errorf("unsupported value type %T", v)
+	}
+}
+
+func (s *server) handleConfig(w http.ResponseWriter, r *http.Request) {
+	if s.home == "" && s.configPath == "" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "config storage unavailable"})
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		payload, err := s.configPayload(nil)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, payload)
+		return
+
+	case http.MethodPost:
+		if !checkMutatingPost(w, r) {
+			return
+		}
+		var in configUpdateDTO
+		dec := json.NewDecoder(r.Body)
+		dec.UseNumber()
+		if err := dec.Decode(&in); err != nil {
+			if isBodyTooLarge(err) {
+				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "request body too large"})
+				return
+			}
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bad json: " + err.Error()})
+			return
+		}
+		if len(in.Updates) == 0 && len(in.Unsets) == 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "no updates or unsets specified"})
+			return
+		}
+
+		strUpdates := make(map[string]string, len(in.Updates))
+		autostartTouched := false
+		restartRequired := false
+		for rawKey, rawVal := range in.Updates {
+			canon, ok := config.NormalizeKey(rawKey)
+			if !ok {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": config.UnknownKeyError(rawKey).Error()})
+				return
+			}
+			sv, err := configValueToString(rawVal)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": fmt.Sprintf("%s: %v", canon, err)})
+				return
+			}
+			strUpdates[canon] = sv
+			if canon == "service.autostart" {
+				autostartTouched = true
+			} else {
+				restartRequired = true
+			}
+		}
+		normUnsets := make([]string, 0, len(in.Unsets))
+		for _, rawKey := range in.Unsets {
+			canon, ok := config.NormalizeKey(rawKey)
+			if !ok {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": config.UnknownKeyError(rawKey).Error()})
+				return
+			}
+			normUnsets = append(normUnsets, canon)
+			if canon == "service.autostart" {
+				autostartTouched = true
+			} else {
+				restartRequired = true
+			}
+		}
+
+		_, updatedCfg, err := config.SetKeys(s.home, s.configPath, strUpdates, normUnsets)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+
+		extra := map[string]any{
+			"restart_required": restartRequired,
+		}
+		if restartRequired {
+			extra["restart_command"] = "agentbus stop && agentbus serve --detach"
+		}
+		if autostartTouched {
+			note, warn := s.syncAutostartService(updatedCfg.Service.AutoStart)
+			if note != "" {
+				extra["service_note"] = note
+			}
+			if warn != "" {
+				extra["service_warning"] = warn
+			}
+		}
+
+		payload, err := s.configPayload(extra)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, payload)
+		return
+
+	default:
+		http.Error(w, "GET or POST only", http.StatusMethodNotAllowed)
+	}
 }
 
 // --- A2A boundary ------------------------------------------------------------

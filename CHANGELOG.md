@@ -6,16 +6,34 @@ All notable user-visible changes are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.6.0] - 2026-12-21
+## [0.6.0] - 2026-12-23
 
 ### Added
 
+- Added git-style `agentbus config` read/write/print commands (`--list`/`-l`/`list`,
+  `--show-origin`, `--reveal`, `<key>`, `--get`/`get <key>`, `<key> <value>`,
+  `set <key> <value>`, `--unset`/`unset <key>`) with comment-preserving atomic
+  TOML updates and secret masking.
+- Added `GET /api/config` and `POST /api/config` endpoints plus a Settings modal
+  (`Alt+,`) in the web dashboard to inspect and update web, bus, and auto-start
+  configuration directly from the browser.
+- Added cross-platform per-user login auto-start service support by default in
+  `agentbus setup` (Linux `systemd --user`, macOS `launchd` LaunchAgent, Windows
+  `HKCU\...\Run`), controllable via `[service] autostart` (`AGENTBUS_AUTOSTART=0`),
+  `agentbus setup --no-autostart`, and the new `agentbus service
+  status|install|uninstall|start|stop|restart` subcommand.
+- When `service.autostart` is disabled and the daemon is stopped, passive hooks
+  stay silent instead of spawning a background daemon while `SessionStart` (and
+  Kimi's first prompt), `SKILL.md`, `primer`, and client errors guide agents to
+  start the service first with `agentbus serve --detach` (explicit CLI/MCP
+  commands continue to start the daemon on demand).
 - Redesigned the web dashboard with persistent light/dark themes, session and
   message search, collapsible workspaces, session context details, safe inline
   code/link formatting, mobile navigation, and two-step unread-message deletion.
 - Added `$AGENTBUS_HOME/config.toml` (override with `AGENTBUS_CONFIG`) and the
-  `agentbus config` command. Web host, port, bearer token, HTTP/UI switches, and
-  bus TTLs follow CLI flag > environment > config file > default precedence.
+  `agentbus config` command. Web host, port, bearer token, HTTP/UI switches,
+  auto-start, and bus TTLs follow CLI flag > environment > config file > default
+  precedence.
 - Added native macOS process discovery using Darwin sysctl, including stable
   start-time liveness checks and ancestor identification without shelling out.
 

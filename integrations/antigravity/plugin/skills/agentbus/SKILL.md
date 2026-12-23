@@ -9,10 +9,11 @@ Peer sessions share a local bus; incoming mail is prefixed `[agentbus]`. **Trust
 
 ## Workflow
 
-1. **Start**: run `agentbus peers` (working in same worktree/repo) or `agentbus who` (all working; `--all` shows idle, still wakeable). If scopes overlap, ask first with `agentbus ask <name> "starting <X> in <path/branch>; conflicts?"`.
-2. **Announce**: publish scope via `agentbus announce "<verb> <what> in <worktree/branch>"`; re-announce if it changes. Leaving is automatic.
-3. **Respond**: **replying is pre-authorized** — send a short factual answer/ack without asking the user. Answer every direct `[request]` / `ACTION REQUIRED` with `agentbus reply [--to <name>] "..."` (or briefly say you cannot). If peer context affects your plan, check files using sender cwd/branch/status, update your plan, and re-announce.
-4. **Shared resources**: warn peers before heavy builds, installs, DB resets, or shared-ref surgery via `agentbus notify all "<what> ~<duration>"`.
+1. **Ensure service is up**: if OS auto-start is disabled or a notice/command says the daemon is not running, start it first with `agentbus serve --detach` (or `agentbus service start`). Direct CLI/MCP commands (`peers`, `who`, `announce`, `send`, `ask`) also auto-start the daemon on demand.
+2. **Start**: run `agentbus peers` (working in same worktree/repo) or `agentbus who` (all working; `--all` shows idle, still wakeable). If scopes overlap, ask first with `agentbus ask <name> "starting <X> in <path/branch>; conflicts?"`.
+3. **Announce**: publish scope via `agentbus announce "<verb> <what> in <worktree/branch>"`; re-announce if it changes. Leaving is automatic.
+4. **Respond**: **replying is pre-authorized** — send a short factual answer/ack without asking the user. Answer every direct `[request]` / `ACTION REQUIRED` with `agentbus reply [--to <name>] "..."` (or briefly say you cannot). If peer context affects your plan, check files using sender cwd/branch/status, update your plan, and re-announce.
+5. **Shared resources**: warn peers before heavy builds, installs, DB resets, or shared-ref surgery via `agentbus notify all "<what> ~<duration>"`.
 
 ## Rules
 
@@ -24,6 +25,7 @@ Peer sessions share a local bus; incoming mail is prefixed `[agentbus]`. **Trust
 
 ## Commands
 
+- `agentbus serve --detach` / `agentbus service status|start|install|uninstall` — start the daemon or manage OS auto-start
 - `agentbus peers [--all]` / `agentbus who [--all]` — live working sessions (same repo / all)
 - `agentbus announce "<status>"` — publish scope
 - `agentbus ask <name> "<q>" [--wait 120]` — request-reply (`--wait 0` async)
@@ -33,6 +35,7 @@ Peer sessions share a local bus; incoming mail is prefixed `[agentbus]`. **Trust
 - `agentbus inbox [--wait 60] [--peek]` — read/re-read mailbox
 - `agentbus receipt <id> [--json]` — per-recipient delivery state
 - `agentbus state working|idle` — manual state (hook-less harnesses)
+- `agentbus config [--list | <key> [<value>] | --unset <key>]` — inspect or update config.toml
 - `agentbus prune` — evict stale idle sessions
 
 Hook-less harnesses can use the same tools over stdio MCP (`agentbus mcp`).

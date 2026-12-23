@@ -210,6 +210,8 @@ func RunWithOptions(home string, opt RunOptions) error {
 	// Web dashboard + A2A boundary (configure via config.toml, AGENTBUS_WEB*, or serve flags).
 	var webClose func()
 	webOpts := web.OptionsFromConfig(cfg.Web)
+	webOpts.Home = home
+	webOpts.ConfigPath = opt.ConfigPath
 	s.webAddr, webClose = web.StartWithOptions(s.b, Version, s.started, webOpts, func() {
 		s.save()
 		s.triggerFlush()

@@ -60,6 +60,8 @@ func primerText() string {
 		"  `agentbus notify` is a one-way FYI; `send all` / `notify all` targets your",
 		"  repo by default (`--global` for cross-repo); `--kind urgent` is reserved for",
 		"  real interruptions (never ordinary coordination).",
+		"- If the local daemon is not running (e.g. OS auto-start is disabled), start it",
+		"  first with `agentbus serve --detach` (explicit CLI/MCP commands also start it on demand).",
 	}, "\n") + "\n"
 }
 

@@ -208,7 +208,10 @@ of model processing.
 ## CLI
 
 ```console
-agentbus setup [--yes] [--agents ...] [--dry-run] [--uninstall]
+agentbus setup [--yes] [--agents ...] [--no-autostart] [--dry-run] [--uninstall]
+agentbus config [--list|-l|list] [--show-origin] [--json] [--path]
+agentbus config [--get|get] <key> | [set] <key> <value> | [--unset|unset] <key>
+agentbus service status|install|uninstall|start|stop|restart
 agentbus hook                              # hook entrypoint (reads JSON on stdin)
 agentbus register [--name bob]             # join manually
 agentbus who [--all] [-v|--json]           # sessions working now (--all: idle too)
@@ -252,19 +255,35 @@ Flags go before positional arguments (Go `flag` convention):
 - **MCP** — `agentbus mcp` exposes `who`, `peers`, `announce`, `send`, `ask`,
   `reply`, `inbox`, `receipt` and `state` as tools for hook-less harnesses.
 
-All HTTP endpoints bind loopback by default. Hosting the web dashboard and HTTP
-server can be configured or disabled via `~/.agentbus/config.toml`, environment
-variables, or `agentbus serve` flags:
+All HTTP endpoints bind loopback by default. Hosting the web dashboard, HTTP
+server, and platform auto-start service can be configured via
+`~/.agentbus/config.toml`, the dashboard **Settings** modal (`Alt+,`),
+environment variables, or `agentbus config` (git-config style):
 
 ```bash
-agentbus config --init            # create ~/.agentbus/config.toml (web enabled)
-agentbus config --init --no-web   # disable the HTTP server completely (web.enabled = false)
-agentbus config --init --no-web-ui # keep /api and /a2a, disable hosting / HTML (web.ui = false)
-agentbus config                   # inspect resolved configuration
-agentbus serve --detach --no-web  # one-shot override for the daemon
+agentbus config                              # inspect resolved config & service status
+agentbus config --list --show-origin         # git-style key=value list with origins
+agentbus config web.port                     # read a single key (--get / get)
+agentbus config web.port 9090                # write a single key (or: config set web.port 9090)
+agentbus config --unset web.port             # remove key from config.toml (restore default)
+agentbus config service.autostart false      # disable OS login auto-start service
+agentbus config --init [--no-web|--no-web-ui|--no-autostart]
+agentbus service status|install|uninstall|start|stop|restart
+agentbus serve --detach --no-web             # one-shot override for the daemon
 ```
 
-## Configuration
+## Configuration & Auto-start
+
+`agentbus setup` registers a per-user OS auto-start service by default:
+**systemd `--user`** on Linux (`~/.config/systemd/user/agentbus.service`),
+**launchd** on macOS (`~/Library/LaunchAgents/com.agentbus.daemon.plist`), and
+**HKCU Run** on Windows (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
+Disable it anytime with `agentbus config service.autostart false`,
+`agentbus service uninstall`, `agentbus setup --no-autostart`, `AGENTBUS_AUTOSTART=0`,
+or in the dashboard Settings modal. When auto-start is disabled and the daemon
+is stopped, passive hooks stay silent (emitting a one-line `agentbus serve --detach`
+hint on `SessionStart` so agents know to start the service first), while explicit
+CLI/MCP commands still start the daemon on demand.
 
 Optional TOML config file: `$AGENTBUS_HOME/config.toml` (default
 `~/.agentbus/config.toml`, override with `AGENTBUS_CONFIG`). Precedence:
@@ -281,6 +300,9 @@ port = 8787
 [bus]
 # idle_ttl = 86400   # seconds before idle sessions expire (0 disables)
 # busy_ttl = 1200    # seconds a working state stays valid without activity
+
+[service]
+autostart = true     # false disables OS login auto-start (daemon still starts on demand)
 ```
 
 | Variable | Purpose |
@@ -296,6 +318,7 @@ port = 8787
 | `AGENTBUS_KIMI_URL` / `AGENTBUS_KIMI_TOKEN` | optional loopback Kimi Server API override |
 | `AGENTBUS_WEB` / `AGENTBUS_WEB_UI` | `0` disables HTTP server / disables dashboard HTML at `/` |
 | `AGENTBUS_WEB_HOST` / `AGENTBUS_WEB_PORT` / `AGENTBUS_WEB_TOKEN` | HTTP bind host/port and optional bearer token |
+| `AGENTBUS_AUTOSTART` | `0` disables platform login auto-start service |
 | `AGENTBUS_BIN` | override the binary used by the npm launcher |
 | `CLAUDE_CONFIG_DIR` / `KIMI_CODE_HOME` / `CODEX_HOME` / `DSH_HOME` | override agent config roots during detection and setup |
 

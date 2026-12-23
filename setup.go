@@ -24,8 +24,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/windviki/agentbus/internal/config"
 	"github.com/windviki/agentbus/internal/pathutil"
 	"github.com/windviki/agentbus/internal/server"
+	"github.com/windviki/agentbus/internal/service"
 )
 
 //go:embed skills/agentbus/SKILL.md
@@ -216,13 +218,14 @@ type setupReport struct {
 }
 
 type setupOptions struct {
-	Yes       bool
-	DryRun    bool
-	JSON      bool
-	Uninstall bool
-	NoSkill   bool
-	Agents    string
-	Home      string
+	Yes         bool
+	DryRun      bool
+	JSON        bool
+	Uninstall   bool
+	NoSkill     bool
+	NoAutoStart bool
+	Agents      string
+	Home        string
 }
 
 func cmdSetup(args []string) int {
@@ -233,12 +236,13 @@ func cmdSetup(args []string) int {
 	fs.BoolVar(&opts.JSON, "json", false, "machine-readable report")
 	fs.BoolVar(&opts.Uninstall, "uninstall", false, "remove the wiring agentbus added")
 	fs.BoolVar(&opts.NoSkill, "no-skill", false, "do not install the agentbus skill")
+	fs.BoolVar(&opts.NoAutoStart, "no-autostart", false, "do not register the platform auto-start service")
 	fs.StringVar(&opts.Agents, "agents", "", "comma-separated: claude,zcode,kimi,dsh,codex,antigravity,all,none")
 	if err := fs.Parse(args); err != nil {
 		return fail("bad flags: %v", err)
 	}
 	if fs.NArg() > 0 {
-		return fail("usage: agentbus setup [--yes] [--dry-run] [--agents claude,zcode,...] [--uninstall] [--json]")
+		return fail("usage: agentbus setup [--yes] [--dry-run] [--no-autostart] [--agents claude,zcode,...] [--uninstall] [--json]")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -260,6 +264,13 @@ func cmdSetup(args []string) int {
 		printSetupBanner(specs, opts, selected)
 	}
 
+	bHome := busHome()
+	cfg, cfgErr := config.Load(bHome)
+	if cfgErr != nil {
+		cfg = config.DefaultConfig(bHome)
+	}
+	wantService := !opts.NoAutoStart && cfg.Service.AutoStart
+
 	var actions []setupAction
 	if opts.Uninstall && opts.DryRun {
 		if !opts.NoSkill && len(selected) > 0 {
@@ -268,12 +279,18 @@ func cmdSetup(args []string) int {
 		for _, s := range selected {
 			actions = append(actions, planUninstallAgent(s, home))
 		}
+		if !opts.NoAutoStart && shouldUninstallService(specs, selected) {
+			actions = append(actions, planUninstallService(home, bHome))
+		}
 	} else if opts.Uninstall {
 		if !opts.NoSkill && len(selected) > 0 {
 			actions = append(actions, uninstallSkills(home, specs, selected)...)
 		}
 		for _, s := range selected {
 			actions = append(actions, uninstallAgent(s, home))
+		}
+		if !opts.NoAutoStart && shouldUninstallService(specs, selected) {
+			actions = append(actions, uninstallService(home, bHome))
 		}
 	} else if opts.DryRun {
 		if !opts.NoSkill {
@@ -282,12 +299,22 @@ func cmdSetup(args []string) int {
 		for _, s := range selected {
 			actions = append(actions, planAgent(s, home))
 		}
+		if wantService {
+			actions = append(actions, planService(home, bHome))
+		} else if !opts.NoAutoStart && !cfg.Service.AutoStart {
+			actions = append(actions, setupAction{Agent: "service", Action: "skip autostart", Note: "disabled in config.toml"})
+		}
 	} else {
 		if !opts.NoSkill {
 			actions = append(actions, installSkills(home)...)
 		}
 		for _, s := range selected {
 			actions = append(actions, installAgent(s, home))
+		}
+		if wantService {
+			actions = append(actions, installService(home, bHome))
+		} else if !opts.NoAutoStart && !cfg.Service.AutoStart {
+			actions = append(actions, setupAction{Agent: "service", Action: "skip autostart", Note: "disabled in config (`agentbus config service.autostart true` to enable)"})
 		}
 	}
 
@@ -518,6 +545,97 @@ func skillTargets(home string) []string {
 	// ZCode scans ~/.agents/skills, so a second copy would duplicate the
 	// catalog entry; deliberately no ~/.zcode/skills copy.
 	return targets
+}
+
+// --- platform auto-start service --------------------------------------------
+
+func shouldUninstallService(specs, selected []agentSpec) bool {
+	if len(selected) == 0 {
+		return false
+	}
+	sel := make(map[string]bool, len(selected))
+	for _, s := range selected {
+		sel[s.ID] = true
+	}
+	allSelected := len(specs) > 0
+	otherConfigured := false
+	for _, s := range specs {
+		if !sel[s.ID] {
+			allSelected = false
+			if s.Configured {
+				otherConfigured = true
+			}
+		}
+	}
+	return allSelected || !otherConfigured
+}
+
+func setupServiceOpts(userHome, bHome string, startNow bool) service.Options {
+	return service.Options{
+		UserHome: userHome,
+		BusHome:  bHome,
+		StartNow: startNow && !service.IsSandboxedHome(userHome),
+	}
+}
+
+func planService(userHome, bHome string) setupAction {
+	st := service.Inspect(setupServiceOpts(userHome, bHome, false))
+	if !st.Supported {
+		return setupAction{Agent: "service", Action: "autostart unsupported", Note: st.Detail}
+	}
+	return setupAction{
+		Agent:   "service",
+		Action:  "would install autostart",
+		Target:  st.Target,
+		Changed: !st.Installed,
+		Note:    st.Backend,
+	}
+}
+
+func installService(userHome, bHome string) setupAction {
+	res, err := service.Install(setupServiceOpts(userHome, bHome, true))
+	a := setupAction{
+		Agent:   "service",
+		Action:  "install autostart",
+		Target:  res.Target,
+		Changed: res.Changed,
+		Note:    joinNotes(res.Backend, res.Note),
+		Warning: res.Warning,
+	}
+	if err != nil {
+		a.Warning = fmt.Sprintf("autostart service: %v", err)
+	}
+	return a
+}
+
+func planUninstallService(userHome, bHome string) setupAction {
+	st := service.Inspect(setupServiceOpts(userHome, bHome, false))
+	if !st.Supported {
+		return setupAction{Agent: "service", Action: "autostart unsupported", Changed: false}
+	}
+	return setupAction{
+		Agent:   "service",
+		Action:  "would remove autostart",
+		Target:  st.Target,
+		Changed: st.Installed,
+		Note:    st.Backend,
+	}
+}
+
+func uninstallService(userHome, bHome string) setupAction {
+	res, err := service.Uninstall(setupServiceOpts(userHome, bHome, false))
+	a := setupAction{
+		Agent:   "service",
+		Action:  "remove autostart",
+		Target:  res.Target,
+		Changed: res.Changed,
+		Note:    joinNotes(res.Backend, res.Note),
+		Warning: res.Warning,
+	}
+	if err != nil {
+		a.Warning = fmt.Sprintf("remove autostart service: %v", err)
+	}
+	return a
 }
 
 func installSkills(home string) []setupAction {

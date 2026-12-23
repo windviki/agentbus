@@ -30,6 +30,7 @@ import (
 	"github.com/windviki/agentbus/internal/procinfo"
 	"github.com/windviki/agentbus/internal/proto"
 	"github.com/windviki/agentbus/internal/server"
+	"github.com/windviki/agentbus/internal/service"
 	"github.com/windviki/agentbus/internal/web"
 )
 
@@ -86,6 +87,8 @@ func run(args []string) int {
 		return cmdDoctor(rest)
 	case "config":
 		return cmdConfig(rest)
+	case "service":
+		return cmdService(rest)
 	case "setup":
 		return cmdSetup(rest)
 	case "version", "--version", "-v":
@@ -130,15 +133,21 @@ Usage:
   agentbus log [-n 20]                       # recent bus traffic (all sessions)
   agentbus mcp                               # run as a stdio MCP server (tools for
                                              # harnesses without lifecycle hooks)
-  agentbus setup [--yes] [--dry-run]          # detect installed agents, then wire the
-                                             # ones you pick (hooks/plugin/skill).
+  agentbus setup [--yes] [--dry-run] [--no-autostart]
+                                             # detect installed agents, wire hooks/plugin/skill,
+                                             # and register the platform auto-start service.
                                              # --agents claude,zcode,kimi,dsh,codex,antigravity
-                                             # --uninstall removes agentbus wiring
-  agentbus config [--init] [--no-web] [--no-web-ui] [--json] [--path]
-                                             # inspect or generate config.toml
+                                             # --uninstall removes agentbus wiring & service
+  agentbus config [--list|-l|list] [--show-origin] [--json] [--path]
+  agentbus config [--get|get] <key> | [set] <key> <value> | [--unset|unset] <key>
+                                             # print or edit config.toml (git config style)
+  agentbus config --init [--force] [--no-web] [--no-web-ui] [--no-autostart]
+                                             # generate starter config.toml
+  agentbus service status|install|uninstall|start|stop|restart
+                                             # manage platform login auto-start & daemon
   agentbus status | doctor [--probe]         # daemon state / installation & live checks
-  agentbus serve [--detach] [--no-web] [--no-web-ui] [--web-host H] [--web-port P] | stop
-                                             # daemon lifecycle (auto-spawns anyway)
+  agentbus serve [--detach] [--home DIR] [--no-web] [--no-web-ui] [--web-host H] [--web-port P] | stop
+                                             # daemon lifecycle (auto-starts on demand)
 
 Communication patterns: send (direct or broadcast via "all"), ask (request-
 reply; --wait 0 is asynchronous), notify (one-way), urgent kind (wake for real
@@ -161,7 +170,8 @@ Env: AGENTBUS_HOME (default ~/.agentbus), AGENTBUS_CONFIG (config.toml path),
      (optional loopback Kimi Server API override),
      AGENTBUS_WEB=0 (disable HTTP server), AGENTBUS_WEB_UI=0 (disable dashboard HTML at /),
      AGENTBUS_WEB_HOST (default 127.0.0.1), AGENTBUS_WEB_PORT (default 8787),
-     AGENTBUS_WEB_TOKEN (require bearer token on the dashboard/A2A HTTP API).
+     AGENTBUS_WEB_TOKEN (require bearer token on the dashboard/A2A HTTP API),
+     AGENTBUS_AUTOSTART=0 (disable platform login auto-start service).
 
 Web dashboard: http://127.0.0.1:8787/ — behind code-server use /proxy/8787/.
 A2A subset: GET /a2a/<name>/.well-known/agent-card.json, POST /a2a/<name>
@@ -601,6 +611,8 @@ func cmdServe(args []string) int {
 	fs := newFlagSet("serve")
 	detach := fs.Bool("detach", false, "spawn the daemon in the background")
 	detachShort := fs.Bool("d", false, "alias for --detach")
+	homeFlag := fs.String("home", "", "bus home directory override")
+	autostartCheck := fs.Bool("autostart", false, "invoked by OS auto-start service: exit 0 when service.autostart is disabled")
 	cfgPath := fs.String("config", "", "path to config.toml")
 	enableWeb := fs.Bool("web", false, "enable the local HTTP server (overrides config/env)")
 	noWeb := fs.Bool("no-web", false, "disable the local HTTP server completely (overrides config/env)")
@@ -622,6 +634,9 @@ func cmdServe(args []string) int {
 	}
 
 	home := busHome()
+	if h := strings.TrimSpace(*homeFlag); h != "" {
+		home = h
+	}
 	runOpt := server.RunOptions{
 		ConfigPath: *cfgPath,
 		WebHost:    *webHost,
@@ -642,6 +657,17 @@ func cmdServe(args []string) int {
 		runOpt.WebUI = &v
 	}
 
+	if *autostartCheck {
+		cfg, err := config.LoadPath(home, runOpt.ConfigPath)
+		if err != nil {
+			return fail("%v", err)
+		}
+		if !cfg.Service.AutoStart {
+			fmt.Fprintf(os.Stderr, "[agentbus] autostart is disabled in config (%s); skipping startup\n", cfg.Path)
+			return 0
+		}
+	}
+
 	if *detach || *detachShort {
 		// Validate config early so typos surface immediately instead of only in daemon.log.
 		cfg, err := config.LoadPath(home, runOpt.ConfigPath)
@@ -658,6 +684,9 @@ func cmdServe(args []string) int {
 			}
 			fmt.Printf("[agentbus] daemon running at %s\n", client.SocketPath(home))
 			return 0
+		}
+		if strings.TrimSpace(*homeFlag) != "" {
+			_ = os.Setenv("AGENTBUS_HOME", home)
 		}
 		if runOpt.ConfigPath != "" {
 			_ = os.Setenv("AGENTBUS_CONFIG", cfg.Path)
@@ -694,32 +723,79 @@ func cmdServe(args []string) int {
 	return 0
 }
 
+func shouldAutoSyncOSService(userHome, busHomeDir, explicitCfgPath string) bool {
+	if strings.TrimSpace(explicitCfgPath) != "" || strings.TrimSpace(os.Getenv("AGENTBUS_CONFIG")) != "" {
+		return false
+	}
+	if os.Getenv("AGENTBUS_SERVICE_SYNC") == "1" {
+		return true
+	}
+	return service.IsDefaultBusHome(userHome, busHomeDir)
+}
+
+func serviceOptionsFor(userHome, busHomeDir, cfgPath string, startNow, stopNow bool) service.Options {
+	if strings.TrimSpace(userHome) == "" {
+		userHome, _ = os.UserHomeDir()
+	}
+	return service.Options{
+		UserHome:   userHome,
+		BusHome:    busHomeDir,
+		ConfigPath: cfgPath,
+		StartNow:   startNow,
+		StopNow:    stopNow,
+	}
+}
+
 func cmdConfig(args []string) int {
 	fs := newFlagSet("config")
 	initFile := fs.Bool("init", false, "write a documented starter config.toml")
 	force := fs.Bool("force", false, "overwrite an existing config.toml with --init")
 	cfgPath := fs.String("config", "", "config file path override")
 	showPath := fs.Bool("path", false, "print the resolved config.toml path")
+	listFlag := fs.Bool("list", false, "list all config keys as key=value lines (git config style)")
+	listShort := fs.Bool("l", false, "alias for --list")
+	getFlag := fs.Bool("get", false, "get a single config key (git config style)")
+	unsetFlag := fs.Bool("unset", false, "remove a key from config.toml to restore its default")
+	showOrigin := fs.Bool("show-origin", false, "show the source (default / file / env) alongside values")
+	reveal := fs.Bool("reveal", false, "print raw secret values (e.g. web.token) instead of (set)")
+	noSync := fs.Bool("no-sync", false, "do not sync OS auto-start service when changing service.autostart")
 	noWeb := fs.Bool("no-web", false, "with --init: set [web] enabled = false (disable HTTP server)")
 	noWebUI := fs.Bool("no-web-ui", false, "with --init: set [web] ui = false (disable dashboard HTML page)")
+	noAutoStart := fs.Bool("no-autostart", false, "with --init: set [service] autostart = false")
 	webHost := fs.String("web-host", config.DefaultWebHost, "with --init: bind host under [web]")
 	webPort := fs.Int("web-port", config.DefaultWebPort, "with --init: bind port under [web]")
-	asJSON := fs.Bool("json", false, "output effective configuration as JSON")
+	asJSON := fs.Bool("json", false, "output as JSON")
 	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		return fail("bad flags: %v", err)
 	}
 
-	home := busHome()
-	if *showPath {
-		if strings.TrimSpace(*cfgPath) != "" {
-			fmt.Println(*cfgPath)
-		} else {
-			fmt.Println(config.DefaultPath(home))
+	wantList := *listFlag || *listShort
+	modes := 0
+	for _, b := range []bool{*showPath, *initFile, wantList, *getFlag, *unsetFlag} {
+		if b {
+			modes++
 		}
+	}
+	if modes > 1 {
+		return fail("cannot combine --path, --init, --list, --get, and --unset")
+	}
+
+	home := busHome()
+	userHome, _ := os.UserHomeDir()
+	pos := fs.Args()
+
+	if *showPath {
+		if len(pos) > 0 {
+			return fail("config --path takes no positional arguments")
+		}
+		fmt.Println(config.ResolvePath(home, *cfgPath))
 		return 0
 	}
 
 	if *initFile {
+		if len(pos) > 0 {
+			return fail("config --init takes no positional arguments")
+		}
 		if *webPort < 1 || *webPort > 65535 {
 			return fail("invalid --web-port %d (expected 1-65535)", *webPort)
 		}
@@ -728,23 +804,104 @@ func cmdConfig(args []string) int {
 			WebUI:      !*noWebUI,
 			WebHost:    *webHost,
 			WebPort:    *webPort,
+			AutoStart:  !*noAutoStart,
 		}
 		written, err := config.WriteDefault(home, *cfgPath, opts, *force)
 		if err != nil {
 			return fail("%v", err)
 		}
-		fmt.Printf("[agentbus] wrote %s (web.enabled=%t, web.ui=%t, web.host=%s, web.port=%d)\n",
-			written, opts.WebEnabled, opts.WebUI, opts.WebHost, opts.WebPort)
+		if !*noSync && shouldAutoSyncOSService(userHome, home, *cfgPath) {
+			if _, err := service.Sync(serviceOptionsFor(userHome, home, "", false, false), opts.AutoStart); err != nil {
+				fmt.Fprintf(os.Stderr, "[agentbus] warning: failed to sync OS auto-start service: %v\n", err)
+			}
+		}
+		fmt.Printf("[agentbus] wrote %s (web.enabled=%t, web.ui=%t, web.host=%s, web.port=%d, service.autostart=%t)\n",
+			written, opts.WebEnabled, opts.WebUI, opts.WebHost, opts.WebPort, opts.AutoStart)
 		if client.Alive(home) {
 			fmt.Println("[agentbus] daemon is currently running — restart with `agentbus stop && agentbus serve --detach` to apply changes")
 		}
 		return 0
 	}
 
-	cfg, err := config.LoadPath(home, *cfgPath)
+	// Subcommand aliases (git 2.46+ style): list, get, set, unset.
+	if !wantList && !*getFlag && !*unsetFlag && len(pos) > 0 {
+		switch strings.ToLower(pos[0]) {
+		case "list":
+			wantList = true
+			pos = pos[1:]
+		case "get":
+			*getFlag = true
+			pos = pos[1:]
+		case "unset":
+			*unsetFlag = true
+			pos = pos[1:]
+		case "set":
+			if len(pos) != 3 {
+				return fail("usage: agentbus config set <key> <value>")
+			}
+			return cmdConfigSet(home, userHome, *cfgPath, pos[1], pos[2], *asJSON, *noSync)
+		}
+	}
+
+	if wantList {
+		if len(pos) > 0 {
+			return fail("usage: agentbus config --list [--show-origin] [--json] [--reveal]")
+		}
+		cfg, entries, err := config.Entries(home, *cfgPath, *reveal)
+		if err != nil {
+			return fail("%v", err)
+		}
+		if *asJSON {
+			printJSON(map[string]any{
+				"config_path":   cfg.Path,
+				"config_exists": cfg.Exists,
+				"entries":       entries,
+			})
+			return 0
+		}
+		for _, e := range entries {
+			if *showOrigin {
+				fmt.Printf("%s\t%s=%s\n", e.Origin, e.Key, e.DisplayValue)
+			} else {
+				fmt.Printf("%s=%s\n", e.Key, e.DisplayValue)
+			}
+		}
+		return 0
+	}
+
+	if *getFlag {
+		if len(pos) != 1 {
+			return fail("usage: agentbus config --get <key> [--show-origin] [--json] [--reveal]")
+		}
+		return cmdConfigGet(home, *cfgPath, pos[0], *showOrigin, *asJSON, *reveal)
+	}
+
+	if *unsetFlag {
+		if len(pos) != 1 {
+			return fail("usage: agentbus config --unset <key>")
+		}
+		return cmdConfigUnset(home, userHome, *cfgPath, pos[0], *asJSON, *noSync)
+	}
+
+	// Git-style positional single-key read/write:
+	//   agentbus config <key>           -> read
+	//   agentbus config <key> <value>   -> write
+	if len(pos) == 1 {
+		return cmdConfigGet(home, *cfgPath, pos[0], *showOrigin, *asJSON, *reveal)
+	}
+	if len(pos) == 2 {
+		return cmdConfigSet(home, userHome, *cfgPath, pos[0], pos[1], *asJSON, *noSync)
+	}
+	if len(pos) > 2 {
+		return fail("usage: agentbus config [list | get <key> | set <key> <value> | unset <key> | <key> [<value>]]")
+	}
+
+	// Default: print resolved configuration overview.
+	cfg, entries, err := config.Entries(home, *cfgPath, *reveal)
 	if err != nil {
 		return fail("%v", err)
 	}
+	svcStatus := service.Inspect(serviceOptionsFor(userHome, home, *cfgPath, false, false))
 	if *asJSON {
 		out := struct {
 			ConfigPath   string `json:"config_path"`
@@ -756,40 +913,354 @@ func cmdConfig(args []string) int {
 				Port     int    `json:"port"`
 				TokenSet bool   `json:"token_set"`
 			} `json:"web"`
-			Bus config.BusConfig `json:"bus"`
+			Bus     config.BusConfig `json:"bus"`
+			Service struct {
+				AutoStart bool   `json:"autostart"`
+				Backend   string `json:"backend"`
+				Supported bool   `json:"supported"`
+				Installed bool   `json:"installed"`
+				Enabled   bool   `json:"enabled"`
+				Active    bool   `json:"active"`
+				Target    string `json:"target,omitempty"`
+				Detail    string `json:"detail,omitempty"`
+			} `json:"service"`
+			Entries []config.Entry `json:"entries"`
 		}{
 			ConfigPath:   cfg.Path,
 			ConfigExists: cfg.Exists,
 			Bus:          cfg.Bus,
+			Entries:      entries,
 		}
 		out.Web.Enabled = cfg.Web.Enabled
 		out.Web.UI = cfg.Web.UI
 		out.Web.Host = cfg.Web.Host
 		out.Web.Port = cfg.Web.Port
 		out.Web.TokenSet = cfg.Web.Token != ""
+		out.Service.AutoStart = cfg.Service.AutoStart
+		out.Service.Backend = svcStatus.Backend
+		out.Service.Supported = svcStatus.Supported
+		out.Service.Installed = svcStatus.Installed
+		out.Service.Enabled = svcStatus.Enabled
+		out.Service.Active = svcStatus.Active
+		out.Service.Target = svcStatus.Target
+		out.Service.Detail = svcStatus.Detail
 		printJSON(out)
 		return 0
 	}
 
-	stateStr := "not created (using defaults; run `agentbus config --init`)"
+	byKey := make(map[string]config.Entry, len(entries))
+	for _, e := range entries {
+		byKey[e.Key] = e
+	}
+	originTag := func(key string) string {
+		e := byKey[key]
+		if *showOrigin {
+			return "  # " + e.Origin
+		}
+		if e.EnvOverride {
+			return "  # env: " + e.EnvVar
+		}
+		return ""
+	}
+	stateStr := "not created (using defaults; run `agentbus config --init` or `agentbus config <key> <value>`)"
 	if cfg.Exists {
 		stateStr = "loaded"
 	}
 	tokenStr := "(not set)"
 	if cfg.Web.Token != "" {
-		tokenStr = "(set)"
+		if *reveal {
+			tokenStr = fmt.Sprintf("%q", cfg.Web.Token)
+		} else {
+			tokenStr = "(set)"
+		}
+	}
+	svcDetail := svcStatus.Backend
+	if svcStatus.Detail != "" {
+		svcDetail += ": " + svcStatus.Detail
 	}
 	fmt.Printf("[agentbus] config: %s (%s)\n", cfg.Path, stateStr)
 	fmt.Printf("  [web]\n")
-	fmt.Printf("    enabled = %t\n", cfg.Web.Enabled)
-	fmt.Printf("    ui      = %t\n", cfg.Web.UI)
-	fmt.Printf("    host    = %q\n", cfg.Web.Host)
-	fmt.Printf("    port    = %d\n", cfg.Web.Port)
-	fmt.Printf("    token   = %s\n", tokenStr)
+	fmt.Printf("    enabled   = %t%s\n", cfg.Web.Enabled, originTag("web.enabled"))
+	fmt.Printf("    ui        = %t%s\n", cfg.Web.UI, originTag("web.ui"))
+	fmt.Printf("    host      = %q%s\n", cfg.Web.Host, originTag("web.host"))
+	fmt.Printf("    port      = %d%s\n", cfg.Web.Port, originTag("web.port"))
+	fmt.Printf("    token     = %s%s\n", tokenStr, originTag("web.token"))
 	fmt.Printf("  [bus]\n")
-	fmt.Printf("    idle_ttl = %d\n", cfg.Bus.IdleTTLSeconds)
-	fmt.Printf("    busy_ttl = %d\n", cfg.Bus.BusyTTLSeconds)
+	fmt.Printf("    idle_ttl  = %d%s\n", cfg.Bus.IdleTTLSeconds, originTag("bus.idle_ttl"))
+	fmt.Printf("    busy_ttl  = %d%s\n", cfg.Bus.BusyTTLSeconds, originTag("bus.busy_ttl"))
+	fmt.Printf("  [service]\n")
+	fmt.Printf("    autostart = %t%s  (%s)\n", cfg.Service.AutoStart, originTag("service.autostart"), svcDetail)
 	return 0
+}
+
+func cmdConfigGet(home, cfgPath, key string, showOrigin, asJSON, reveal bool) int {
+	entry, err := config.Get(home, cfgPath, key, reveal)
+	if err != nil {
+		return fail("%v", err)
+	}
+	if asJSON {
+		printJSON(entry)
+		return 0
+	}
+	if showOrigin {
+		fmt.Printf("%s\t%s\n", entry.Origin, entry.DisplayValue)
+		return 0
+	}
+	fmt.Println(entry.DisplayValue)
+	return 0
+}
+
+func cmdConfigSet(home, userHome, cfgPath, key, rawVal string, asJSON, noSync bool) int {
+	target, entry, err := config.SetKey(home, cfgPath, key, rawVal)
+	if err != nil {
+		return fail("%v", err)
+	}
+	var svcRes *service.Result
+	svcSkippedCustom := false
+	var svcErr error
+	if entry.Key == "service.autostart" && !noSync {
+		if shouldAutoSyncOSService(userHome, home, cfgPath) {
+			enabled, _ := entry.Value.(bool)
+			r, err := service.Sync(serviceOptionsFor(userHome, home, "", false, false), enabled)
+			svcRes = &r
+			svcErr = err
+		} else {
+			svcSkippedCustom = true
+		}
+	}
+	restartNeeded := entry.RestartRequired && client.Alive(home)
+	if asJSON {
+		payload := map[string]any{
+			"ok":               true,
+			"key":              entry.Key,
+			"config_path":      target,
+			"entry":            entry,
+			"restart_required": restartNeeded,
+		}
+		if svcRes != nil {
+			payload["service_sync"] = svcRes
+		}
+		if svcErr != nil {
+			payload["service_warning"] = svcErr.Error()
+		}
+		printJSON(payload)
+		return 0
+	}
+	fmt.Printf("[agentbus] set %s = %s in %s\n", entry.Key, entry.DisplayValue, target)
+	if entry.EnvOverride {
+		fmt.Printf("[agentbus] note: %s is set in your environment and currently overrides config.toml\n", entry.EnvVar)
+	}
+	if entry.Key == "service.autostart" && !noSync {
+		if svcErr != nil {
+			fmt.Fprintf(os.Stderr, "[agentbus] warning: failed to sync OS auto-start service: %v\n", svcErr)
+		} else if svcRes != nil {
+			if svcRes.Warning != "" {
+				fmt.Fprintf(os.Stderr, "[agentbus] warning: %s\n", svcRes.Warning)
+			} else if svcRes.Note != "" {
+				fmt.Printf("[agentbus] service (%s): %s\n", svcRes.Backend, svcRes.Note)
+			}
+		} else if svcSkippedCustom {
+			fmt.Println("[agentbus] note: custom config/home in use — run `agentbus service install` or `agentbus service uninstall` explicitly to update OS auto-start")
+		}
+		if enabled, ok := entry.Value.(bool); ok && !enabled {
+			fmt.Println("[agentbus] autostart disabled — when the daemon is not running, agents can start it on demand or with `agentbus serve --detach`")
+		}
+	}
+	if restartNeeded {
+		fmt.Println("[agentbus] daemon is currently running — restart with `agentbus stop && agentbus serve --detach` to apply changes")
+	}
+	return 0
+}
+
+func cmdConfigUnset(home, userHome, cfgPath, key string, asJSON, noSync bool) int {
+	target, removed, entry, err := config.UnsetKey(home, cfgPath, key)
+	if err != nil {
+		return fail("%v", err)
+	}
+	var svcRes *service.Result
+	var svcErr error
+	if entry.Key == "service.autostart" && !noSync && shouldAutoSyncOSService(userHome, home, cfgPath) {
+		enabled, _ := entry.Value.(bool)
+		r, err := service.Sync(serviceOptionsFor(userHome, home, "", false, false), enabled)
+		svcRes = &r
+		svcErr = err
+	}
+	restartNeeded := removed && entry.RestartRequired && client.Alive(home)
+	if asJSON {
+		payload := map[string]any{
+			"ok":               true,
+			"key":              entry.Key,
+			"removed":          removed,
+			"config_path":      target,
+			"entry":            entry,
+			"restart_required": restartNeeded,
+		}
+		if svcRes != nil {
+			payload["service_sync"] = svcRes
+		}
+		if svcErr != nil {
+			payload["service_warning"] = svcErr.Error()
+		}
+		printJSON(payload)
+		return 0
+	}
+	if removed {
+		fmt.Printf("[agentbus] unset %s in %s (effective: %s, origin: %s)\n", entry.Key, target, entry.DisplayValue, entry.Origin)
+	} else {
+		fmt.Printf("[agentbus] %s was not set in %s (effective: %s, origin: %s)\n", entry.Key, target, entry.DisplayValue, entry.Origin)
+	}
+	if svcErr != nil {
+		fmt.Fprintf(os.Stderr, "[agentbus] warning: failed to sync OS auto-start service: %v\n", svcErr)
+	} else if svcRes != nil && svcRes.Note != "" {
+		fmt.Printf("[agentbus] service (%s): %s\n", svcRes.Backend, svcRes.Note)
+	}
+	if restartNeeded {
+		fmt.Println("[agentbus] daemon is currently running — restart with `agentbus stop && agentbus serve --detach` to apply changes")
+	}
+	return 0
+}
+
+func cmdService(args []string) int {
+	action := "status"
+	rest := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		action = strings.ToLower(strings.TrimSpace(args[0]))
+		rest = args[1:]
+	}
+
+	home := busHome()
+	userHome, _ := os.UserHomeDir()
+
+	switch action {
+	case "status":
+		fs := newFlagSet("service status")
+		asJSON := fs.Bool("json", false, "output as JSON")
+		if err := fs.Parse(reorderFlags(fs, rest)); err != nil {
+			return fail("bad flags: %v", err)
+		}
+		cfg, err := config.Load(home)
+		if err != nil {
+			return fail("%v", err)
+		}
+		st := service.Inspect(serviceOptionsFor(userHome, home, "", false, false))
+		alive := client.Alive(home)
+		if *asJSON {
+			printJSON(map[string]any{
+				"autostart_config": cfg.Service.AutoStart,
+				"config_path":      cfg.Path,
+				"daemon_running":   alive,
+				"socket":           client.SocketPath(home),
+				"service":          st,
+			})
+			return 0
+		}
+		fmt.Printf("[agentbus] service (%s / %s)\n", st.Platform, st.Backend)
+		fmt.Printf("  autostart config: %t (%s)\n", cfg.Service.AutoStart, cfg.Path)
+		fmt.Printf("  os service:       installed=%t enabled=%t", st.Installed, st.Enabled)
+		if st.Detail != "" {
+			fmt.Printf(" (%s)", st.Detail)
+		}
+		fmt.Println()
+		if st.Target != "" {
+			fmt.Printf("  target:           %s\n", st.Target)
+		}
+		if alive {
+			fmt.Printf("  daemon:           running (%s)\n", client.SocketPath(home))
+		} else {
+			fmt.Printf("  daemon:           stopped — start with `agentbus serve --detach` or `agentbus service start`\n")
+		}
+		return 0
+
+	case "install", "enable":
+		fs := newFlagSet("service install")
+		noStart := fs.Bool("no-start", false, "register auto-start without starting the daemon now")
+		noConfig := fs.Bool("no-config", false, "do not update service.autostart in config.toml")
+		asJSON := fs.Bool("json", false, "output as JSON")
+		if err := fs.Parse(reorderFlags(fs, rest)); err != nil {
+			return fail("bad flags: %v", err)
+		}
+		if !*noConfig {
+			cfg, err := config.Load(home)
+			if err == nil && !cfg.Service.AutoStart {
+				if _, _, err := config.SetKey(home, "", "service.autostart", "true"); err != nil {
+					return fail("%v", err)
+				}
+			}
+		}
+		res, err := service.Install(serviceOptionsFor(userHome, home, "", !*noStart, false))
+		if err != nil {
+			return fail("%v", err)
+		}
+		if *asJSON {
+			printJSON(res)
+			return 0
+		}
+		fmt.Printf("[agentbus] service installed (%s): %s\n", res.Backend, res.Target)
+		if res.Note != "" {
+			fmt.Printf("[agentbus] %s\n", res.Note)
+		}
+		if res.Warning != "" {
+			fmt.Fprintf(os.Stderr, "[agentbus] warning: %s\n", res.Warning)
+		}
+		return 0
+
+	case "uninstall", "disable":
+		fs := newFlagSet("service uninstall")
+		stopNow := fs.Bool("stop", false, "also stop the currently running daemon")
+		noConfig := fs.Bool("no-config", false, "do not set service.autostart = false in config.toml")
+		asJSON := fs.Bool("json", false, "output as JSON")
+		if err := fs.Parse(reorderFlags(fs, rest)); err != nil {
+			return fail("bad flags: %v", err)
+		}
+		if !*noConfig {
+			if _, _, err := config.SetKey(home, "", "service.autostart", "false"); err != nil {
+				return fail("%v", err)
+			}
+		}
+		res, err := service.Uninstall(serviceOptionsFor(userHome, home, "", false, *stopNow))
+		if err != nil {
+			return fail("%v", err)
+		}
+		if *stopNow && client.Alive(home) {
+			_ = cmdStop(nil)
+		}
+		if *asJSON {
+			printJSON(res)
+			return 0
+		}
+		fmt.Printf("[agentbus] service uninstalled (%s): %s\n", res.Backend, res.Note)
+		fmt.Println("[agentbus] when autostart is disabled, agents can start the daemon on demand or via `agentbus serve --detach`")
+		return 0
+
+	case "start":
+		cfg, _ := config.Load(home)
+		note, err := service.Start(serviceOptionsFor(userHome, home, "", true, false), cfg.Service.AutoStart)
+		if err != nil {
+			return fail("%v", err)
+		}
+		fmt.Printf("[agentbus] %s (%s)\n", note, client.SocketPath(home))
+		return 0
+
+	case "stop":
+		return cmdStop(rest)
+
+	case "restart":
+		if client.Alive(home) {
+			if code := cmdStop(nil); code != 0 {
+				return code
+			}
+		}
+		cfg, _ := config.Load(home)
+		note, err := service.Start(serviceOptionsFor(userHome, home, "", true, false), cfg.Service.AutoStart)
+		if err != nil {
+			return fail("%v", err)
+		}
+		fmt.Printf("[agentbus] %s (%s)\n", note, client.SocketPath(home))
+		return 0
+
+	default:
+		return fail("usage: agentbus service <status|install|uninstall|start|stop|restart>")
+	}
 }
 
 func readDaemonPID(home string) int {
@@ -843,7 +1314,18 @@ func cmdStatus(args []string) int {
 	home := busHome()
 	resp, err := client.Call(home, false, proto.Request{Op: "status"})
 	if err != nil {
-		fmt.Printf("[agentbus] daemon not running (%s) — start with: agentbus serve --detach\n", client.SocketPath(home))
+		fmt.Printf("[agentbus] daemon not running (%s) — start it first with: agentbus serve --detach\n", client.SocketPath(home))
+		if cfg, cfgErr := config.Load(home); cfgErr == nil {
+			userHome, _ := os.UserHomeDir()
+			st := service.Inspect(serviceOptionsFor(userHome, home, "", false, false))
+			if !cfg.Service.AutoStart {
+				fmt.Println("[agentbus] autostart: disabled in config (`agentbus config service.autostart true` to enable)")
+			} else if st.Installed {
+				fmt.Printf("[agentbus] autostart: enabled (%s — %s)\n", st.Backend, st.Detail)
+			} else {
+				fmt.Printf("[agentbus] autostart: enabled in config, OS service not installed (`agentbus service install`)\n")
+			}
+		}
 		return 1
 	}
 	if *asJSON {
@@ -872,6 +1354,24 @@ func cmdStatus(args []string) int {
 	return 0
 }
 
+// autostartDisabledHint is injected once at SessionStart (or Kimi's first
+// prompt) when service.autostart is disabled and the daemon is stopped, so the
+// agent knows to start the service first before using agentbus.
+const autostartDisabledHint = "[agentbus] daemon is not running (autostart disabled in config). If you need agentbus coordination, start it first with: agentbus serve --detach\n"
+
+func hookAutoStartEnabled(home string) bool {
+	cfg, err := config.Load(home)
+	if err != nil {
+		return config.DefaultAutoStart
+	}
+	return cfg.Service.AutoStart
+}
+
+func kimiAutostartHintMarker(home, key string) string {
+	sum := sha256.Sum256([]byte("autostart-hint:" + key))
+	return filepath.Join(home, "roster", fmt.Sprintf("%x", sum))
+}
+
 // kimiRosterMarker is a per-session marker so Kimi's first prompt gets the
 // roster exactly once (Kimi ignores SessionStart stdout).
 func kimiRosterMarker(home, key string) string {
@@ -882,6 +1382,15 @@ func kimiRosterMarker(home, key string) string {
 func kimiFirstRoster(home, key, cwd string) {
 	marker := kimiRosterMarker(home, key)
 	if _, err := os.Stat(marker); err == nil {
+		return
+	}
+	if !hookAutoStartEnabled(home) && !client.Alive(home) {
+		hintMarker := kimiAutostartHintMarker(home, key)
+		if _, err := os.Stat(hintMarker); err != nil {
+			fmt.Print(autostartDisabledHint)
+			_ = os.MkdirAll(filepath.Dir(hintMarker), 0o700)
+			_ = os.WriteFile(hintMarker, []byte("1\n"), 0o600)
+		}
 		return
 	}
 	if cwd == "" {
@@ -978,9 +1487,13 @@ func cmdHook(args []string) int {
 	kimi := h.ClientType == "kimi_code_cli"
 	native := nativeDeliveryForHook(h)
 	agentLabel := hookAgent(agy, kimi)
+	autoStart := hookAutoStartEnabled(home)
 	asyncWatch := len(args) == 1 && args[0] == "--async-watch"
 	if asyncWatch {
 		if eventName != "UserPromptSubmit" {
+			return 0
+		}
+		if !autoStart && !client.Alive(home) {
 			return 0
 		}
 		// Do not force StateWorking here: the synchronous UserPromptSubmit hook
@@ -991,6 +1504,34 @@ func cmdHook(args []string) int {
 			fmt.Print(hookContextJSON(eventName, text))
 		}
 		return 0
+	}
+	// When autostart is disabled in config and the daemon is stopped, passive
+	// hooks stay silent instead of spawning the daemon behind the user's back;
+	// SessionStart (and Kimi's first UserPromptSubmit) injects a concise hint so
+	// the agent knows to start the service first with `agentbus serve --detach`.
+	if !autoStart && !client.Alive(home) {
+		switch eventName {
+		case "SessionStart":
+			if agy {
+				fmt.Print(agyInjectJSON(autostartDisabledHint))
+			} else if !kimi {
+				fmt.Print(hookContextJSON("SessionStart", autostartDisabledHint))
+			}
+			return 0
+		case "UserPromptSubmit":
+			if kimi {
+				kimiFirstRoster(home, key, cwd)
+			}
+			return agyEmpty()
+		case "SessionEnd":
+			if kimi {
+				_ = os.Remove(kimiRosterMarker(home, key))
+				_ = os.Remove(kimiAutostartHintMarker(home, key))
+			}
+			return agyEmpty()
+		default:
+			return agyEmpty()
+		}
 	}
 	switch eventName {
 	case "SessionStart":
@@ -1157,8 +1698,9 @@ func cmdHook(args []string) int {
 	case "SessionEnd":
 		if kimi {
 			_ = os.Remove(kimiRosterMarker(home, key))
+			_ = os.Remove(kimiAutostartHintMarker(home, key))
 		}
-		_, _ = client.Call(home, true, proto.Request{Op: "leave", ID: key})
+		_, _ = client.Call(home, false, proto.Request{Op: "leave", ID: key})
 		return agyEmpty()
 	default:
 		return agyEmpty()
@@ -2124,7 +2666,12 @@ func cmdLeave(args []string) int {
 	if key == "" {
 		return fail("no agent session detected; run inside an agent session or pass --session <key>")
 	}
-	resp, err := client.Call(busHome(), true, proto.Request{Op: "leave", ID: key})
+	home := busHome()
+	if !client.Alive(home) {
+		fmt.Println("[agentbus] daemon not running (already offline)")
+		return 0
+	}
+	resp, err := client.Call(home, false, proto.Request{Op: "leave", ID: key})
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -2269,6 +2816,18 @@ func cmdDoctor(args []string) int {
 		fmt.Printf("[--] config: %s (not created; using defaults — `agentbus config --init`)\n", cfg.Path)
 	}
 
+	userHome, _ := os.UserHomeDir()
+	svcStatus := service.Inspect(serviceOptionsFor(userHome, home, "", false, false))
+	if !cfg.Service.AutoStart {
+		fmt.Println("[--] autostart: disabled in config (daemon starts on demand; run `agentbus serve --detach` to start manually)")
+	} else if svcStatus.Installed {
+		fmt.Printf("[ok] autostart: enabled (%s — %s)\n", svcStatus.Backend, svcStatus.Detail)
+	} else if svcStatus.Supported {
+		fmt.Printf("[--] autostart: enabled in config, OS service not installed — run `agentbus service install` or `agentbus setup`\n")
+	} else {
+		fmt.Printf("[--] autostart: unsupported on %s (daemon starts on demand)\n", svcStatus.Platform)
+	}
+
 	webOpts := web.OptionsFromConfig(cfg.Web)
 	if !webOpts.Enabled {
 		fmt.Println("[--] web: disabled (config / AGENTBUS_WEB=0)")
@@ -2283,7 +2842,6 @@ func cmdDoctor(args []string) int {
 		note(false, "web: not reachable on %s (port busy? see config.toml or AGENTBUS_WEB_PORT)", web.AddrFor(webOpts))
 	}
 
-	userHome, _ := os.UserHomeDir()
 	specs := discoverAgents(userHome)
 	wired := 0
 	for _, s := range specs {

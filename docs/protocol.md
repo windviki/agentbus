@@ -17,7 +17,11 @@ For rationale see [design.md](design.md); for installation see
 ```
 agentbus hook [--async-watch]           # lifecycle entry; async mode is for Codex
 agentbus setup [--yes] [--agents claude,zcode,kimi,dsh,codex,antigravity|all|none]
-                                        # [--dry-run] [--uninstall] [--json]
+                                        # [--no-autostart] [--dry-run] [--uninstall] [--json]
+agentbus config [--list|-l|list] [--show-origin] [--json] [--path]
+agentbus config [--get|get] <key> | [set] <key> <value> | [--unset|unset] <key>
+agentbus config --init [--force] [--no-web] [--no-web-ui] [--no-autostart]
+agentbus service status|install|uninstall|start|stop|restart
 agentbus register [--name bob] [--agent dsh] [--cwd DIR] [--print-name] [--json]
 agentbus who [--all] [-v|--json]       # working now; --all includes idle
 agentbus peers [--cwd DIR] [--all] [--json]
@@ -184,6 +188,8 @@ to all endpoints.
 | `GET /api/state` | `{ok, version, uptime, now, web_identity, sessions[], messages[], unread, receipts}` |
 | `POST /api/send` | `{to, body, kind, from, replyTo?}` → `{ok, messageId, recipients, dup}` |
 | `POST /api/delete` | delete unread pending copies; accepted history returns 409 |
+| `GET /api/config` | effective config, per-key origins, and platform auto-start service status (token masked) |
+| `POST /api/config` | `{updates?: {key: val}, unsets?: [key]}` — atomically persist to `config.toml` and sync OS auto-start |
 | `GET /.well-known/agent-card.json` | root card |
 | `GET /a2a/<name>/.well-known/agent-card.json` | session card |
 | `POST /a2a/<name>` | A2A JSON-RPC `message/send`, text parts only |
@@ -240,4 +246,5 @@ agent process share a mailbox.
 | `AGENTBUS_WEB` | on | `0` disables dashboard/A2A |
 | `AGENTBUS_WEB_PORT` | `8787` | web port |
 | `AGENTBUS_WEB_TOKEN` | empty | HTTP bearer token |
+| `AGENTBUS_AUTOSTART` | on | `0` disables platform login auto-start service |
 | `AGENTBUS_BIN` | launcher-dependent | binary used by npm launcher/DSH plugin |
