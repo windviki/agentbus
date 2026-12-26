@@ -1,6 +1,6 @@
 {
   "name": "dsh-agentbus",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "AgentBus for DeepSeek Harness: presence, long-poll native steering for active and idle sessions, delivery receipts and native bus tools.",
   "license": "MIT",
   "type": "module",

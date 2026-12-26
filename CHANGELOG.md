@@ -6,6 +6,27 @@ All notable user-visible changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-26
+
+### Added
+
+- Added zero-CGO native session metadata discovery (`internal/sessionmeta`) for
+  Antigravity, Claude Code, Kimi, DSH, ZCode, and Codex with stable handles,
+  `adj-noun` fallback naming, native subagent/role adoption, and unlimited
+  collision disambiguation.
+- Added multi-key search and addressing (`sid:`, `repo:`, `title:`,
+  `<parent>/<child>`) across `who`/`peers` CLI flags
+  (`--find`/`-q`/`--sid`/`--repo`/`--title`/`--agent`), MCP `agentbus_who`
+  filters, and the DSH plugin.
+- Added coordinator relay routing for unregistered `/swarm` delegates
+  (`<parent>/<worker>` addressing with `[relay → @<target>]`), surfaced in both
+  CLI output and the web dashboard.
+- Added configurable subagent idle TTL (`bus.subagent_idle_ttl`, default `30m`)
+  plus daemon startup and periodic session metadata backfill.
+- Upgraded the web dashboard with multi-field and structured search, a
+  collapsible parent-child session tree, copyable short SIDs, swarm delegate
+  rows with relay banners, and the `subagent_idle_ttl` configuration setting.
+
 ## [0.6.0] - 2026-12-23
 
 ### Added
