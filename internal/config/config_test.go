@@ -17,6 +17,7 @@ func clearEnv(t *testing.T) {
 		"AGENTBUS_WEB_PORT",
 		"AGENTBUS_WEB_TOKEN",
 		"AGENTBUS_IDLE_TTL",
+		"AGENTBUS_SUBAGENT_IDLE_TTL",
 		"AGENTBUS_BUSY_TTL",
 		"AGENTBUS_AUTOSTART",
 	} {
@@ -40,7 +41,7 @@ func TestLoadDefaultsWhenMissing(t *testing.T) {
 	if !cfg.Web.Enabled || !cfg.Web.UI || cfg.Web.Host != "127.0.0.1" || cfg.Web.Port != 8787 || cfg.Web.Token != "" {
 		t.Fatalf("unexpected default Web config: %+v", cfg.Web)
 	}
-	if cfg.Bus.IdleTTLSeconds != DefaultIdleTTL || cfg.Bus.BusyTTLSeconds != DefaultBusyTTL {
+	if cfg.Bus.IdleTTLSeconds != DefaultIdleTTL || cfg.Bus.SubagentIdleTTLSeconds != DefaultSubagentIdleTTL || cfg.Bus.BusyTTLSeconds != DefaultBusyTTL {
 		t.Fatalf("unexpected default Bus config: %+v", cfg.Bus)
 	}
 	if !cfg.Service.AutoStart {
@@ -62,6 +63,7 @@ token = "file-secret\nline2"
 
 [bus]
 idle_ttl = 3600
+subagent_idle_ttl = 900
 busy_ttl = 600
 
 [service]
@@ -81,7 +83,7 @@ autostart = false
 	if cfg.Web.Enabled || cfg.Web.UI || cfg.Web.Host != "127.0.0.2" || cfg.Web.Port != 9123 || cfg.Web.Token != "file-secret\nline2" {
 		t.Fatalf("unexpected TOML Web config: %+v", cfg.Web)
 	}
-	if cfg.Bus.IdleTTLSeconds != 3600 || cfg.Bus.BusyTTLSeconds != 600 {
+	if cfg.Bus.IdleTTLSeconds != 3600 || cfg.Bus.SubagentIdleTTLSeconds != 900 || cfg.Bus.BusyTTLSeconds != 600 {
 		t.Fatalf("unexpected TOML Bus config: %+v", cfg.Bus)
 	}
 	if cfg.Service.AutoStart {
@@ -95,6 +97,7 @@ autostart = false
 	t.Setenv("AGENTBUS_WEB_PORT", "18787")
 	t.Setenv("AGENTBUS_WEB_TOKEN", "env-token")
 	t.Setenv("AGENTBUS_IDLE_TTL", "0")
+	t.Setenv("AGENTBUS_SUBAGENT_IDLE_TTL", "0")
 	t.Setenv("AGENTBUS_BUSY_TTL", "900")
 	t.Setenv("AGENTBUS_AUTOSTART", "1")
 
@@ -105,7 +108,7 @@ autostart = false
 	if !cfg2.Web.Enabled || !cfg2.Web.UI || cfg2.Web.Host != "::1" || cfg2.Web.Port != 18787 || cfg2.Web.Token != "env-token" {
 		t.Fatalf("env did not override Web config: %+v", cfg2.Web)
 	}
-	if cfg2.Bus.IdleTTLSeconds != 0 || cfg2.Bus.BusyTTLSeconds != 900 {
+	if cfg2.Bus.IdleTTLSeconds != 0 || cfg2.Bus.SubagentIdleTTLSeconds != 0 || cfg2.Bus.BusyTTLSeconds != 900 {
 		t.Fatalf("env did not override Bus config: %+v", cfg2.Bus)
 	}
 	if !cfg2.Service.AutoStart {
@@ -284,17 +287,22 @@ func TestSetKeysBatchAndValidation(t *testing.T) {
 	home := t.TempDir()
 
 	_, cfg, err := SetKeys(home, "", map[string]string{
-		"web.host":          "localhost",
-		"web.port":          "8899",
-		"bus.idle_ttl":      "7200",
-		"bus.busy_ttl":      "300",
-		"service.autostart": "false",
+		"web.host":              "localhost",
+		"web.port":              "8899",
+		"bus.idle_ttl":          "7200",
+		"bus.subagent_idle_ttl": "600",
+		"bus.busy_ttl":          "300",
+		"service.autostart":     "false",
 	}, nil)
 	if err != nil {
 		t.Fatalf("SetKeys: %v", err)
 	}
-	if cfg.Web.Host != "localhost" || cfg.Web.Port != 8899 || cfg.Bus.IdleTTLSeconds != 7200 || cfg.Bus.BusyTTLSeconds != 300 || cfg.Service.AutoStart {
+	if cfg.Web.Host != "localhost" || cfg.Web.Port != 8899 || cfg.Bus.IdleTTLSeconds != 7200 || cfg.Bus.SubagentIdleTTLSeconds != 600 || cfg.Bus.BusyTTLSeconds != 300 || cfg.Service.AutoStart {
 		t.Fatalf("unexpected batch config: %+v", cfg)
+	}
+	subEntry, err := Get(home, "", "bus.subagent_idle_ttl", false)
+	if err != nil || subEntry.DisplayValue != "600" || !subEntry.RestartRequired || subEntry.EnvVar != "AGENTBUS_SUBAGENT_IDLE_TTL" {
+		t.Fatalf("unexpected subagent_idle_ttl entry: %+v err=%v", subEntry, err)
 	}
 
 	// Validation failure must not modify file.
@@ -335,6 +343,7 @@ func TestInvalidTOMLErrors(t *testing.T) {
 		{"bad bool", "[web]\nenabled = \"maybe\"\n", "web.enabled"},
 		{"unquoted bare string", "[web]\nhost = localhost\n", "wrap strings in quotes"},
 		{"negative idle_ttl", "[bus]\nidle_ttl = -5\n", "bus.idle_ttl"},
+		{"negative subagent_idle_ttl", "[bus]\nsubagent_idle_ttl = -1\n", "bus.subagent_idle_ttl"},
 		{"bad autostart", "[service]\nautostart = \"nope\"\n", "service.autostart"},
 	}
 	for _, tc := range cases {

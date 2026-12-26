@@ -165,12 +165,19 @@ func TestCmdConfigGitStyleReadWriteListUnset(t *testing.T) {
 		"web.port=8787",
 		"web.token=(not set)",
 		"bus.idle_ttl=86400",
+		"bus.subagent_idle_ttl=1800",
 		"bus.busy_ttl=1200",
 		"service.autostart=true",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("config --list missing %q:\n%s", want, out)
 		}
+	}
+
+	// Default config overview prints subagent_idle_ttl under [bus].
+	code, overview := captureStdout(t, func() int { return cmdConfig(nil) })
+	if code != 0 || !strings.Contains(overview, "subagent_idle_ttl = 1800") {
+		t.Fatalf("config overview missing subagent_idle_ttl: code=%d\n%s", code, overview)
 	}
 
 	// Positional single-key write: agentbus config web.port 9091

@@ -134,3 +134,92 @@ func TestFormatLogTimeUsesSecondsNotRepeatedMinutes(t *testing.T) {
 		t.Fatalf("formatLogTime = %q, want 12-20 09:34:56", got)
 	}
 }
+
+func TestRenderRosterHierarchyShortSIDAndDelegates(t *testing.T) {
+	now := time.Now().Unix()
+	sessions := []bus.Session{
+		{
+			ID: "sid:bb8e1f2c-e1d8-4f3e-926c-45bc7fe7bd6a", Name: "kindle-marten", Agent: "antigravity",
+			Cwd: "/home/coder/vBookmarks", Branch: "main", Working: true, State: bus.StateWorking, StateAt: now,
+			Title: "Aurora Theme And Read Later Feedback", Status: "coordinating swarm",
+			Delegates: []bus.Delegate{
+				{Name: "aurora-auditor", NativeID: "cd3da4e3-9999-4444-8888-111122223333", Role: "worker", State: "RUNNING"},
+				{Name: "live-worker", NativeID: "11223344-aaaa-bbbb-cccc-ddddeeeeffff", Role: "worker", State: "RUNNING"},
+			},
+		},
+		{
+			ID: "sid:11223344-aaaa-bbbb-cccc-ddddeeeeffff", Name: "live-worker", NativeName: "live-worker",
+			ParentID: "sid:bb8e1f2c-e1d8-4f3e-926c-45bc7fe7bd6a", Depth: 1,
+			Agent: "antigravity", Cwd: "/home/coder/vBookmarks", Working: true, State: bus.StateWorking, StateAt: now,
+		},
+		{
+			ID: "sid:00332b7d-5a8d-4131-8ef2-d828c3a99f2b", Name: "judge-ch092", NativeName: "G2 Blind Judge ch092-A",
+			ParentID: "sid:offline-parent-9999", Depth: 1,
+			Agent: "antigravity", Cwd: "/home/coder/writing", Working: false, State: bus.StateIdle, StateAt: now - 300,
+		},
+	}
+
+	// Default (ShowDelegates=false, no query): shows short SID, title, nests live-worker under kindle-marten,
+	// renders orphan judge-ch092 at top level with NativeName, hides unregistered delegate aurora-auditor.
+	var defOut strings.Builder
+	renderRoster(&defOut, sessions, rosterOptions{})
+	gotDef := defOut.String()
+	for _, want := range []string{"kindle-marten", "bb8e1f2c", "Aurora Theme", "  ↳ live-worker", "11223344", "judge-ch092", "G2 Blind Judge ch092-A"} {
+		if !strings.Contains(gotDef, want) {
+			t.Errorf("default renderRoster missing %q:\n%s", want, gotDef)
+		}
+	}
+	if strings.Contains(gotDef, "@aurora-auditor") {
+		t.Errorf("default renderRoster should not show unregistered delegates:\n%s", gotDef)
+	}
+	if strings.Index(gotDef, "kindle-marten") > strings.Index(gotDef, "  ↳ live-worker") {
+		t.Errorf("live child should appear after its parent:\n%s", gotDef)
+	}
+
+	// ShowDelegates=true (--all / -v): shows unregistered @aurora-auditor and skips already-live live-worker delegate duplicate.
+	var allOut strings.Builder
+	renderRoster(&allOut, sessions, rosterOptions{ShowDelegates: true})
+	gotAll := allOut.String()
+	if !strings.Contains(gotAll, "  ↳ @aurora-auditor") || !strings.Contains(gotAll, "[swarm · via kindle-marten] (cd3da4e3)") {
+		t.Errorf("all renderRoster missing delegate row:\n%s", gotAll)
+	}
+	if strings.Contains(gotAll, "@live-worker") {
+		t.Errorf("independently registered live-worker must not duplicate as @delegate:\n%s", gotAll)
+	}
+
+	// Search query matching delegate NativeID reveals ONLY matching unregistered delegate.
+	coordWithTwo := sessions[0]
+	coordWithTwo.Delegates = append(coordWithTwo.Delegates, bus.Delegate{
+		Name: "other-worker", NativeID: "99887766-1111-2222-3333-444455556666", Role: "worker", State: "WAITING",
+	})
+	var qOut strings.Builder
+	renderRoster(&qOut, []bus.Session{coordWithTwo}, rosterOptions{Query: bus.SearchQuery{SID: "cd3da4e3"}})
+	gotQ := qOut.String()
+	if !strings.Contains(gotQ, "  ↳ @aurora-auditor") || !strings.Contains(gotQ, "cd3da4e3") {
+		t.Errorf("query renderRoster missing matched delegate:\n%s", gotQ)
+	}
+	if strings.Contains(gotQ, "@other-worker") {
+		t.Errorf("delegate-only SID search should hide non-matching sibling delegate:\n%s", gotQ)
+	}
+
+	// Free-text sid: prefix and multi-token + state query match delegate identically to bus.MatchSessions.
+	var freeSIDOut strings.Builder
+	renderRoster(&freeSIDOut, []bus.Session{coordWithTwo}, rosterOptions{Query: bus.SearchQuery{Query: "sid:cd3da4e3 running"}})
+	if got := freeSIDOut.String(); !strings.Contains(got, "  ↳ @aurora-auditor") || strings.Contains(got, "@other-worker") {
+		t.Errorf("free-text sid:+state query failed:\n%s", got)
+	}
+
+	// Searching by coordinator's own SID / title / repo shows ALL unregistered delegates beneath it.
+	for _, q := range []bus.SearchQuery{
+		{SID: "bb8e1f2c"},
+		{Title: "Aurora"},
+		{Repo: "vBookmarks"},
+	} {
+		var cOut strings.Builder
+		renderRoster(&cOut, []bus.Session{coordWithTwo}, rosterOptions{Query: q})
+		got := cOut.String()
+		if !strings.Contains(got, "  ↳ @aurora-auditor") || !strings.Contains(got, "  ↳ @other-worker") {
+			t.Errorf("coordinator self-match query %+v must show all unregistered delegates:\n%s", q, got)
+		}
+	}
+}

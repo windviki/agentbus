@@ -31,6 +31,7 @@ import (
 	"github.com/windviki/agentbus/internal/proto"
 	"github.com/windviki/agentbus/internal/server"
 	"github.com/windviki/agentbus/internal/service"
+	"github.com/windviki/agentbus/internal/sessionmeta"
 	"github.com/windviki/agentbus/internal/web"
 )
 
@@ -112,19 +113,22 @@ Usage:
                                              # stdin, registers/polls/leaves, prints
                                              # hook-output JSON (nothing when idle)
   agentbus register [--name bob] [--agent A] # join manually (name auto-generated if omitted)
-  agentbus who [--all] [-v|--json]           # sessions working right now (--all: idle too)
-  agentbus peers [--cwd DIR] [--all] [--json] # working sessions in YOUR worktree / repo
+  agentbus who [--all] [--find Q|--sid ID|--repo R|--title T|--agent A] [--working] [-v|--json]
+                                             # sessions working right now (search auto-includes idle)
+  agentbus peers [--cwd DIR] [--all] [--find Q|--sid ID|--repo R|--title T|--agent A] [--working] [--json]
+                                             # working sessions in YOUR worktree / repo
   agentbus state working|idle                # report this session's turn state (hooks do
                                              # this automatically at turn boundaries)
   agentbus announce "fixing auth in wt-auth" # publish your status
-  agentbus send <name|all> "message"         # queue a peer / broadcast message
+  agentbus send <target|all> "message"       # queue a peer / broadcast / swarm-relay message
+                                             #   target: name | sid:<id> | title:<q> | repo:<q> | <parent>/<child>
                                              #   --kind chat|request|reply|notice|urgent
                                              #   --global (broadcast across all repos)
   agentbus receipt <message-id> [--json]     # per-recipient delivery acceptance
-  agentbus ask <name> "question" [--wait 120] # send a request and wait for the reply
+  agentbus ask <target> "question" [--wait 120] # send a request and wait for the reply
                                              #   --wait 0 returns immediately
   agentbus reply "message" [--to <name>]     # answer the latest peer message
-  agentbus notify <name|all> "information"   # one-way notice (--global for all repos)
+  agentbus notify <target|all> "information" # one-way notice (--global for all repos)
   agentbus primer                            # print the session contract a harness
                                              # should load (system prompt / AGENTS.md)
   agentbus inbox [--wait 60] [--peek]        # read your messages
@@ -986,8 +990,9 @@ func cmdConfig(args []string) int {
 	fmt.Printf("    port      = %d%s\n", cfg.Web.Port, originTag("web.port"))
 	fmt.Printf("    token     = %s%s\n", tokenStr, originTag("web.token"))
 	fmt.Printf("  [bus]\n")
-	fmt.Printf("    idle_ttl  = %d%s\n", cfg.Bus.IdleTTLSeconds, originTag("bus.idle_ttl"))
-	fmt.Printf("    busy_ttl  = %d%s\n", cfg.Bus.BusyTTLSeconds, originTag("bus.busy_ttl"))
+	fmt.Printf("    idle_ttl          = %d%s\n", cfg.Bus.IdleTTLSeconds, originTag("bus.idle_ttl"))
+	fmt.Printf("    subagent_idle_ttl = %d%s\n", cfg.Bus.SubagentIdleTTLSeconds, originTag("bus.subagent_idle_ttl"))
+	fmt.Printf("    busy_ttl          = %d%s\n", cfg.Bus.BusyTTLSeconds, originTag("bus.busy_ttl"))
 	fmt.Printf("  [service]\n")
 	fmt.Printf("    autostart = %t%s  (%s)\n", cfg.Service.AutoStart, originTag("service.autostart"), svcDetail)
 	return 0
@@ -1379,7 +1384,7 @@ func kimiRosterMarker(home, key string) string {
 	return filepath.Join(home, "roster", fmt.Sprintf("%x", sum))
 }
 
-func kimiFirstRoster(home, key, cwd string) {
+func kimiFirstRoster(home, key, cwd string, h *hookInput) {
 	marker := kimiRosterMarker(home, key)
 	if _, err := os.Stat(marker); err == nil {
 		return
@@ -1399,10 +1404,12 @@ func kimiFirstRoster(home, key, cwd string) {
 	pid, pidStart, label := detectAgent()
 	label = resolveAgentLabel(label, false, true)
 	repo := gitRepo(cwd)
-	resp, err := client.Call(home, true, proto.Request{
+	req := proto.Request{
 		Op: "register", ID: key, Want: os.Getenv("AGENTBUS_NAME"), Agent: label, Cwd: cwd,
 		Repo: repo, Branch: gitBranch(cwd), Pid: pid, PidStart: pidStart,
-	})
+	}
+	applySessionMeta(&req, resolveSessionMeta(label, key, cwd, h), true)
+	resp, err := client.Call(home, true, req)
 	if err != nil || !resp.Ok {
 		return
 	}
@@ -1429,6 +1436,104 @@ type hookInput struct {
 	WorkspacePaths     []string        `json:"workspacePaths"`
 	TerminationReason  string          `json:"terminationReason"`
 	ContinuationActive bool            `json:"continuationActive"`
+	TranscriptPath     string          `json:"transcript_path"`
+	TranscriptPathCC   string          `json:"transcriptPath"`
+	AgentID            string          `json:"agent_id"`
+	AgentIDCC          string          `json:"agentId"`
+	AgentType          string          `json:"agent_type"`
+	AgentTypeCC        string          `json:"agentType"`
+	AgentName          string          `json:"agent_name"`
+	AgentNameCC        string          `json:"agentName"`
+	HookTitle          string          `json:"title"`
+	ParentSessionID    string          `json:"parent_session_id"`
+	ParentSessionIDCC  string          `json:"parentSessionId"`
+	ParentID           string          `json:"parent_id"`
+	ParentIDCC         string          `json:"parentId"`
+	TeamName           string          `json:"team_name"`
+	TeamNameCC         string          `json:"teamName"`
+	Group              string          `json:"group"`
+}
+
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func resolveMetaAgent(agentLabel string, agy, kimi bool, h *hookInput) string {
+	if env := strings.TrimSpace(os.Getenv("AGENTBUS_AGENT")); env != "" {
+		return env
+	}
+	if agy {
+		return "antigravity"
+	}
+	if kimi {
+		return "kimi"
+	}
+	if strings.TrimSpace(agentLabel) != "" {
+		return strings.TrimSpace(agentLabel)
+	}
+	if h != nil && firstNonEmptyStr(h.TranscriptPath, h.TranscriptPathCC) != "" {
+		return "claude-code"
+	}
+	if os.Getenv("ANTIGRAVITY_AGENT") != "" || os.Getenv("ANTIGRAVITY_CONVERSATION_ID") != "" {
+		return "antigravity"
+	}
+	if os.Getenv("CLAUDE_CODE_SESSION_ID") != "" || os.Getenv("CLAUDE_SESSION_ID") != "" {
+		return "claude-code"
+	}
+	if os.Getenv("KIMI_SESSION_ID") != "" {
+		return "kimi"
+	}
+	if os.Getenv("ZCODE_SESSION_ID") != "" {
+		return "zcode"
+	}
+	return ""
+}
+
+func resolveSessionMeta(agent, key, cwd string, h *hookInput) sessionmeta.Info {
+	in := sessionmeta.Input{
+		Agent:     agent,
+		SessionID: key,
+		Cwd:       cwd,
+	}
+	if h != nil {
+		in.TranscriptPath = firstNonEmptyStr(h.TranscriptPath, h.TranscriptPathCC)
+		in.HookTitle = strings.TrimSpace(h.HookTitle)
+		in.HookNativeName = firstNonEmptyStr(h.AgentName, h.AgentNameCC, h.AgentType, h.AgentTypeCC)
+		in.HookParentID = firstNonEmptyStr(h.ParentSessionID, h.ParentSessionIDCC, h.ParentID, h.ParentIDCC)
+		in.HookGroup = firstNonEmptyStr(h.TeamName, h.TeamNameCC, h.Group)
+	}
+	return sessionmeta.Resolve(in)
+}
+
+func applySessionMeta(req *proto.Request, meta sessionmeta.Info, allowWant bool) {
+	if allowWant && strings.TrimSpace(req.Want) == "" && meta.Want != "" {
+		req.Want = meta.Want
+	}
+	req.Title = meta.Title
+	req.NativeName = meta.NativeName
+	req.ParentID = meta.ParentID
+	req.RootID = meta.RootID
+	req.Depth = meta.Depth
+	req.Group = meta.Group
+	if meta.HasDelegates {
+		req.HasDelegates = true
+		if len(meta.Delegates) > 0 {
+			req.Delegates = make([]proto.Delegate, len(meta.Delegates))
+			for i, d := range meta.Delegates {
+				req.Delegates[i] = proto.Delegate{
+					Name:     d.Name,
+					NativeID: d.NativeID,
+					Role:     d.Role,
+					State:    d.State,
+				}
+			}
+		}
+	}
 }
 
 func nativeDeliveryForHook(h hookInput) *proto.Delivery {
@@ -1520,7 +1625,7 @@ func cmdHook(args []string) int {
 			return 0
 		case "UserPromptSubmit":
 			if kimi {
-				kimiFirstRoster(home, key, cwd)
+				kimiFirstRoster(home, key, cwd, &h)
 			}
 			return agyEmpty()
 		case "SessionEnd":
@@ -1533,6 +1638,7 @@ func cmdHook(args []string) int {
 			return agyEmpty()
 		}
 	}
+	metaAgent := resolveMetaAgent(agentLabel, agy, kimi, &h)
 	switch eventName {
 	case "SessionStart":
 		pid, pidStart, label := detectAgent()
@@ -1541,20 +1647,22 @@ func cmdHook(args []string) int {
 			cwd, _ = os.Getwd()
 		}
 		repo := gitRepo(cwd)
-		resp, err := client.Call(home, true, proto.Request{
+		req := proto.Request{
 			Op: "register", ID: key, Want: os.Getenv("AGENTBUS_NAME"), Agent: label, Cwd: cwd,
 			Repo: repo, Branch: gitBranch(cwd), Pid: pid, PidStart: pidStart, Delivery: native,
 			// A freshly started session sits at the prompt until its first
 			// prompt arrives; that is idle, not "in progress".
 			State: bus.StateIdle,
-		})
+		}
+		applySessionMeta(&req, resolveSessionMeta(label, key, cwd, &h), true)
+		resp, err := client.Call(home, true, req)
 		if err != nil || !resp.Ok {
 			hookFail(home, err, resp)
 			return agyEmpty()
 		}
 		summary := joinSummary(resp, cwd, repo)
 		if strings.EqualFold(h.Source, "compact") {
-			if ref := compactRefresherText(home, key, cwd, repo, resp.Name, agentLabel, native); ref != "" {
+			if ref := compactRefresherText(home, key, cwd, repo, resp.Name, agentLabel, native, &h); ref != "" {
 				summary = ref
 			}
 		}
@@ -1564,7 +1672,7 @@ func cmdHook(args []string) int {
 			fmt.Print(hookContextJSON("SessionStart", summary))
 		}
 	case "PreCompact", "PreCompress":
-		ref := compactRefresherText(home, key, cwd, "", "", agentLabel, native)
+		ref := compactRefresherText(home, key, cwd, "", "", agentLabel, native, &h)
 		if ref == "" {
 			return agyEmpty()
 		}
@@ -1577,9 +1685,12 @@ func cmdHook(args []string) int {
 		}
 	case "UserPromptSubmit":
 		if kimi {
-			kimiFirstRoster(home, key, cwd)
+			kimiFirstRoster(home, key, cwd, &h)
 		}
-		msgs, joined := pollForHook(home, key, bus.StateWorking, hookPollOptions{delivery: native, agent: agentLabel, cwd: cwd})
+		meta := resolveSessionMeta(metaAgent, key, cwd, &h)
+		msgs, joined := pollForHook(home, key, bus.StateWorking, hookPollOptions{
+			delivery: native, agent: agentLabel, cwd: cwd, meta: &meta, hook: &h,
+		})
 		if text := formatHookOutput(joined, msgs, ""); text != "" {
 			if kimi {
 				fmt.Print(text)
@@ -1592,7 +1703,10 @@ func cmdHook(args []string) int {
 			return agyEmpty()
 		}
 	case "PreInvocation", "PostInvocation":
-		msgs, joined := pollForHook(home, key, bus.StateWorking, hookPollOptions{delivery: native, agent: agentLabel, cwd: cwd})
+		meta := resolveSessionMeta(metaAgent, key, cwd, &h)
+		msgs, joined := pollForHook(home, key, bus.StateWorking, hookPollOptions{
+			delivery: native, agent: agentLabel, cwd: cwd, meta: &meta, hook: &h,
+		})
 		if text := formatHookOutput(joined, msgs, ""); text != "" {
 			if agy {
 				fmt.Print(agyInjectJSON(text))
@@ -1603,8 +1717,8 @@ func cmdHook(args []string) int {
 			return agyEmpty()
 		}
 	case "PreToolUse", "PostToolUse", "PostToolUseFailure", "PostToolBatch", "BeforeTool":
-		// Kimi treats tool events as observation-only: refresh presence and the
-		// native delivery endpoint without consuming mail that stdout cannot show.
+		// Keep tool hooks fast without disk metadata scans; only attach hook
+		// payload for lazy recovery if the session was forgotten.
 		if kimi {
 			peek := false
 			_, _ = client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &peek, State: bus.StateWorking, Delivery: native})
@@ -1623,7 +1737,9 @@ func cmdHook(args []string) int {
 			}
 			return agyEmpty()
 		}
-		msgs, joined := pollForHook(home, key, bus.StateWorking, hookPollOptions{delivery: native, agent: agentLabel, cwd: cwd})
+		msgs, joined := pollForHook(home, key, bus.StateWorking, hookPollOptions{
+			delivery: native, agent: agentLabel, cwd: cwd, hook: &h,
+		})
 		warn := ""
 		if eventName == "PreToolUse" || eventName == "PostToolUse" || eventName == "BeforeTool" {
 			warn = touchToolFile(home, key, h, cwd)
@@ -1670,7 +1786,9 @@ func cmdHook(args []string) int {
 		// AGENTBUS_WAKE=all wakes on anything. Peek first so messages that do
 		// not qualify stay queued for the next natural boundary.
 		peek := false
-		resp, err := client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &peek, State: bus.StateIdle, Delivery: native})
+		stopReq := proto.Request{Op: "poll", ID: key, Ack: &peek, State: bus.StateIdle, Delivery: native}
+		applySessionMeta(&stopReq, resolveSessionMeta(metaAgent, key, cwd, &h), false)
+		resp, err := client.Call(home, true, stopReq)
 		if err != nil || !resp.Ok || len(resp.Messages) == 0 {
 			return agyEmpty()
 		}
@@ -1829,14 +1947,14 @@ func formatHookOutput(joined string, msgs []bus.Msg, extra string) string {
 	return strings.Join(parts, "\n") + "\n"
 }
 
-func compactRefresherText(home, key, cwd, repo, knownName, agent string, delivery *proto.Delivery) string {
+func compactRefresherText(home, key, cwd, repo, knownName, agent string, delivery *proto.Delivery, h *hookInput) string {
 	peek := false
 	pollResp, err := client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &peek, Delivery: delivery})
 	if err != nil {
 		return ""
 	}
 	if !pollResp.Ok && strings.Contains(pollResp.Error, "unknown session") {
-		if reg, rCwd, rRepo := registerForgotten(home, key, "", cwd, agent, delivery); reg != nil {
+		if reg, rCwd, rRepo := registerForgotten(home, key, "", cwd, agent, delivery, h, nil); reg != nil {
 			knownName = reg.Name
 			if cwd == "" {
 				cwd = rCwd
@@ -1926,6 +2044,8 @@ type hookPollOptions struct {
 	// agent / cwd describe the session for the register a forgotten one needs
 	agent string
 	cwd   string
+	meta  *sessionmeta.Info
+	hook  *hookInput
 }
 
 // pollForHook polls once and reports the turn state in the same round-trip;
@@ -1941,6 +2061,9 @@ func pollForHook(home, key, state string, options ...hookPollOptions) ([]bus.Msg
 		Op: "poll", ID: key, State: state, Delivery: opt.delivery,
 		WaitMs: opt.waitMs, WakeOnly: opt.wakeOnly, ActiveOnly: opt.activeOnly,
 	}
+	if opt.meta != nil {
+		applySessionMeta(&req, *opt.meta, false)
+	}
 	resp, err := client.Call(home, true, req)
 	if err != nil {
 		hookFail(home, err, resp)
@@ -1950,7 +2073,7 @@ func pollForHook(home, key, state string, options ...hookPollOptions) ([]bus.Msg
 		return resp.Messages, ""
 	}
 	if strings.Contains(resp.Error, "unknown session") {
-		if reg, cwd, repo := registerForgotten(home, key, state, opt.cwd, opt.agent, opt.delivery); reg != nil {
+		if reg, cwd, repo := registerForgotten(home, key, state, opt.cwd, opt.agent, opt.delivery, opt.hook, opt.meta); reg != nil {
 			joined := joinSummary(*reg, cwd, repo)
 			if resp, err = client.Call(home, true, req); err == nil && resp.Ok {
 				return resp.Messages, joined
@@ -1969,7 +2092,7 @@ func pollForHook(home, key, state string, options ...hookPollOptions) ([]bus.Msg
 // Every later hook and CLI call of such a session fails with "unknown
 // session", so without this it stays offline until it is restarted. *agent*
 // names the harness when the caller already knows it; empty means detect it.
-func registerForgotten(home, key, state, cwd, agent string, delivery *proto.Delivery) (*proto.Response, string, string) {
+func registerForgotten(home, key, state, cwd, agent string, delivery *proto.Delivery, h *hookInput, preResolved *sessionmeta.Info) (*proto.Response, string, string) {
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
@@ -1979,11 +2102,19 @@ func registerForgotten(home, key, state, cwd, agent string, delivery *proto.Deli
 		label = agent
 	}
 	repo := gitRepo(cwd)
-	reg, err := client.Call(home, true, proto.Request{
+	req := proto.Request{
 		Op: "register", ID: key, Want: os.Getenv("AGENTBUS_NAME"), Agent: label,
 		Cwd: cwd, Repo: repo, Branch: gitBranch(cwd),
 		Pid: pid, PidStart: pidStart, State: state, Delivery: delivery,
-	})
+	}
+	var meta sessionmeta.Info
+	if preResolved != nil {
+		meta = *preResolved
+	} else {
+		meta = resolveSessionMeta(label, key, cwd, h)
+	}
+	applySessionMeta(&req, meta, true)
+	reg, err := client.Call(home, true, req)
 	if err != nil || !reg.Ok {
 		return nil, cwd, repo
 	}
@@ -2020,7 +2151,7 @@ func callAs(key string, req proto.Request) (proto.Response, error) {
 	if err != nil || resp.Ok || !agySession(key) || !strings.Contains(resp.Error, "unknown session") {
 		return resp, err
 	}
-	if reg, _, _ := registerForgotten(home, key, "", "", "antigravity", nil); reg == nil {
+	if reg, _, _ := registerForgotten(home, key, "", "", "antigravity", nil, nil, nil); reg == nil {
 		return resp, err
 	}
 	return client.Call(home, true, req)
@@ -2037,7 +2168,7 @@ func ensureAgy(key string) {
 	peek := false
 	resp, err := client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &peek})
 	if err == nil && !resp.Ok && strings.Contains(resp.Error, "unknown session") {
-		_, _, _ = registerForgotten(home, key, "", "", "antigravity", nil)
+		_, _, _ = registerForgotten(home, key, "", "", "antigravity", nil, nil, nil)
 	}
 }
 
@@ -2090,10 +2221,16 @@ func cmdRegister(args []string) int {
 		cwd, _ = os.Getwd()
 	}
 	repo := gitRepo(cwd)
-	resp, err := client.Call(busHome(), true, proto.Request{
-		Op: "register", ID: key, Want: *name, Agent: label, Cwd: cwd,
+	wantName := strings.TrimSpace(*name)
+	if wantName == "" {
+		wantName = strings.TrimSpace(os.Getenv("AGENTBUS_NAME"))
+	}
+	req := proto.Request{
+		Op: "register", ID: key, Want: wantName, Agent: label, Cwd: cwd,
 		Repo: repo, Branch: gitBranch(cwd), Pid: pid, PidStart: pstart,
-	})
+	}
+	applySessionMeta(&req, resolveSessionMeta(label, key, cwd, nil), true)
+	resp, err := client.Call(busHome(), true, req)
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -2118,6 +2255,13 @@ func cmdWho(args []string) int {
 	verbose2 := fs.Bool("verbose", false, "")
 	asJSON := fs.Bool("json", false, "")
 	all := fs.Bool("all", false, "include idle sessions (alive but not inside a turn)")
+	workingOnly := fs.Bool("working", false, "show only working sessions (even when search filters are set)")
+	findQ := fs.String("find", "", "free-text search across name, title, sid, repo, status, and delegates")
+	shortQ := fs.String("q", "", "alias for --find")
+	sidF := fs.String("sid", "", "filter by session ID or prefix (including swarm delegate native ID)")
+	repoF := fs.String("repo", "", "filter by repo name or path substring")
+	titleF := fs.String("title", "", "filter by session title or group substring")
+	agentF := fs.String("agent", "", "filter by agent harness name")
 	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		return fail("bad flags: %v", err)
 	}
@@ -2128,10 +2272,32 @@ func cmdWho(args []string) int {
 	if !resp.Ok {
 		return fail("%s", resp.Error)
 	}
-	// --json stays the machine view of the whole bus; the per-session working
-	// flag lets a caller filter. The human/agent table defaults to work in
-	// progress, because a finished session is not a conflict.
+
+	query := bus.SearchQuery{
+		Query: firstNonEmptyStr(*findQ, *shortQ),
+		SID:   strings.TrimSpace(*sidF),
+		Repo:  strings.TrimSpace(*repoF),
+		Title: strings.TrimSpace(*titleF),
+		Agent: strings.TrimSpace(*agentF),
+	}
+	filtering := hasSearchQuery(query)
+	includeIdle := *all || (filtering && !*workingOnly)
+
+	matched := resp.Sessions
+	if filtering {
+		matched = bus.MatchSessions(resp.Sessions, query)
+	}
 	if *asJSON {
+		if filtering || *workingOnly {
+			outResp := resp
+			if !includeIdle {
+				outResp.Sessions = bus.WorkingOnly(matched)
+			} else {
+				outResp.Sessions = matched
+			}
+			printJSON(outResp)
+			return 0
+		}
 		printJSON(resp)
 		return 0
 	}
@@ -2139,24 +2305,37 @@ func cmdWho(args []string) int {
 		fmt.Println("[agentbus] no live agent sessions (just you)")
 		return 0
 	}
-	working, idle := bus.CountWorking(resp.Sessions)
-	sessions := resp.Sessions
-	if !*all {
-		sessions = bus.WorkingOnly(sessions)
+	working, idle := bus.CountWorking(matched)
+	sessions := matched
+	if !includeIdle {
+		sessions = bus.WorkingOnly(matched)
 	} else {
 		// Full view: work in progress first, then idle sessions.
-		ordered := bus.WorkingOnly(resp.Sessions)
-		for _, s := range resp.Sessions {
+		ordered := bus.WorkingOnly(matched)
+		for _, s := range matched {
 			if !s.Working {
 				ordered = append(ordered, s)
 			}
 		}
 		sessions = ordered
 	}
+	verb := *verbose || *verbose2
 	if len(sessions) > 0 {
-		printRoster(sessions, *verbose || *verbose2)
+		printRosterOpts(sessions, rosterOptions{
+			Verbose:       verb,
+			ShowDelegates: *all || verb,
+			Query:         query,
+		})
 	}
 	switch {
+	case filtering && len(sessions) == 0:
+		if *workingOnly && idle > 0 {
+			fmt.Printf("[agentbus] no matching working session (%d idle match(es) — omit --working to include idle)\n", idle)
+		} else {
+			fmt.Println("[agentbus] no matching sessions")
+		}
+	case filtering:
+		// Search output stays clean without extra idle-hint chatter.
 	case *all:
 		if idle > 0 {
 			fmt.Println("[agentbus] idle sessions are not working now; a directed request wakes sessions with native push")
@@ -2171,12 +2350,22 @@ func cmdWho(args []string) int {
 
 // cmdPeers shows only the sessions that matter for conflict avoidance: the
 // same worktree, then other worktrees of the same repo, then everyone else.
-// By default it lists only sessions currently working; --all adds idle ones.
+// By default it lists only sessions currently working; --all adds idle ones,
+// and search filters automatically include idle sessions unless --working is set.
 func cmdPeers(args []string) int {
 	fs := newFlagSet("peers")
 	cwdF := fs.String("cwd", "", "workspace directory (default: $PWD)")
+	verbose := fs.Bool("v", false, "")
+	verbose2 := fs.Bool("verbose", false, "")
 	asJSON := fs.Bool("json", false, "")
 	all := fs.Bool("all", false, "include idle sessions (alive but not inside a turn)")
+	workingOnly := fs.Bool("working", false, "show only working sessions (even when search filters are set)")
+	findQ := fs.String("find", "", "free-text search across name, title, sid, repo, status, and delegates")
+	shortQ := fs.String("q", "", "alias for --find")
+	sidF := fs.String("sid", "", "filter by session ID or prefix (including swarm delegate native ID)")
+	repoF := fs.String("repo", "", "filter by repo name or path substring")
+	titleF := fs.String("title", "", "filter by session title or group substring")
+	agentF := fs.String("agent", "", "filter by agent harness name")
 	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		return fail("bad flags: %v", err)
 	}
@@ -2204,12 +2393,31 @@ func cmdPeers(args []string) int {
 			sessions[i].Repo = gitRepo(sessions[i].Cwd)
 		}
 	}
+
+	query := bus.SearchQuery{
+		Query: firstNonEmptyStr(*findQ, *shortQ),
+		SID:   strings.TrimSpace(*sidF),
+		Repo:  strings.TrimSpace(*repoF),
+		Title: strings.TrimSpace(*titleF),
+		Agent: strings.TrimSpace(*agentF),
+	}
+	filtering := hasSearchQuery(query)
+	includeIdle := *all || (filtering && !*workingOnly)
+	if filtering {
+		sessions = bus.MatchSessions(sessions, query)
+	}
+
 	repo := gitRepo(cwd)
 	same, sameRepo, other := classifyPeers(cwd, repo, sessions)
-	// The machine view keeps every peer, with the working flag on each
-	// session; callers can filter by it. The human table below defaults to
-	// working sessions.
+	// The machine view keeps every peer (respecting explicit search/--working
+	// filters); the human table below defaults to working sessions unless --all
+	// or a search filter is active.
 	if *asJSON {
+		if *workingOnly {
+			same = bus.WorkingOnly(same)
+			sameRepo = bus.WorkingOnly(sameRepo)
+			other = bus.WorkingOnly(other)
+		}
 		printJSON(map[string]any{
 			"cwd": cwd, "repo": repo,
 			"same_worktree": same, "same_repo": sameRepo, "other": other,
@@ -2217,11 +2425,17 @@ func cmdPeers(args []string) int {
 		return 0
 	}
 	hidden := 0
-	if !*all {
+	if !includeIdle {
 		hidden = (len(same) - len(bus.WorkingOnly(same))) + (len(sameRepo) - len(bus.WorkingOnly(sameRepo)))
 		same = bus.WorkingOnly(same)
 		sameRepo = bus.WorkingOnly(sameRepo)
 		other = bus.WorkingOnly(other)
+	}
+	verb := *verbose || *verbose2
+	opts := rosterOptions{
+		Verbose:       verb,
+		ShowDelegates: *all || verb,
+		Query:         query,
 	}
 	fmt.Printf("[agentbus] workspace %s%s\n", tilde(cwd), func() string {
 		if repo != "" {
@@ -2230,7 +2444,9 @@ func cmdPeers(args []string) int {
 		return ""
 	}())
 	if len(same) == 0 && len(sameRepo) == 0 {
-		if hidden > 0 {
+		if filtering && len(other) == 0 {
+			fmt.Println("[agentbus] no matching peer sessions")
+		} else if hidden > 0 {
 			fmt.Printf("[agentbus] no parallel session working in this workspace (%d idle) — agentbus peers --all\n", hidden)
 		} else {
 			fmt.Println("[agentbus] no parallel session working in this workspace")
@@ -2238,16 +2454,20 @@ func cmdPeers(args []string) int {
 	} else {
 		if len(same) > 0 {
 			fmt.Printf("SAME WORKTREE (%d) — coordinate before editing shared files\n", len(same))
-			printRoster(same, false)
+			printRosterOpts(same, opts)
 		}
 		if len(sameRepo) > 0 {
 			fmt.Printf("SAME REPO, OTHER WORKTREE (%d)\n", len(sameRepo))
-			printRoster(sameRepo, false)
+			printRosterOpts(sameRepo, opts)
 		}
 	}
 	if len(other) > 0 {
-		fmt.Printf("OTHER WORKING SESSIONS (%d)\n", len(other))
-		printRoster(other, false)
+		heading := "OTHER WORKING SESSIONS"
+		if includeIdle {
+			heading = "OTHER SESSIONS"
+		}
+		fmt.Printf("%s (%d)\n", heading, len(other))
+		printRosterOpts(other, opts)
 	}
 	if hidden > 0 {
 		fmt.Printf("[agentbus] %d idle session(s) in this workspace hidden (finished or waiting) — agentbus peers --all\n", hidden)
@@ -2368,6 +2588,10 @@ func cmdSend(args []string) int {
 	if resp.Skipped > 0 {
 		skipNote = fmt.Sprintf(" (%d in other repos skipped; pass --global to include)", resp.Skipped)
 	}
+	peer := resp.Peer
+	if peer == "" {
+		peer = strings.ToLower(to)
+	}
 	switch {
 	case resp.Dup:
 		fmt.Println("[agentbus] identical message sent moments ago — suppressed")
@@ -2377,10 +2601,16 @@ func cmdSend(args []string) int {
 		} else {
 			fmt.Printf("[agentbus] broadcast queued for %d session(s)%s\n", resp.Recipients, skipNote)
 		}
+	case resp.RelayedVia != "":
+		if strings.EqualFold(*kind, "request") {
+			fmt.Printf("[agentbus] request relayed to @%s via %s (%s) (a reply is expected)\n", resp.RelayedTarget, resp.RelayedVia, resp.MsgID)
+		} else {
+			fmt.Printf("[agentbus] relayed to @%s via %s (%s)\n", resp.RelayedTarget, resp.RelayedVia, resp.MsgID)
+		}
 	case strings.EqualFold(*kind, "request"):
-		fmt.Printf("[agentbus] request %s queued for '%s' (a reply is expected; native push wakes an idle peer when available)\n", resp.MsgID, strings.ToLower(to))
+		fmt.Printf("[agentbus] request %s queued for '%s' (a reply is expected; native push wakes an idle peer when available)\n", resp.MsgID, peer)
 	default:
-		fmt.Printf("[agentbus] message %s queued for '%s'\n", resp.MsgID, strings.ToLower(to))
+		fmt.Printf("[agentbus] message %s queued for '%s'\n", resp.MsgID, peer)
 	}
 	return 0
 }
@@ -2433,11 +2663,12 @@ func cmdAsk(args []string) int {
 	fs := newFlagSet("ask")
 	session := fs.String("session", "", "session key override")
 	waitS := fs.Int("wait", 120, "seconds to wait for the reply")
+	asJSON := fs.Bool("json", false, "")
 	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		return fail("bad flags: %v", err)
 	}
 	if fs.NArg() < 2 {
-		return fail("usage: agentbus ask <name> \"question\"")
+		return fail("usage: agentbus ask <target> \"question\"")
 	}
 	if *waitS < 0 {
 		return fail("--wait must be >= 0")
@@ -2459,16 +2690,40 @@ func cmdAsk(args []string) int {
 	if !resp.Ok {
 		return fail("%s", resp.Error)
 	}
+	if *asJSON {
+		printJSON(resp)
+		if len(resp.Messages) == 0 && *waitS > 0 {
+			return 1
+		}
+		return 0
+	}
+	peer := resp.Peer
+	if peer == "" {
+		peer = strings.ToLower(to)
+	}
 	if len(resp.Messages) == 0 {
 		if *waitS == 0 {
-			fmt.Printf("[agentbus] request %s queued for '%s'; the reply will arrive asynchronously (agentbus inbox --peek, or receipt %s)\n", resp.MsgID, strings.ToLower(to), resp.MsgID)
+			if resp.RelayedVia != "" {
+				fmt.Printf("[agentbus] relayed to @%s via %s (%s); the reply will arrive asynchronously (agentbus inbox --peek, or receipt %s)\n", resp.RelayedTarget, resp.RelayedVia, resp.MsgID, resp.MsgID)
+				return 0
+			}
+			fmt.Printf("[agentbus] request %s queued for '%s'; the reply will arrive asynchronously (agentbus inbox --peek, or receipt %s)\n", resp.MsgID, peer, resp.MsgID)
 			return 0
 		}
+		if resp.RelayedVia != "" {
+			fmt.Printf("[agentbus] no reply from @%s via %s within %ds — the request stays queued; check `agentbus who`, then carry on and read any late answer with `agentbus inbox --peek`.\n",
+				resp.RelayedTarget, resp.RelayedVia, *waitS)
+			return 1
+		}
 		fmt.Printf("[agentbus] no reply from '%s' within %ds — the request stays queued; a directed request wakes an idle peer when its harness supports push, so it may be busy or not running hooks. Check `agentbus who`, then carry on and read any late answer with `agentbus inbox --peek`.\n",
-			strings.ToLower(to), *waitS)
+			peer, *waitS)
 		return 1
 	}
 	m := resp.Messages[0]
+	if resp.RelayedVia != "" {
+		fmt.Printf("[agentbus] reply from %s (relayed to @%s):\n%s\n", m.From, resp.RelayedTarget, m.Body)
+		return 0
+	}
 	fmt.Printf("[agentbus] reply from %s:\n%s\n", m.From, m.Body)
 	return 0
 }
@@ -2518,11 +2773,12 @@ func cmdNotify(args []string) int {
 	session := fs.String("session", "", "session key override")
 	from := fs.String("from", "", "sender name override")
 	global := fs.Bool("global", false, "broadcast across all repos (default for 'all' is same repo)")
+	asJSON := fs.Bool("json", false, "")
 	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		return fail("bad flags: %v", err)
 	}
 	if fs.NArg() < 2 {
-		return fail("usage: agentbus notify <name|all> \"information\"")
+		return fail("usage: agentbus notify <target|all> \"information\"")
 	}
 	to, body := fs.Arg(0), strings.Join(fs.Args()[1:], " ")
 	if err := guardBody(body); err != nil {
@@ -2547,6 +2803,14 @@ func cmdNotify(args []string) int {
 	}
 	if !resp.Ok {
 		return fail("%s", resp.Error)
+	}
+	if *asJSON {
+		printJSON(resp)
+		return 0
+	}
+	if resp.RelayedVia != "" {
+		fmt.Printf("[agentbus] relayed to @%s via %s (%s)\n", resp.RelayedTarget, resp.RelayedVia, resp.MsgID)
+		return 0
 	}
 	skipNote := ""
 	if resp.Skipped > 0 {

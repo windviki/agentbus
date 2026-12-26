@@ -178,12 +178,65 @@ func formatOverlapAge(sec int64) string {
 	return fmt.Sprintf("%dm", sec/60)
 }
 
+func shortSID(id string) string {
+	raw := strings.TrimPrefix(strings.TrimSpace(id), "sid:")
+	if raw == "" {
+		return "-"
+	}
+	if len(raw) > 8 {
+		return raw[:8]
+	}
+	return raw
+}
+
+func sessionLabel(s bus.Session) string {
+	title := strings.TrimSpace(s.Title)
+	native := strings.TrimSpace(s.NativeName)
+	distinctNative := native != "" &&
+		!strings.EqualFold(native, s.Name) &&
+		!strings.EqualFold(bus.NormName(native), s.Name)
+	switch {
+	case title != "" && distinctNative && !strings.Contains(strings.ToLower(title), strings.ToLower(native)):
+		return truncFor(native+" · "+title, 48)
+	case title != "":
+		return truncFor(title, 48)
+	case distinctNative:
+		return truncFor(native, 48)
+	default:
+		return ""
+	}
+}
+
+func sessionTitleStatus(s bus.Session) string {
+	label := sessionLabel(s)
+	status := strings.TrimSpace(s.Status)
+	switch {
+	case label != "" && status != "":
+		return truncFor(label, 34) + " — " + truncFor(status, 34)
+	case label != "":
+		return truncFor(label, 52)
+	case status != "":
+		return truncFor(status, 52)
+	case strings.TrimSpace(s.Group) != "":
+		return "[" + truncFor(strings.TrimSpace(s.Group), 44) + "]"
+	default:
+		return ""
+	}
+}
+
 func rosterLine(s bus.Session) string {
 	where := tilde(s.Cwd)
 	if s.Branch != "" && s.Branch != "HEAD" {
 		where += "@" + s.Branch
 	}
-	parts := []string{s.Name, s.Agent, where, sessionActivity(s)}
+	namePart := s.Name
+	if sid := shortSID(s.ID); sid != "-" {
+		namePart += " (" + sid + ")"
+	}
+	parts := []string{namePart, s.Agent, where, sessionActivity(s)}
+	if label := sessionLabel(s); label != "" {
+		parts = append(parts, truncFor(label, 60))
+	}
 	if s.Status != "" {
 		parts = append(parts, "“"+truncFor(s.Status, 90)+"”")
 	}
@@ -300,27 +353,163 @@ func msgCompact(m bus.Msg) string {
 	return delivery.MsgCompact(m)
 }
 
+type rosterOptions struct {
+	Verbose       bool
+	ShowDelegates bool
+	Query         bus.SearchQuery
+}
+
+func hasSearchQuery(q bus.SearchQuery) bool {
+	return strings.TrimSpace(q.Query) != "" ||
+		strings.TrimSpace(q.SID) != "" ||
+		strings.TrimSpace(q.Repo) != "" ||
+		strings.TrimSpace(q.Title) != "" ||
+		strings.TrimSpace(q.Agent) != ""
+}
+
+func sessionMatchesWithoutDelegates(s bus.Session, q bus.SearchQuery) bool {
+	self := s
+	self.Delegates = nil
+	return len(bus.MatchSessions([]bus.Session{self}, q)) > 0
+}
+
+func delegateMatchesInSession(s bus.Session, d bus.Delegate, q bus.SearchQuery) bool {
+	cand := s
+	cand.Delegates = []bus.Delegate{d}
+	return len(bus.MatchSessions([]bus.Session{cand}, q)) > 0
+}
+
 func printRoster(sessions []bus.Session, verbose bool) {
+	printRosterOpts(sessions, rosterOptions{Verbose: verbose, ShowDelegates: verbose})
+}
+
+func printRosterOpts(sessions []bus.Session, opts rosterOptions) {
 	if len(sessions) == 0 {
 		fmt.Println("[agentbus] no agent session is working right now")
 		return
 	}
-	w := tabwriter.NewWriter(os.Stdout, 2, 4, 2, ' ', 0)
-	if verbose {
-		fmt.Fprintln(w, "NAME\tAGENT\tACTIVITY\tSTATUS\tCWD\tBRANCH\tPID")
-		for _, s := range sessions {
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%d\n",
-				s.Name, s.Agent, sessionActivity(s), truncFor(s.Status, 48), tilde(s.Cwd), s.Branch, s.Pid)
+	var b strings.Builder
+	renderRoster(&b, sessions, opts)
+	fmt.Print(b.String())
+}
+
+func renderRoster(dst *strings.Builder, sessions []bus.Session, opts rosterOptions) {
+	if len(sessions) == 0 {
+		return
+	}
+	byID := make(map[string]int, len(sessions))
+	liveRawIDs := make(map[string]bool, len(sessions))
+	for i, s := range sessions {
+		if s.ID != "" {
+			byID[s.ID] = i
+			liveRawIDs[strings.TrimPrefix(strings.TrimSpace(s.ID), "sid:")] = true
 		}
+	}
+	parentOf := func(s bus.Session) (int, bool) {
+		if s.ParentID != "" && s.ParentID != s.ID {
+			if idx, ok := byID[s.ParentID]; ok {
+				return idx, true
+			}
+		}
+		if s.RootID != "" && s.RootID != s.ID {
+			if idx, ok := byID[s.RootID]; ok {
+				return idx, true
+			}
+		}
+		return -1, false
+	}
+
+	children := make(map[int][]int)
+	var roots []int
+	for i, s := range sessions {
+		if pIdx, ok := parentOf(s); ok {
+			children[pIdx] = append(children[pIdx], i)
+		} else {
+			roots = append(roots, i)
+		}
+	}
+
+	w := tabwriter.NewWriter(dst, 2, 4, 2, ' ', 0)
+	if opts.Verbose {
+		fmt.Fprintln(w, "NAME\tSID\tAGENT\tACTIVITY\tTITLE / STATUS\tCWD\tBRANCH\tPID")
 	} else {
-		fmt.Fprintln(w, "NAME\tAGENT\tACTIVITY\tSTATUS\tWHERE")
-		for _, s := range sessions {
+		fmt.Fprintln(w, "NAME\tSID\tAGENT\tACTIVITY\tTITLE / STATUS\tWHERE")
+	}
+
+	visited := make([]bool, len(sessions))
+	var emit func(idx, depth int)
+	emit = func(idx, depth int) {
+		if visited[idx] {
+			return
+		}
+		visited[idx] = true
+		s := sessions[idx]
+		nameCol := s.Name
+		if depth > 0 {
+			nameCol = strings.Repeat("  ", depth) + "↳ " + s.Name
+		}
+		summary := sessionTitleStatus(s)
+		if opts.Verbose {
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\n",
+				nameCol, shortSID(s.ID), s.Agent, sessionActivity(s), summary, tilde(s.Cwd), s.Branch, s.Pid)
+		} else {
 			where := tilde(s.Cwd)
 			if s.Branch != "" && s.Branch != "HEAD" {
 				where += "@" + s.Branch
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n",
-				s.Name, s.Agent, sessionActivity(s), truncFor(s.Status, 48), where)
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
+				nameCol, shortSID(s.ID), s.Agent, sessionActivity(s), summary, where)
+		}
+
+		// Live child sessions first.
+		for _, cIdx := range children[idx] {
+			emit(cIdx, depth+1)
+		}
+
+		// Unregistered delegates beneath their coordinator when --all, -v, or matched by search.
+		// When a search query matches the coordinator itself (e.g. --sid/--title/--repo of the
+		// coordinator), show all of its unregistered delegates; when the coordinator only matched
+		// via a delegate, show only the matching delegate(s).
+		if len(s.Delegates) > 0 && (opts.ShowDelegates || hasSearchQuery(opts.Query)) {
+			showAllDelegates := opts.ShowDelegates || (hasSearchQuery(opts.Query) && sessionMatchesWithoutDelegates(s, opts.Query))
+			for _, d := range s.Delegates {
+				rawNative := strings.TrimPrefix(strings.TrimSpace(d.NativeID), "sid:")
+				if rawNative != "" && liveRawIDs[rawNative] {
+					continue // already rendered as an independently registered live child
+				}
+				if !showAllDelegates && !delegateMatchesInSession(s, d, opts.Query) {
+					continue
+				}
+				indent := strings.Repeat("  ", depth+1)
+				dName := indent + "↳ @" + d.Name
+				dSID := shortSID(d.NativeID)
+				dState := strings.ToLower(strings.TrimSpace(d.State))
+				if dState == "" {
+					dState = "delegate"
+				}
+				dDesc := fmt.Sprintf("[swarm · via %s]", s.Name)
+				if dSID != "-" {
+					dDesc += fmt.Sprintf(" (%s)", dSID)
+				}
+				targetHint := s.Name + "/" + d.Name
+				if opts.Verbose {
+					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+						dName, dSID, "swarm", dState, dDesc, targetHint, "-", "-")
+				} else {
+					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
+						dName, dSID, "swarm", dState, dDesc, targetHint)
+				}
+			}
+		}
+	}
+
+	for _, rIdx := range roots {
+		emit(rIdx, 0)
+	}
+	// Defensive fallback for any cycle in parent links.
+	for i := range sessions {
+		if !visited[i] {
+			emit(i, 0)
 		}
 	}
 	w.Flush()

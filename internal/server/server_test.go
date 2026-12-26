@@ -16,6 +16,7 @@ import (
 	"github.com/windviki/agentbus/internal/client"
 	"github.com/windviki/agentbus/internal/localconn"
 	"github.com/windviki/agentbus/internal/proto"
+	"github.com/windviki/agentbus/internal/sessionmeta"
 	"github.com/windviki/agentbus/internal/web"
 )
 
@@ -498,5 +499,235 @@ func TestServerRunOptionsOverrideConfig(t *testing.T) {
 	wantAddr := fmt.Sprintf("127.0.0.1:%d", port)
 	if st.WebAddr != wantAddr || st.WebUIDisabled {
 		t.Fatalf("CLI override failed: WebAddr=%q WebUIDisabled=%v, want %q false", st.WebAddr, st.WebUIDisabled, wantAddr)
+	}
+}
+
+func TestDispatchMetaNamingRelayAndStateRoundTrip(t *testing.T) {
+	s := newTestServer(t)
+
+	// Register two coordinators with delegates + UTF-8 titles.
+	r1, _ := s.dispatch(&proto.Request{
+		Op: "register", ID: "sid:bb8e1f2c-0001", Want: "swift-otter", Agent: "antigravity",
+		Cwd: "/work/novel", Repo: "/work/novel/.git", State: bus.StateWorking,
+		Title: "小说审稿主会话", Group: "Novel Swarm",
+		Delegates: []proto.Delegate{
+			{Name: "aurora-auditor", NativeID: "cd3da4e3-1111", Role: "worker", State: "RUNNING"},
+		},
+		HasDelegates: true,
+	})
+	if !r1.Ok || r1.Name != "swift-otter" {
+		t.Fatalf("coord1 register: %+v", r1)
+	}
+
+	// Register two subagents wanting "monitor" under different parents -> parent-aware disambiguation.
+	sub1, _ := s.dispatch(&proto.Request{
+		Op: "register", ID: "sid:11110001", Want: "monitor", Agent: "antigravity",
+		ParentID: "sid:bb8e1f2c-0001", Depth: 1, NativeName: "monitor", State: bus.StateWorking,
+	})
+	if !sub1.Ok || sub1.Name != "monitor" {
+		t.Fatalf("sub1 register: %+v", sub1)
+	}
+	sub2, _ := s.dispatch(&proto.Request{
+		Op: "register", ID: "sid:22220002", Want: "monitor", Agent: "antigravity",
+		ParentID: "sid:aa22cc33-0002", Depth: 1, NativeName: "monitor", State: bus.StateWorking,
+	})
+	if !sub2.Ok || sub2.Name != "monitor-aa22" || sub2.RenamedFrom != "monitor" {
+		t.Fatalf("sub2 parent disambiguation: %+v", sub2)
+	}
+
+	// Poll updates metadata (Title + Delegates) without mutating Name.
+	ack := false
+	pr, _ := s.dispatch(&proto.Request{
+		Op: "poll", ID: "sid:bb8e1f2c-0001", Ack: &ack,
+		Title: "小说审稿 v2",
+		Delegates: []proto.Delegate{
+			{Name: "aurora-auditor", NativeID: "cd3da4e3-1111", Role: "worker", State: "RUNNING"},
+			{Name: "patcher", NativeID: "99887766-2222", Role: "worker", State: "WAITING"},
+		},
+		HasDelegates: true,
+	})
+	if !pr.Ok || pr.Name != "swift-otter" {
+		t.Fatalf("poll meta update: %+v", pr)
+	}
+
+	// Send via coordinator relay returns RelayedVia / RelayedTarget / RelayedNativeID.
+	sr, _ := s.dispatch(&proto.Request{
+		Op: "send", ID: "sid:11110001", To: "aurora-auditor", Body: "check intro", Kind: bus.KindRequest,
+	})
+	if !sr.Ok || sr.Peer != "swift-otter" || sr.RelayedVia != "swift-otter" ||
+		sr.RelayedTarget != "aurora-auditor" || sr.RelayedNativeID != "cd3da4e3-1111" {
+		t.Fatalf("relayed send response mismatch: %+v", sr)
+	}
+
+	// Snapshot + Restore preserves all new Session and Msg fields cleanly.
+	s.saveNow()
+	s2 := &Server{
+		home:      s.home,
+		started:   time.Now(),
+		statePath: s.statePath,
+		b:         bus.New(bus.DefaultOptions()),
+		retryAt:   map[string]time.Time{},
+	}
+	s2.loadState()
+
+	who, _ := s2.dispatch(&proto.Request{Op: "who"})
+	var foundCoord bool
+	for _, sess := range who.Sessions {
+		if sess.ID == "sid:bb8e1f2c-0001" {
+			foundCoord = true
+			if sess.Title != "小说审稿 v2" || sess.Group != "Novel Swarm" || len(sess.Delegates) != 2 {
+				t.Fatalf("restored coord metadata mismatch: %+v", sess)
+			}
+		}
+	}
+	if !foundCoord {
+		t.Fatal("coordinator missing after state restore")
+	}
+	polled, _ := s2.dispatch(&proto.Request{Op: "poll", ID: "sid:bb8e1f2c-0001"})
+	if !polled.Ok || len(polled.Messages) != 1 ||
+		polled.Messages[0].RelayTarget != "aurora-auditor" ||
+		polled.Messages[0].RelayNativeID != "cd3da4e3-1111" ||
+		!strings.HasPrefix(polled.Messages[0].Body, "[relay → @aurora-auditor (cd3da4e3)] ") {
+		t.Fatalf("restored relayed inbox msg mismatch: %+v", polled.Messages)
+	}
+
+	// Poll with HasDelegates=true and empty Delegates clears killed workers.
+	pr2, _ := s2.dispatch(&proto.Request{
+		Op: "poll", ID: "sid:bb8e1f2c-0001", Ack: &ack, HasDelegates: true, Delegates: nil,
+	})
+	if !pr2.Ok {
+		t.Fatalf("poll clear delegates: %+v", pr2)
+	}
+	if sr2, _ := s2.dispatch(&proto.Request{Op: "send", ID: "sid:11110001", To: "aurora-auditor", Body: "gone?"}); sr2.Ok {
+		t.Fatalf("cleared delegate should no longer be addressable: %+v", sr2)
+	}
+
+	// Backward compatibility: loading legacy v0.4 state.json without new fields works cleanly.
+	legacyState := `{"version":2,"seq":1,"sessions":[{"id":"sid:old","name":"legacy-peer","agent":"claude-code","created_at":1,"last_seen":9999999999}],"inboxes":{},"tomb":{}}`
+	legacyPath := filepath.Join(t.TempDir(), "state.json")
+	if err := os.WriteFile(legacyPath, []byte(legacyState), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sLegacy := &Server{
+		home:      filepath.Dir(legacyPath),
+		started:   time.Now(),
+		statePath: legacyPath,
+		b:         bus.New(bus.DefaultOptions()),
+		retryAt:   map[string]time.Time{},
+	}
+	sLegacy.loadState()
+	whoLegacy, _ := sLegacy.dispatch(&proto.Request{Op: "who"})
+	if len(whoLegacy.Sessions) != 1 || whoLegacy.Sessions[0].Name != "legacy-peer" {
+		t.Fatalf("legacy state restore mismatch: %+v", whoLegacy.Sessions)
+	}
+}
+
+func TestServerBackfillMetaStartupAndPeriodic(t *testing.T) {
+	s := newTestServer(t)
+
+	// Simulate restored legacy sessions without Title / ParentID / Delegates.
+	s.b.Register("sid:bb8e1f2c-0001", "kindle-marten", "antigravity", "/work/vbookmarkspro", "main", 0, "")
+	s.b.Register("sid:1111aaaa-0002", "swift-otter", "antigravity", "/work/vbookmarkspro", "main", 0, "")
+	s.b.Register("sid:2222bbbb-0003", "amber-falcon", "claude-code", "/work/agentbus", "main", 0, "")
+	s.b.Register("pid:9999:start", "pid-only", "antigravity", "/work", "", 0, "")
+
+	swarmWorkers := []sessionmeta.Delegate{
+		{Name: "aurora-auditor", NativeID: "cd3da4e3-9999", Role: "worker", State: "RUNNING"},
+	}
+	var sawDisableHTTP bool
+	var sawLeakedRootEnv bool
+	t.Setenv("ANTIGRAVITY_ROOT_CONVERSATION_ID", "should-not-leak")
+
+	s.metaResolver = func(in sessionmeta.Input) sessionmeta.Info {
+		if in.DisableHTTP {
+			sawDisableHTTP = true
+		}
+		if in.Env != nil && in.Env("ANTIGRAVITY_ROOT_CONVERSATION_ID") != "" {
+			sawLeakedRootEnv = true
+		}
+		switch in.SessionID {
+		case "sid:bb8e1f2c-0001":
+			return sessionmeta.Info{
+				Want:         "ignored-name-must-not-change",
+				Title:        "Aurora Theme And Read Later Feedback",
+				Group:        "Aurora Swarm",
+				Delegates:    swarmWorkers,
+				HasDelegates: true,
+			}
+		case "sid:1111aaaa-0002":
+			return sessionmeta.Info{
+				Want:       "judge",
+				NativeName: "G2 Blind Judge",
+				ParentID:   "sid:bb8e1f2c-0001",
+				RootID:     "sid:bb8e1f2c-0001",
+				Depth:      1,
+			}
+		case "sid:2222bbbb-0003":
+			return sessionmeta.Info{
+				Title: "Claude Refactor",
+			}
+		default:
+			return sessionmeta.Info{}
+		}
+	}
+
+	// Startup backfill populates missing metadata & delegates without mutating session names.
+	updated := s.backfillMeta(nil, false)
+	if updated != 3 {
+		t.Fatalf("startup backfill updated = %d, want 3", updated)
+	}
+	if !sawDisableHTTP {
+		t.Fatal("backfillMeta must set DisableHTTP: true")
+	}
+	if sawLeakedRootEnv {
+		t.Fatal("daemonMetaEnv leaked ANTIGRAVITY_ROOT_CONVERSATION_ID")
+	}
+
+	byID := map[string]bus.Session{}
+	for _, sess := range s.b.Who() {
+		byID[sess.ID] = sess
+	}
+	coord := byID["sid:bb8e1f2c-0001"]
+	if coord.Name != "kindle-marten" || coord.Title != "Aurora Theme And Read Later Feedback" ||
+		coord.Group != "Aurora Swarm" || len(coord.Delegates) != 1 || coord.Delegates[0].Name != "aurora-auditor" {
+		t.Fatalf("coord after startup backfill: %+v", coord)
+	}
+	sub := byID["sid:1111aaaa-0002"]
+	if sub.Name != "swift-otter" || sub.NativeName != "G2 Blind Judge" || sub.ParentID != "sid:bb8e1f2c-0001" || sub.Depth != 1 {
+		t.Fatalf("subagent after startup backfill: %+v", sub)
+	}
+	claude := byID["sid:2222bbbb-0003"]
+	if claude.Name != "amber-falcon" || claude.Title != "Claude Refactor" {
+		t.Fatalf("claude after startup backfill: %+v", claude)
+	}
+
+	// Coordinator relay works immediately after startup backfill.
+	sr, _ := s.dispatch(&proto.Request{Op: "send", To: "bb8e1f2c/aurora-auditor", Body: "backfilled relay"})
+	if !sr.Ok || sr.RelayedVia != "kindle-marten" || sr.RelayedTarget != "aurora-auditor" {
+		t.Fatalf("relay after startup backfill failed: %+v", sr)
+	}
+
+	// Periodic tick with no changes is a no-op (updated == 0).
+	if n := s.backfillMeta(nil, true); n != 0 {
+		t.Fatalf("unchanged periodic backfill updated = %d, want 0", n)
+	}
+
+	// When swarm workers are killed, periodic tick clears them cleanly.
+	swarmWorkers = nil
+	if n := s.backfillMeta(nil, true); n != 1 {
+		t.Fatalf("periodic backfill after worker kill updated = %d, want 1", n)
+	}
+	for _, sess := range s.b.Who() {
+		if sess.ID == "sid:bb8e1f2c-0001" && len(sess.Delegates) != 0 {
+			t.Fatalf("killed delegates were not cleared: %+v", sess.Delegates)
+		}
+	}
+
+	// Closed stopCh aborts backfill immediately.
+	closedCh := make(chan struct{})
+	close(closedCh)
+	swarmWorkers = []sessionmeta.Delegate{{Name: "new-worker", NativeID: "eeee1111"}}
+	if n := s.backfillMeta(closedCh, true); n != 0 {
+		t.Fatalf("backfill on closed stopCh updated = %d, want 0", n)
 	}
 }

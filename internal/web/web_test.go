@@ -612,7 +612,7 @@ func TestStartWithOptionsDisabledAndUIOptOut(t *testing.T) {
 func TestHandleConfigGetPostAndSecurity(t *testing.T) {
 	for _, k := range []string{
 		"AGENTBUS_CONFIG", "AGENTBUS_WEB", "AGENTBUS_WEB_UI", "AGENTBUS_WEB_HOST",
-		"AGENTBUS_WEB_PORT", "AGENTBUS_WEB_TOKEN", "AGENTBUS_IDLE_TTL", "AGENTBUS_BUSY_TTL",
+		"AGENTBUS_WEB_PORT", "AGENTBUS_WEB_TOKEN", "AGENTBUS_IDLE_TTL", "AGENTBUS_SUBAGENT_IDLE_TTL", "AGENTBUS_BUSY_TTL",
 		"AGENTBUS_AUTOSTART",
 	} {
 		t.Setenv(k, "")
@@ -745,5 +745,207 @@ func TestHandleConfigGetPostAndSecurity(t *testing.T) {
 	h.ServeHTTP(rec, badKey)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("POST invalid key = %d, want 400", rec.Code)
+	}
+}
+
+func TestHandleStateSendRelayAndConfigSubagentTTL(t *testing.T) {
+	for _, k := range []string{
+		"AGENTBUS_CONFIG", "AGENTBUS_IDLE_TTL", "AGENTBUS_SUBAGENT_IDLE_TTL", "AGENTBUS_BUSY_TTL",
+	} {
+		t.Setenv(k, "")
+	}
+	s, b, _ := newTestServer(t, "")
+	s.home = t.TempDir()
+
+	// Coordinator with rich metadata + unregistered delegate + live child.
+	if _, _, err := b.RegisterWithMeta("sid:bb8e1f2c-0001", "kindle-marten", "antigravity", "/work/novel", "main", 0, "", bus.SessionMeta{
+		Title:   "小说审稿主会话",
+		Group:   "Novel Swarm",
+		Aliases: []string{"novel-coord"},
+		Delegates: []bus.Delegate{
+			{Name: "aurora-auditor", NativeID: "cd3da4e3-1111", Role: "worker", State: "RUNNING"},
+		},
+		HasDelegates: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b.SetRepo("sid:bb8e1f2c-0001", "/work/novel/.git")
+	b.SetState("sid:bb8e1f2c-0001", bus.StateWorking)
+
+	if _, _, err := b.RegisterWithMeta("sid:deadbeef-0002", "live-judge", "antigravity", "/work/novel", "main", 0, "", bus.SessionMeta{
+		NativeName: "G2 Blind Judge",
+		ParentID:   "sid:bb8e1f2c-0001",
+		RootID:     "sid:bb8e1f2c-0001",
+		Depth:      1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b.SetRepo("sid:deadbeef-0002", "/work/novel/.git")
+	b.SetState("sid:deadbeef-0002", bus.StateIdle)
+
+	h := s.handler()
+
+	// 1. /api/send supports sid:, title:, repo: direct resolution returning canonical "to".
+	for _, tc := range []struct {
+		target string
+		body   string
+		wantTo string
+	}{
+		{"sid:bb8e1f2c", "by sid", "kindle-marten"},
+		{"title:小说审稿", "by title", "kindle-marten"},
+		{"repo:novel", "by repo", "kindle-marten"},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/api/send", strings.NewReader(`{"to":"`+tc.target+`","body":"`+tc.body+`","kind":"notice"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /api/send %s = %d (%s)", tc.target, rec.Code, rec.Body.String())
+		}
+		var out struct {
+			OK         bool   `json:"ok"`
+			To         string `json:"to"`
+			RelayedVia string `json:"relayedVia"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		if !out.OK || out.To != tc.wantTo || out.RelayedVia != "" {
+			t.Fatalf("POST /api/send %s = %+v, want to=%s direct", tc.target, out, tc.wantTo)
+		}
+	}
+
+	// 2. /api/send relays parent/delegate and returns relayedVia / relayedTarget / relayedNativeId.
+	relayReq := httptest.NewRequest(http.MethodPost, "/api/send", strings.NewReader(`{"to":"bb8e1f2c/aurora-auditor","body":"audit chapter 92","kind":"request"}`))
+	relayReq.Header.Set("Content-Type", "application/json")
+	relayRec := httptest.NewRecorder()
+	h.ServeHTTP(relayRec, relayReq)
+	if relayRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/send relay = %d (%s)", relayRec.Code, relayRec.Body.String())
+	}
+	var relayResp struct {
+		OK              bool   `json:"ok"`
+		MessageID       string `json:"messageId"`
+		To              string `json:"to"`
+		Recipients      int    `json:"recipients"`
+		RelayedVia      string `json:"relayedVia"`
+		RelayedTarget   string `json:"relayedTarget"`
+		RelayedNativeID string `json:"relayedNativeId"`
+	}
+	if err := json.Unmarshal(relayRec.Body.Bytes(), &relayResp); err != nil {
+		t.Fatal(err)
+	}
+	if !relayResp.OK || relayResp.To != "kindle-marten" || relayResp.Recipients != 1 ||
+		relayResp.RelayedVia != "kindle-marten" || relayResp.RelayedTarget != "aurora-auditor" || relayResp.RelayedNativeID != "cd3da4e3-1111" {
+		t.Fatalf("unexpected relay send response: %+v", relayResp)
+	}
+
+	// 3. /api/state serializes native session metadata, delegates, and relayed message fields cleanly.
+	stateRec := httptest.NewRecorder()
+	h.ServeHTTP(stateRec, httptest.NewRequest(http.MethodGet, "/api/state", nil))
+	if stateRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/state = %d", stateRec.Code)
+	}
+	var st stateDTO
+	if err := json.Unmarshal(stateRec.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	var gotCoord, gotChild *bus.Session
+	for i := range st.Sessions {
+		if st.Sessions[i].Name == "kindle-marten" {
+			gotCoord = &st.Sessions[i]
+		} else if st.Sessions[i].Name == "live-judge" {
+			gotChild = &st.Sessions[i]
+		}
+	}
+	if gotCoord == nil || gotCoord.Title != "小说审稿主会话" || gotCoord.Group != "Novel Swarm" || len(gotCoord.Delegates) != 1 || gotCoord.Delegates[0].Name != "aurora-auditor" {
+		t.Fatalf("state coordinator metadata mismatch: %+v", gotCoord)
+	}
+	if gotChild == nil || gotChild.NativeName != "G2 Blind Judge" || gotChild.ParentID != "sid:bb8e1f2c-0001" || gotChild.Depth != 1 {
+		t.Fatalf("state child metadata mismatch: %+v", gotChild)
+	}
+	var foundRelayMsg bool
+	for _, m := range st.Messages {
+		if m.ID == relayResp.MessageID && m.RelayTarget == "aurora-auditor" && m.RelayNativeID == "cd3da4e3-1111" {
+			foundRelayMsg = true
+		}
+	}
+	if !foundRelayMsg {
+		t.Fatalf("relayed message metadata missing from /api/state: %+v", st.Messages)
+	}
+
+	// 4. /a2a/{sid8} resolves canonical session and includes title in agent card.
+	cardRec := httptest.NewRecorder()
+	h.ServeHTTP(cardRec, httptest.NewRequest(http.MethodGet, "/a2a/bb8e1f2c/.well-known/agent-card.json", nil))
+	if cardRec.Code != http.StatusOK || !strings.Contains(cardRec.Body.String(), "kindle-marten") || !strings.Contains(cardRec.Body.String(), "小说审稿主会话") {
+		t.Fatalf("GET /a2a/bb8e1f2c agent card = %d %s", cardRec.Code, cardRec.Body.String())
+	}
+
+	// 5. /api/config GET & POST supports bus.subagent_idle_ttl.
+	cfgRec := httptest.NewRecorder()
+	h.ServeHTTP(cfgRec, httptest.NewRequest(http.MethodGet, "/api/config", nil))
+	if cfgRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/config = %d (%s)", cfgRec.Code, cfgRec.Body.String())
+	}
+	var cfgGet struct {
+		OK  bool `json:"ok"`
+		Bus struct {
+			IdleTTL         int64 `json:"idle_ttl"`
+			SubagentIdleTTL int64 `json:"subagent_idle_ttl"`
+			BusyTTL         int64 `json:"busy_ttl"`
+		} `json:"bus"`
+	}
+	if err := json.Unmarshal(cfgRec.Body.Bytes(), &cfgGet); err != nil {
+		t.Fatal(err)
+	}
+	if !cfgGet.OK || cfgGet.Bus.SubagentIdleTTL != 1800 {
+		t.Fatalf("default GET /api/config bus = %+v, want subagent_idle_ttl=1800", cfgGet.Bus)
+	}
+
+	postCfg := httptest.NewRequest(http.MethodPost, "/api/config", strings.NewReader(`{"updates":{"bus.subagent_idle_ttl":600}}`))
+	postCfg.Header.Set("Content-Type", "application/json")
+	postRec := httptest.NewRecorder()
+	h.ServeHTTP(postRec, postCfg)
+	if postRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/config subagent_idle_ttl = %d (%s)", postRec.Code, postRec.Body.String())
+	}
+	var cfgPost struct {
+		OK              bool `json:"ok"`
+		RestartRequired bool `json:"restart_required"`
+		Bus             struct {
+			SubagentIdleTTL int64 `json:"subagent_idle_ttl"`
+		} `json:"bus"`
+	}
+	if err := json.Unmarshal(postRec.Body.Bytes(), &cfgPost); err != nil {
+		t.Fatal(err)
+	}
+	if !cfgPost.OK || !cfgPost.RestartRequired || cfgPost.Bus.SubagentIdleTTL != 600 {
+		t.Fatalf("POST /api/config subagent_idle_ttl response = %+v", cfgPost)
+	}
+}
+
+func TestIndexIdentityHierarchyRelayAndSubagentTTL(t *testing.T) {
+	page := string(indexHTML)
+	for _, want := range []string{
+		`id="cfgSubagentIdleTTL"`,
+		`bus.subagent_idle_ttl`,
+		`id="relaybar"`,
+		`function renderSessionTree(`,
+		`function unregisteredDelegates(`,
+		`function parseRelayTarget(`,
+		`function delegateRow(`,
+		`data-toggle-idle-children`,
+		`data-copy-sid`,
+		`data-open-session`,
+		`r.relayedVia`,
+		`m.relayTarget`,
+		`搜索名称、标题、sid、repo、子会话`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("index.html missing expected token %q", want)
+		}
+	}
+	if strings.Contains(page, "radial-gradient(") {
+		t.Error("index.html must not contain radial-gradient(")
 	}
 }

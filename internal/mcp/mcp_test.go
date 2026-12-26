@@ -213,7 +213,7 @@ func dispatchTestBus(b *bus.Bus, r *proto.Request) proto.Response {
 	case "ping":
 		resp.Version = "test"
 	case "register":
-		sess, renamed, err := b.Register(r.ID, r.Want, r.Agent, r.Cwd, r.Branch, r.Pid, r.PidStart)
+		sess, renamed, err := b.RegisterWithMeta(r.ID, r.Want, r.Agent, r.Cwd, r.Branch, r.Pid, r.PidStart, r.SessionMeta())
 		if err != nil {
 			return proto.Response{Error: err.Error()}
 		}
@@ -248,21 +248,37 @@ func dispatchTestBus(b *bus.Bus, r *proto.Request) proto.Response {
 		if from == "" {
 			from = "user"
 		}
-		m, n, skipped, dup, err := b.SendScoped(from, r.To, r.Body, r.Kind, r.ReplyTo, r.Repo, r.Global)
+		m, n, skipped, dup, res, err := b.SendScopedDetailed(from, r.To, r.Body, r.Kind, r.ReplyTo, r.Repo, r.Global)
 		if err != nil {
 			return proto.Response{Error: err.Error()}
 		}
 		resp.MsgID, resp.Recipients, resp.Skipped, resp.Dup = m.ID, n, skipped, dup
+		if m.To != "" && m.To != "all" {
+			resp.Peer = m.To
+		}
+		if res != nil && res.Relayed {
+			resp.RelayedVia = res.Session.Name
+			resp.RelayedTarget = res.RelayTarget
+			resp.RelayedNativeID = res.RelayNativeID
+		}
 	case "ask":
 		name, ok := b.NameOf(r.ID)
 		if !ok {
 			return proto.Response{Error: "unknown session"}
 		}
-		m, _, _, err := b.Send(name, r.To, r.Body, bus.KindRequest, "")
+		m, _, _, res, err := b.SendDetailed(name, r.To, r.Body, bus.KindRequest, "")
 		if err != nil {
 			return proto.Response{Error: err.Error()}
 		}
 		resp.MsgID = m.ID
+		if m.To != "" && m.To != "all" {
+			resp.Peer = m.To
+		}
+		if res != nil && res.Relayed {
+			resp.RelayedVia = res.Session.Name
+			resp.RelayedTarget = res.RelayTarget
+			resp.RelayedNativeID = res.RelayNativeID
+		}
 		if r.WaitMs > 0 {
 			if reply, got, _ := b.TakeReply(r.ID, m.To, m.ID, time.Duration(r.WaitMs)*time.Millisecond); got {
 				resp.Messages = []bus.Msg{reply}
@@ -425,6 +441,12 @@ func TestToolsListAndJSONRPC(t *testing.T) {
 	}
 	if _, ok := sendProps["global"]; !ok {
 		t.Errorf("agentbus_send schema missing global property: %+v", sendProps)
+	}
+	whoProps, _ := byName["agentbus_who"].InputSchema["properties"].(map[string]any)
+	for _, prop := range []string{"query", "sid", "repo", "title"} {
+		if _, ok := whoProps[prop]; !ok {
+			t.Errorf("agentbus_who schema missing %q property: %+v", prop, whoProps)
+		}
 	}
 }
 
@@ -719,6 +741,122 @@ func TestMCPSendScopedGlobalAndSortedReceipts(t *testing.T) {
 	}
 	if strings.Contains(text, "()") {
 		t.Fatalf("receipt output must not contain empty (): %q", text)
+	}
+}
+
+func TestMCPWhoSearchFiltersAndSwarmRelay(t *testing.T) {
+	home, b := startTestBusServer(t)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	coord, _, err := b.RegisterWithMeta(
+		"sid:bb8e1f2c-e1d8-4f3e-926c-45bc7fe7bd6a",
+		"kindle-marten", "antigravity", "/home/coder/vBookmarksPro", "main", 0, "",
+		bus.SessionMeta{
+			Title:        "Aurora Theme And Read Later Feedback",
+			Group:        "Aurora Swarm",
+			HasDelegates: true,
+			Delegates: []bus.Delegate{
+				{Name: "aurora-auditor", NativeID: "cd3da4e3-1111-2222-3333-444455556666", Role: "worker", State: "RUNNING"},
+				{Name: "other-worker", NativeID: "99887766-1111-2222-3333-444455556666", Role: "worker", State: "WAITING"},
+			},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.SetRepo(coord.ID, "/home/coder/vBookmarksPro/.git")
+	_, _ = b.SetState(coord.ID, bus.StateIdle) // idle to verify search auto-includes idle
+
+	r := &runner{
+		home:   home,
+		getenv: envLookup(map[string]string{"AGENTBUS_SESSION_ID": "mcp-caller"}),
+		detect: func() procinfo.Agent { return procinfo.Agent{} },
+		getpid: func() int { return 4444 },
+		getwd:  func() (string, error) { return cwd, nil },
+	}
+
+	// Search by sid (delegate native ID) finds idle coordinator + ONLY matching delegate row.
+	text, isErr := r.callTool(mustMarshal(t, map[string]any{
+		"name":      "agentbus_who",
+		"arguments": map[string]any{"sid": "cd3da4e3"},
+	}))
+	if isErr || !strings.Contains(text, "kindle-marten") || !strings.Contains(text, "@aurora-auditor") || strings.Contains(text, "@other-worker") {
+		t.Fatalf("agentbus_who(sid delegate) = (%q, %v)", text, isErr)
+	}
+
+	// Free-text query with sid: prefix + state matches delegate identically to bus.MatchSessions.
+	text, isErr = r.callTool(mustMarshal(t, map[string]any{
+		"name":      "agentbus_who",
+		"arguments": map[string]any{"query": "sid:cd3da4e3 running"},
+	}))
+	if isErr || !strings.Contains(text, "@aurora-auditor") || strings.Contains(text, "@other-worker") {
+		t.Fatalf("agentbus_who(query sid:+state) = (%q, %v)", text, isErr)
+	}
+
+	// Search by coordinator's own sid / title / repo shows ALL unregistered delegates.
+	text, isErr = r.callTool(mustMarshal(t, map[string]any{
+		"name":      "agentbus_who",
+		"arguments": map[string]any{"title": "Aurora", "repo": "vbookmarkspro"},
+	}))
+	if isErr || !strings.Contains(text, "kindle-marten") || !strings.Contains(text, "bb8e1f2c") ||
+		!strings.Contains(text, "@aurora-auditor") || !strings.Contains(text, "@other-worker") {
+		t.Fatalf("agentbus_who(title+repo) = (%q, %v)", text, isErr)
+	}
+
+	// Send via <parent-sid8>/<delegate> relays through coordinator and reports relayed_via + relayed_target.
+	text, isErr = r.callTool(mustMarshal(t, map[string]any{
+		"name": "agentbus_send",
+		"arguments": map[string]any{
+			"to":   "bb8e1f2c/aurora-auditor",
+			"body": "audit the dark mode CSS",
+		},
+	}))
+	if isErr || !strings.Contains(text, "relayed_via=kindle-marten") || !strings.Contains(text, "relayed_target=aurora-auditor") {
+		t.Fatalf("agentbus_send relay = (%q, %v)", text, isErr)
+	}
+	coordMsgs, _, err := b.Poll(coord.ID, true, 0)
+	if err != nil || len(coordMsgs) != 1 || coordMsgs[0].RelayTarget != "aurora-auditor" {
+		t.Fatalf("coordinator did not receive relayed msg: %+v (err=%v)", coordMsgs, err)
+	}
+
+	// Ask across coordinator relay (wait_seconds=0) reports relayed_via + relayed_target.
+	text, isErr = r.callTool(mustMarshal(t, map[string]any{
+		"name": "agentbus_ask",
+		"arguments": map[string]any{
+			"to":           "kindle-marten/aurora-auditor",
+			"body":         "status check?",
+			"wait_seconds": 0,
+		},
+	}))
+	if isErr || !strings.Contains(text, "relayed_via=kindle-marten") || !strings.Contains(text, "relayed_target=aurora-auditor") {
+		t.Fatalf("agentbus_ask relay(wait=0) = (%q, %v)", text, isErr)
+	}
+	_, _, _ = b.Poll(coord.ID, true, 0)
+
+	// Blocking ask across coordinator relay receives coordinator's reply cleanly.
+	go func() {
+		for i := 0; i < 40; i++ {
+			msgs, _, _ := b.Poll(coord.ID, true, 0)
+			if len(msgs) > 0 {
+				_, _, _, _ = b.Send(coord.Name, msgs[0].From, "auditor says LGTM", bus.KindReply, msgs[0].ID)
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	}()
+	text, isErr = r.callTool(mustMarshal(t, map[string]any{
+		"name": "agentbus_ask",
+		"arguments": map[string]any{
+			"to":           "bb8e1f2c/aurora-auditor",
+			"body":         "blocking check?",
+			"wait_seconds": 3,
+		},
+	}))
+	if isErr || !strings.Contains(text, "auditor says LGTM") || !strings.Contains(text, "relayed_via=kindle-marten") || !strings.Contains(text, "relayed_target=aurora-auditor") {
+		t.Fatalf("agentbus_ask relay(blocking) = (%q, %v)", text, isErr)
 	}
 }
 

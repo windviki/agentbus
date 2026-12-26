@@ -8,7 +8,7 @@ EXE=agentbus
 if [ "$(go env GOOS)" = "windows" ]; then EXE=agentbus.exe; fi
 BIN="$ROOT/$EXE"
 native_path() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else echo "$1"; fi; }
-unset AGENTBUS_SESSION_ID CLAUDE_SESSION_ID CLAUDE_CODE_SESSION_ID ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_AGENT ANTIGRAVITY_LS_ADDRESS ZCODE_SESSION_ID KIMI_SESSION_ID
+unset AGENTBUS_SESSION_ID CLAUDE_SESSION_ID CLAUDE_CODE_SESSION_ID ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_ROOT_CONVERSATION_ID ANTIGRAVITY_PARENT_CONVERSATION_ID ANTIGRAVITY_AGENT ANTIGRAVITY_LS_ADDRESS ANTIGRAVITY_CSRF_TOKEN ANTIGRAVITY_APP_DATA_DIR ZCODE_SESSION_ID KIMI_SESSION_ID
 AGENTBUS_HOME_POSIX="$(mktemp -d /tmp/agentbus-e2e.XXXXXX)"
 export AGENTBUS_HOME="$(native_path "$AGENTBUS_HOME_POSIX")"
 export AGENTBUS_WEB_PORT="${E2E_WEB_PORT:-18787}"
@@ -331,7 +331,11 @@ if grep -q '^bob' <<<"$who"; then
   echo "FATAL: bob still listed"; exit 1
 fi
 dup="$("$BIN" register --session sid:e2e-c --name bob --print-name)"
-[ "$dup" = "bob-2" ]
+[ "$dup" != "bob" ]
+case "$dup" in
+  bob-*) ;;
+  *) echo "FATAL: expected bob-<suffix>, got $dup"; exit 1 ;;
+esac
 pass "bob left; immediate reuse renamed to $dup"
 
 say "pid-based reap: dead pid vanishes from roster"
@@ -538,10 +542,60 @@ pass "native transports and async watcher work through the real binary"
 say "git-style config CLI, /api/config, and autostart-disabled agent startup hint"
 out="$("$BIN" config --list --show-origin)"
 grep -q 'service.autostart=true' <<<"$out"
+grep -q 'bus.subagent_idle_ttl=1800' <<<"$out"
 "$BIN" config bus.idle_ttl 7200 >/dev/null
 [ "$("$BIN" config bus.idle_ttl)" = "7200" ]
 "$BIN" config --unset bus.idle_ttl >/dev/null
 [ "$("$BIN" config bus.idle_ttl)" = "86400" ]
+
+say "native session metadata, sid/repo/title search, and swarm coordinator relay"
+AGY_APP="$AGENTBUS_HOME/fake-agy"
+COORD_CID="bb8e1f2c-e1d8-4f3e-926c-45bc7fe7bd6a"
+mkdir -p "$AGY_APP/annotations" "$AGY_APP/brain/$COORD_CID/.system_generated/swarm"
+printf 'title:"Aurora Theme Feedback" last_user_view_time:{seconds:1}\n' > "$AGY_APP/annotations/$COORD_CID.pbtxt"
+cat > "$AGY_APP/brain/$COORD_CID/.system_generated/swarm/members.json" <<EOF
+{
+  "title": "Aurora Swarm",
+  "members": {
+    "coordinator": {"conversation_id": "$COORD_CID", "role": "coordinator", "phase": "RUNNING", "killed": false},
+    "aurora-auditor": {"conversation_id": "cd3da4e3-1111-2222-3333-444455556666", "role": "worker", "phase": "RUNNING", "killed": false}
+  }
+}
+EOF
+out="$(printf '{"hookEventName":"SessionStart","conversationId":"%s","workspacePaths":["%s"]}' "$COORD_CID" "$WT_AUTH" \
+  | ANTIGRAVITY_APP_DATA_DIR="$AGY_APP" AGENTBUS_AGENT=antigravity "$BIN" hook)"
+grep -q '"injectSteps"' <<<"$out"
+coordName="$(ANTIGRAVITY_APP_DATA_DIR="$AGY_APP" ANTIGRAVITY_CONVERSATION_ID="$COORD_CID" "$BIN" register --cwd "$WT_AUTH" --print-name)"
+# Search across idle sessions by --sid (both coordinator & delegate native ID), --title, and --repo
+out="$("$BIN" who --sid bb8e1f2c)"
+grep -q "$coordName" <<<"$out"
+grep -q 'Aurora Theme Feedback' <<<"$out"
+out="$("$BIN" who --sid cd3da4e3)"
+grep -q "$coordName" <<<"$out"
+grep -q '@aurora-auditor' <<<"$out"
+out="$("$BIN" who --title 'Aurora Theme')"
+grep -q "$coordName" <<<"$out"
+out="$("$BIN" who --repo repo-a --find Aurora)"
+grep -q "$coordName" <<<"$out"
+# Send by sid:, title:, and <parent-sid8>/<delegate> coordinator relay
+out="$("$BIN" send --from user "sid:bb8e1f2c" "ping via sid")"
+grep -q "queued for '$coordName'" <<<"$out"
+out="$("$BIN" send --from user "title:Aurora Theme Feedback" "ping via title")"
+grep -q "queued for '$coordName'" <<<"$out"
+out="$("$BIN" send --from user --json "bb8e1f2c/aurora-auditor" "please inspect css")"
+grep -q "\"relayed_via\": \"$coordName\"" <<<"$out"
+grep -q '"relayed_target": "aurora-auditor"' <<<"$out"
+inbox_out="$(ANTIGRAVITY_CONVERSATION_ID="$COORD_CID" "$BIN" inbox)"
+grep -q '\[relay → @aurora-auditor (cd3da4e3)\] please inspect css' <<<"$inbox_out"
+# Blocking ask across coordinator relay
+( sleep 1
+  ANTIGRAVITY_CONVERSATION_ID="$COORD_CID" "$BIN" inbox >/dev/null
+  ANTIGRAVITY_CONVERSATION_ID="$COORD_CID" "$BIN" reply --to "$nameB" "relayed answer from auditor" >/dev/null
+) &
+ask_out="$("$BIN" ask --session sid:e2e-b --wait 10 "bb8e1f2c/aurora-auditor" "relay question?")"
+wait
+grep -q 'relayed answer from auditor' <<<"$ask_out"
+pass "native metadata discovery, sid/repo/title search, and coordinator relay work end-to-end"
 
 cfg_json="$(curl -sf "http://127.0.0.1:$AGENTBUS_WEB_PORT/api/config")"
 grep -q '"autostart":true' <<<"$cfg_json"

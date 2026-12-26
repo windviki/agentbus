@@ -3,14 +3,17 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/windviki/agentbus/internal/bus"
+	"github.com/windviki/agentbus/internal/localconn"
 	"github.com/windviki/agentbus/internal/pathutil"
 	"github.com/windviki/agentbus/internal/proto"
 	"github.com/windviki/agentbus/internal/server"
@@ -57,8 +60,12 @@ func clearSessionEnvs(t *testing.T) {
 		"AGENTBUS_SESSION_ID",
 		"AGENTBUS_AGENT",
 		"ANTIGRAVITY_CONVERSATION_ID",
+		"ANTIGRAVITY_ROOT_CONVERSATION_ID",
+		"ANTIGRAVITY_PARENT_CONVERSATION_ID",
 		"ANTIGRAVITY_AGENT",
 		"ANTIGRAVITY_LS_ADDRESS",
+		"ANTIGRAVITY_CSRF_TOKEN",
+		"ANTIGRAVITY_APP_DATA_DIR",
 		"CLAUDE_CODE_SESSION_ID",
 		"CLAUDE_SESSION_ID",
 		"ZCODE_SESSION_ID",
@@ -379,5 +386,260 @@ func TestShadowCheckReportsOnlyStaleBuilds(t *testing.T) {
 	shadowCheck(&out, self, self)
 	if strings.Count(out.String(), "[warn] PATH: agentbus v0.0.1") != 1 {
 		t.Fatalf("doctor output: %q", out.String())
+	}
+}
+
+func startLocalTestDaemon(t *testing.T) (string, *bus.Bus) {
+	t.Helper()
+	home := t.TempDir()
+	b := bus.New(bus.Options{
+		Now:      time.Now,
+		PidAlive: func(int, string) bool { return true },
+	})
+	ln, err := localconn.Listen(home)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = ln.Close()
+		_ = localconn.Cleanup(home)
+	})
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go serveLocalTestConn(c, b)
+		}
+	}()
+	return home, b
+}
+
+func serveLocalTestConn(conn net.Conn, b *bus.Bus) {
+	defer conn.Close()
+	dec := json.NewDecoder(conn)
+	enc := json.NewEncoder(conn)
+	for {
+		var r proto.Request
+		if err := dec.Decode(&r); err != nil {
+			return
+		}
+		resp := proto.Response{Ok: true}
+		switch r.Op {
+		case "ping":
+			resp.Version = server.Version
+		case "register":
+			sess, renamed, err := b.RegisterWithMeta(r.ID, r.Want, r.Agent, r.Cwd, r.Branch, r.Pid, r.PidStart, r.SessionMeta())
+			if err != nil {
+				resp = proto.Response{Error: err.Error()}
+				break
+			}
+			b.SetRepo(r.ID, r.Repo)
+			if r.State != "" {
+				_, _ = b.SetState(r.ID, r.State)
+			}
+			resp.Name, resp.RenamedFrom, resp.Agent = sess.Name, renamed, sess.Agent
+			resp.Sessions = b.Who()
+		case "poll":
+			if r.HasMeta() {
+				b.SetMeta(r.ID, r.SessionMeta())
+			}
+			if r.State != "" {
+				_, _ = b.SetState(r.ID, r.State)
+			}
+			ack := true
+			if r.Ack != nil {
+				ack = *r.Ack
+			}
+			msgs, name, err := b.PollWithOptions(r.ID, bus.PollOptions{Ack: ack, Wait: time.Duration(r.WaitMs) * time.Millisecond})
+			if err != nil {
+				resp = proto.Response{Error: err.Error()}
+				break
+			}
+			resp.Messages, resp.Name = msgs, name
+		case "who":
+			resp.Sessions = b.Who()
+		case "send":
+			from := r.From
+			if r.ID != "" {
+				if n, ok := b.NameOf(r.ID); ok {
+					from = n
+				}
+			}
+			if from == "" {
+				from = "user"
+			}
+			m, n, skipped, dup, res, err := b.SendScopedDetailed(from, r.To, r.Body, r.Kind, r.ReplyTo, r.Repo, r.Global)
+			if err != nil {
+				resp = proto.Response{Error: err.Error()}
+				break
+			}
+			resp.MsgID, resp.Recipients, resp.Skipped, resp.Dup = m.ID, n, skipped, dup
+			if m.To != "" && m.To != "all" {
+				resp.Peer = m.To
+			}
+			if res != nil && res.Relayed {
+				resp.RelayedVia = res.Session.Name
+				resp.RelayedTarget = res.RelayTarget
+				resp.RelayedNativeID = res.RelayNativeID
+			}
+		case "ask":
+			from, ok := b.NameOf(r.ID)
+			if !ok {
+				resp = proto.Response{Error: "unknown session"}
+				break
+			}
+			m, _, _, res, err := b.SendDetailed(from, r.To, r.Body, bus.KindRequest, "")
+			if err != nil {
+				resp = proto.Response{Error: err.Error()}
+				break
+			}
+			resp.MsgID = m.ID
+			if m.To != "" && m.To != "all" {
+				resp.Peer = m.To
+			}
+			if res != nil && res.Relayed {
+				resp.RelayedVia = res.Session.Name
+				resp.RelayedTarget = res.RelayTarget
+				resp.RelayedNativeID = res.RelayNativeID
+			}
+			if r.WaitMs > 0 {
+				if reply, got, _ := b.TakeReply(r.ID, m.To, m.ID, time.Duration(r.WaitMs)*time.Millisecond); got {
+					resp.Messages = []bus.Msg{reply}
+				}
+			}
+		default:
+			resp = proto.Response{Error: "unknown op " + r.Op}
+		}
+		_ = enc.Encode(resp)
+	}
+}
+
+func TestHookMetaWiringWhoSearchAndRelayCLI(t *testing.T) {
+	clearSessionEnvs(t)
+	home, b := startLocalTestDaemon(t)
+	t.Setenv("AGENTBUS_HOME", home)
+	t.Setenv("AGENTBUS_AUTOSTART", "1")
+	t.Setenv("AGENTBUS_NAME", "")
+
+	// Create an Antigravity appData fixture with a coordinator pbtxt + swarm members.json.
+	appData := t.TempDir()
+	coordCID := "bb8e1f2c-e1d8-4f3e-926c-45bc7fe7bd6a"
+	t.Setenv("ANTIGRAVITY_APP_DATA_DIR", appData)
+	if err := os.MkdirAll(filepath.Join(appData, "annotations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appData, "annotations", coordCID+".pbtxt"),
+		[]byte(`title:"Aurora Theme And Read Later Feedback"`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	swarmDir := filepath.Join(appData, "brain", coordCID, ".system_generated", "swarm")
+	if err := os.MkdirAll(swarmDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(swarmDir, "members.json"), []byte(`{
+		"title": "Aurora Swarm",
+		"members": {
+			"coordinator": {"conversation_id": "`+coordCID+`", "role": "coordinator", "phase": "RUNNING", "killed": false},
+			"aurora-auditor": {"conversation_id": "cd3da4e3-aaaa-bbbb-cccc-111122223333", "role": "worker", "phase": "RUNNING", "killed": false}
+		}
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) Antigravity SessionStart registers with title, group, delegates, and keeps adj-noun fallback (not title).
+	code, _ := captureStdinStdout(t, `{"hookEventName":"SessionStart","conversationId":"`+coordCID+`","workspacePaths":["/tmp/vBookmarksPro"]}`, func() int {
+		return cmdHook(nil)
+	})
+	if code != 0 {
+		t.Fatalf("agy SessionStart exited %d", code)
+	}
+	coordName, ok := b.NameOf("sid:" + coordCID)
+	if !ok {
+		t.Fatal("coordinator not registered")
+	}
+
+	// 2) DSH SessionStart forwards hook title, agent_name, and parent_session_id.
+	code, _ = captureStdinStdout(t, `{"hook_event_name":"SessionStart","session_id":"dsh-sub-1","cwd":"/tmp/vBookmarksPro","title":"Subagent Task","agent_name":"patcher","parent_session_id":"`+coordCID+`"}`, func() int {
+		t.Setenv("AGENTBUS_AGENT", "dsh")
+		return cmdHook(nil)
+	})
+	if code != 0 {
+		t.Fatalf("dsh SessionStart exited %d", code)
+	}
+	t.Setenv("AGENTBUS_AGENT", "")
+	subName, ok := b.NameOf("sid:dsh-sub-1")
+	if !ok || subName != "patcher" {
+		t.Fatalf("dsh subagent name=%q (ok=%v), want patcher", subName, ok)
+	}
+
+	// 3) PreInvocation refreshes updated pbtxt title without changing session handle.
+	if err := os.WriteFile(filepath.Join(appData, "annotations", coordCID+".pbtxt"),
+		[]byte(`title:"Aurora Updated Title"`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, _ = captureStdinStdout(t, `{"hookEventName":"PreInvocation","conversationId":"`+coordCID+`","workspacePaths":["/tmp/vBookmarksPro"]}`, func() int {
+		return cmdHook(nil)
+	})
+	if code != 0 {
+		t.Fatalf("agy PreInvocation exited %d", code)
+	}
+	// Mark coordinator idle via Stop so we test search auto-including idle sessions.
+	code, _ = captureStdinStdout(t, `{"hookEventName":"Stop","conversationId":"`+coordCID+`"}`, func() int {
+		return cmdHook(nil)
+	})
+	if code != 0 {
+		t.Fatalf("agy Stop exited %d", code)
+	}
+	if afterName, _ := b.NameOf("sid:" + coordCID); afterName != coordName {
+		t.Fatalf("session name mutated across poll: %q -> %q", coordName, afterName)
+	}
+
+	// 4) `who --sid`, `who --title`, `who --repo`, `who --find` auto-include idle sessions & display delegate row.
+	code, out := captureStdout(t, func() int { return cmdWho([]string{"--sid", "cd3da4e3"}) })
+	if code != 0 || !strings.Contains(out, coordName) || !strings.Contains(out, "@aurora-auditor") {
+		t.Fatalf("who --sid cd3da4e3: code=%d\n%s", code, out)
+	}
+	code, out = captureStdout(t, func() int { return cmdWho([]string{"--title", "Aurora Updated"}) })
+	if code != 0 || !strings.Contains(out, coordName) || !strings.Contains(out, "bb8e1f2c") {
+		t.Fatalf("who --title: code=%d\n%s", code, out)
+	}
+	code, out = captureStdout(t, func() int { return cmdWho([]string{"--repo", "vbookmarkspro", "--working"}) })
+	if code != 0 || !strings.Contains(out, "no matching working session") {
+		t.Fatalf("who --repo --working should exclude idle sessions: code=%d\n%s", code, out)
+	}
+
+	// 5) `send` to <parent-sid8>/<delegate> relays cleanly in both text and --json modes.
+	code, out = captureStdout(t, func() int {
+		return cmdSend([]string{"--from", "user", "bb8e1f2c/aurora-auditor", "check contrast ratio"})
+	})
+	if code != 0 || !strings.Contains(out, "relayed to @aurora-auditor via "+coordName) {
+		t.Fatalf("cmdSend relay: code=%d\n%s", code, out)
+	}
+	code, out = captureStdout(t, func() int {
+		return cmdSend([]string{"--from", "user", "--json", "bb8e1f2c/aurora-auditor", "check hover state"})
+	})
+	if code != 0 || !strings.Contains(out, `"relayed_via": "`+coordName+`"`) || !strings.Contains(out, `"relayed_target": "aurora-auditor"`) {
+		t.Fatalf("cmdSend --json relay: code=%d\n%s", code, out)
+	}
+
+	// Drain coordinator inbox before testing blocking `ask` across relay.
+	_, _, _ = b.Poll("sid:"+coordCID, true, 0)
+	go func() {
+		for i := 0; i < 40; i++ {
+			msgs, _, _ := b.Poll("sid:"+coordCID, true, 0)
+			if len(msgs) > 0 {
+				_, _, _, _ = b.Send(coordName, msgs[0].From, "auditor reply ok", bus.KindReply, msgs[0].ID)
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	}()
+	code, out = captureStdout(t, func() int {
+		return cmdAsk([]string{"--session", "sid:dsh-sub-1", "--wait", "3", "bb8e1f2c/aurora-auditor", "ready?"})
+	})
+	if code != 0 || !strings.Contains(out, "auditor reply ok") || !strings.Contains(out, "relayed to @aurora-auditor") {
+		t.Fatalf("cmdAsk relay: code=%d\n%s", code, out)
 	}
 }

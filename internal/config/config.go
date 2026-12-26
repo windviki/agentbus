@@ -18,11 +18,12 @@ import (
 )
 
 const (
-	DefaultWebHost   = "127.0.0.1"
-	DefaultWebPort   = 8787
-	DefaultIdleTTL   = 24 * 3600
-	DefaultBusyTTL   = 1200
-	DefaultAutoStart = true
+	DefaultWebHost         = "127.0.0.1"
+	DefaultWebPort         = 8787
+	DefaultIdleTTL         = 24 * 3600
+	DefaultSubagentIdleTTL = 1800
+	DefaultBusyTTL         = 1200
+	DefaultAutoStart       = true
 )
 
 // WebConfig controls the optional local HTTP dashboard and A2A server.
@@ -40,8 +41,9 @@ type WebConfig struct {
 
 // BusConfig holds daemon session-liveness tuning knobs.
 type BusConfig struct {
-	IdleTTLSeconds int64 `json:"idle_ttl"`
-	BusyTTLSeconds int64 `json:"busy_ttl"`
+	IdleTTLSeconds         int64 `json:"idle_ttl"`
+	SubagentIdleTTLSeconds int64 `json:"subagent_idle_ttl"`
+	BusyTTLSeconds         int64 `json:"busy_ttl"`
 }
 
 // ServiceConfig controls platform background auto-start service behavior.
@@ -167,6 +169,16 @@ var schema = []keySpec{
 		description:     "Seconds before idle sessions expire (0 disables)",
 	},
 	{
+		key:             "bus.subagent_idle_ttl",
+		section:         "bus",
+		field:           "subagent_idle_ttl",
+		typ:             "int",
+		defaultVal:      int64(DefaultSubagentIdleTTL),
+		envVar:          "AGENTBUS_SUBAGENT_IDLE_TTL",
+		restartRequired: true,
+		description:     "Seconds before idle subagent sessions expire (0 disables)",
+	},
+	{
 		key:             "bus.busy_ttl",
 		section:         "bus",
 		field:           "busy_ttl",
@@ -242,8 +254,9 @@ func DefaultConfig(home string) Config {
 			Port:    DefaultWebPort,
 		},
 		Bus: BusConfig{
-			IdleTTLSeconds: DefaultIdleTTL,
-			BusyTTLSeconds: DefaultBusyTTL,
+			IdleTTLSeconds:         DefaultIdleTTL,
+			SubagentIdleTTLSeconds: DefaultSubagentIdleTTL,
+			BusyTTLSeconds:         DefaultBusyTTL,
 		},
 		Service: ServiceConfig{
 			AutoStart: DefaultAutoStart,
@@ -413,6 +426,9 @@ func buildEntry(cfg Config, spec keySpec, inFile, envOverride, revealSecrets boo
 	case "bus.idle_ttl":
 		e.Value = cfg.Bus.IdleTTLSeconds
 		e.DisplayValue = strconv.FormatInt(cfg.Bus.IdleTTLSeconds, 10)
+	case "bus.subagent_idle_ttl":
+		e.Value = cfg.Bus.SubagentIdleTTLSeconds
+		e.DisplayValue = strconv.FormatInt(cfg.Bus.SubagentIdleTTLSeconds, 10)
 	case "bus.busy_ttl":
 		e.Value = cfg.Bus.BusyTTLSeconds
 		e.DisplayValue = strconv.FormatInt(cfg.Bus.BusyTTLSeconds, 10)
@@ -464,7 +480,7 @@ func ValidateValue(key, raw string) (typed any, tomlLiteral string, display stri
 			disp = "(set)"
 		}
 		return tok, formatTOMLString(tok), disp, nil
-	case "bus.idle_ttl":
+	case "bus.idle_ttl", "bus.subagent_idle_ttl":
 		n, err := toInt64(strings.TrimSpace(raw))
 		if err != nil || n < 0 {
 			return nil, "", "", fmt.Errorf("%s must be an integer >= 0", canon)
@@ -916,6 +932,14 @@ func applyTOML(cfg *Config, sections map[string]map[string]any, inFile map[strin
 			cfg.Bus.IdleTTLSeconds = n
 			mark("bus.idle_ttl")
 		}
+		if v, exists := busSec["subagent_idle_ttl"]; exists {
+			n, err := toInt64(v)
+			if err != nil || n < 0 {
+				return fmt.Errorf("bus.subagent_idle_ttl must be an integer >= 0")
+			}
+			cfg.Bus.SubagentIdleTTLSeconds = n
+			mark("bus.subagent_idle_ttl")
+		}
 		if v, exists := busSec["busy_ttl"]; exists {
 			n, err := toInt64(v)
 			if err != nil || n <= 0 {
@@ -981,6 +1005,12 @@ func applyEnv(cfg *Config, fromEnv map[string]bool) error {
 		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n >= 0 {
 			cfg.Bus.IdleTTLSeconds = n
 			mark("bus.idle_ttl")
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("AGENTBUS_SUBAGENT_IDLE_TTL")); raw != "" {
+		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n >= 0 {
+			cfg.Bus.SubagentIdleTTLSeconds = n
+			mark("bus.subagent_idle_ttl")
 		}
 	}
 	if raw := strings.TrimSpace(os.Getenv("AGENTBUS_BUSY_TTL")); raw != "" {
@@ -1056,6 +1086,7 @@ port = %d
 
 [bus]
 # idle_ttl = %d  # seconds before idle sessions expire (0 disables)
+# subagent_idle_ttl = %d  # seconds before idle subagent sessions expire (0 disables)
 # busy_ttl = %d   # seconds a working state stays valid without activity
 
 [service]
@@ -1063,7 +1094,7 @@ port = %d
 # When disabled, passive hooks stay quiet until an agent starts the daemon via 'agentbus serve --detach'
 # or runs an explicit agentbus command.
 autostart = %t
-`, opts.WebEnabled, opts.WebUI, formatTOMLString(host), port, DefaultIdleTTL, DefaultBusyTTL, opts.AutoStart)
+`, opts.WebEnabled, opts.WebUI, formatTOMLString(host), port, DefaultIdleTTL, DefaultSubagentIdleTTL, DefaultBusyTTL, opts.AutoStart)
 }
 
 // WriteDefault creates a starter config.toml at targetPath (or the default

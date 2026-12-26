@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +26,7 @@ import (
 	"github.com/windviki/agentbus/internal/delivery"
 	"github.com/windviki/agentbus/internal/localconn"
 	"github.com/windviki/agentbus/internal/proto"
+	"github.com/windviki/agentbus/internal/sessionmeta"
 	"github.com/windviki/agentbus/internal/web"
 )
 
@@ -131,6 +133,7 @@ type Server struct {
 	flushPending  bool
 	retryMu       sync.Mutex
 	retryAt       map[string]time.Time
+	metaResolver  func(sessionmeta.Input) sessionmeta.Info
 	stopOnce      sync.Once
 	stop          func()
 }
@@ -192,6 +195,7 @@ func RunWithOptions(home string, opt RunOptions) error {
 	s := &Server{home: home, started: time.Now(), statePath: filepath.Join(home, "state.json"), retryAt: map[string]time.Time{}}
 	busOpts := bus.DefaultOptions()
 	busOpts.IdleTTLSeconds = cfg.Bus.IdleTTLSeconds
+	busOpts.SubagentIdleTTLSeconds = cfg.Bus.SubagentIdleTTLSeconds
 	busOpts.BusyTTLSeconds = cfg.Bus.BusyTTLSeconds
 	s.b = bus.New(busOpts)
 	s.loadState()
@@ -245,11 +249,22 @@ func RunWithOptions(home string, opt RunOptions) error {
 		}
 	}()
 	go func() {
+		if !backfillDisabled() {
+			if n := s.backfillMeta(stopCh, false); n > 0 {
+				s.b.Reap()
+				s.save()
+			}
+		}
+	}()
+	go func() {
 		t := time.NewTicker(20 * time.Second)
 		defer t.Stop()
 		for {
 			select {
 			case <-t.C:
+				if !backfillDisabled() {
+					s.backfillMeta(stopCh, true)
+				}
 				s.b.Reap()
 				s.pruneRetryAt()
 				s.saveNow()
@@ -368,7 +383,7 @@ func (s *Server) dispatchCtx(ctx context.Context, r *proto.Request, deferCommit 
 	case "ping":
 		resp.Version, resp.Home, resp.Uptime = Version, s.home, int64(time.Since(s.started)/time.Second)
 	case "register":
-		sess, renamed, err := s.b.Register(r.ID, r.Want, r.Agent, r.Cwd, r.Branch, r.Pid, r.PidStart)
+		sess, renamed, err := s.b.RegisterWithMeta(r.ID, r.Want, r.Agent, r.Cwd, r.Branch, r.Pid, r.PidStart, r.SessionMeta())
 		if err != nil {
 			return errResp(err), false, nil
 		}
@@ -407,11 +422,19 @@ func (s *Server) dispatchCtx(ctx context.Context, r *proto.Request, deferCommit 
 		} else if from == "" {
 			from = "user"
 		}
-		m, n, skipped, dup, err := s.b.SendScoped(from, r.To, r.Body, r.Kind, r.ReplyTo, r.Repo, r.Global)
+		m, n, skipped, dup, res, err := s.b.SendScopedDetailed(from, r.To, r.Body, r.Kind, r.ReplyTo, r.Repo, r.Global)
 		if err != nil {
 			return errResp(err), false, nil
 		}
 		resp.MsgID, resp.Recipients, resp.Skipped, resp.Dup = m.ID, n, skipped, dup
+		if m.To != "" && m.To != "all" {
+			resp.Peer = m.To
+		}
+		if res != nil && res.Relayed {
+			resp.RelayedVia = res.Session.Name
+			resp.RelayedTarget = res.RelayTarget
+			resp.RelayedNativeID = res.RelayNativeID
+		}
 		s.save()
 		s.triggerFlush()
 	case "ask":
@@ -425,11 +448,19 @@ func (s *Server) dispatchCtx(ctx context.Context, r *proto.Request, deferCommit 
 		if !ok {
 			return errResp(fmt.Errorf("%w: %s", bus.ErrUnknownSession, r.ID)), false, nil
 		}
-		m, _, _, err := s.b.Send(name, r.To, r.Body, bus.KindRequest, "")
+		m, _, _, res, err := s.b.SendDetailed(name, r.To, r.Body, bus.KindRequest, "")
 		if err != nil {
 			return errResp(err), false, nil
 		}
 		resp.MsgID = m.ID
+		if m.To != "" && m.To != "all" {
+			resp.Peer = m.To
+		}
+		if res != nil && res.Relayed {
+			resp.RelayedVia = res.Session.Name
+			resp.RelayedTarget = res.RelayTarget
+			resp.RelayedNativeID = res.RelayNativeID
+		}
 		s.save()
 		s.triggerFlush()
 		if r.WaitMs > 0 {
@@ -465,6 +496,10 @@ func (s *Server) dispatchCtx(ctx context.Context, r *proto.Request, deferCommit 
 		ack := true
 		if r.Ack != nil {
 			ack = *r.Ack
+		}
+		hasMeta := r.HasMeta()
+		if hasMeta {
+			s.b.SetMeta(r.ID, r.SessionMeta())
 		}
 		if r.Delivery != nil {
 			if err := s.b.SetDelivery(r.ID, r.Delivery.Bus()); err != nil {
@@ -503,10 +538,12 @@ func (s *Server) dispatchCtx(ctx context.Context, r *proto.Request, deferCommit 
 				id, driver := r.ID, pollOpt.Driver
 				commit = func(writeErr error) {
 					_ = s.b.CompleteClaim(id, claimOwner, driver, writeErr)
-					if writeErr == nil {
+					if writeErr == nil || hasMeta {
 						s.save()
 					}
 				}
+			} else if hasMeta {
+				s.save()
 			}
 			return resp, false, commit
 		}
@@ -515,7 +552,7 @@ func (s *Server) dispatchCtx(ctx context.Context, r *proto.Request, deferCommit 
 			return errResp(err), false, nil
 		}
 		resp.Messages, resp.Name = msgs, name
-		if (ack || r.Claim != "") && len(msgs) > 0 {
+		if hasMeta || ((ack || r.Claim != "") && len(msgs) > 0) {
 			s.save()
 		}
 	case "complete":
@@ -729,4 +766,219 @@ func (s *Server) loadState() {
 	if json.Unmarshal(data, &st) == nil {
 		s.b.Restore(&st)
 	}
+}
+
+const maxPeriodicBackfillSessions = 64
+
+func backfillDisabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("AGENTBUS_NO_BACKFILL"))) {
+	case "1", "true", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
+// daemonMetaEnv exposes only host-wide app data overrides to sessionmeta while
+// stripping any per-session ANTIGRAVITY_* conversation env vars inherited by
+// the daemon process so one session's env can never leak onto other sessions.
+func daemonMetaEnv(key string) string {
+	switch key {
+	case "ANTIGRAVITY_APP_DATA_DIR":
+		return os.Getenv(key)
+	default:
+		return ""
+	}
+}
+
+func supportsDiskMeta(agent string) bool {
+	switch strings.ToLower(strings.TrimSpace(agent)) {
+	case "antigravity", "agy", "claude-code", "claude", "kimi", "kimi-code", "kimi_code_cli":
+		return true
+	default:
+		return false
+	}
+}
+
+func isAntigravityAgent(agent string) bool {
+	switch strings.ToLower(strings.TrimSpace(agent)) {
+	case "antigravity", "agy":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasBackfillSID(id string) bool {
+	if !strings.HasPrefix(id, "sid:") {
+		return false
+	}
+	return strings.TrimSpace(strings.TrimPrefix(id, "sid:")) != ""
+}
+
+func convertSessionMetaDelegates(in []sessionmeta.Delegate) []bus.Delegate {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]bus.Delegate, 0, len(in))
+	for _, d := range in {
+		name := strings.TrimSpace(d.Name)
+		if name == "" {
+			continue
+		}
+		out = append(out, bus.Delegate{
+			Name:     name,
+			NativeID: strings.TrimSpace(d.NativeID),
+			Role:     strings.TrimSpace(d.Role),
+			State:    strings.TrimSpace(d.State),
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func delegatesEqual(a, b []bus.Delegate) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func sessionMetaChanges(sess bus.Session, meta bus.SessionMeta) bool {
+	if v := strings.TrimSpace(meta.Title); v != "" && bus.Trunc(v, bus.MaxTitle) != sess.Title {
+		return true
+	}
+	if v := strings.TrimSpace(meta.NativeName); v != "" && bus.Trunc(v, 256) != sess.NativeName {
+		return true
+	}
+	if v := strings.TrimSpace(meta.ParentID); v != "" && v != sess.ParentID {
+		return true
+	}
+	if v := strings.TrimSpace(meta.RootID); v != "" && v != sess.RootID {
+		return true
+	}
+	if v := strings.TrimSpace(meta.Group); v != "" && bus.Trunc(v, 256) != sess.Group {
+		return true
+	}
+	if meta.Depth > 0 && meta.Depth != sess.Depth {
+		return true
+	}
+	if meta.HasDelegates || len(meta.Delegates) > 0 {
+		if !delegatesEqual(sess.Delegates, meta.Delegates) {
+			return true
+		}
+	}
+	return false
+}
+
+// backfillMeta discovers native metadata from local disk (DisableHTTP: true)
+// without ever mutating session names. When periodic is false (startup), it
+// backfills missing metadata across all restored sessions and refreshes
+// Antigravity root delegate rosters. When periodic is true (20s ticker), it
+// refreshes Antigravity root delegates and missing titles for bounded root
+// sessions.
+func (s *Server) backfillMeta(stopCh <-chan struct{}, periodic bool) int {
+	resolve := s.metaResolver
+	if resolve == nil {
+		resolve = sessionmeta.Resolve
+	}
+	sessions := s.b.Who()
+	if len(sessions) == 0 {
+		return 0
+	}
+	if periodic {
+		// Prioritize working sessions and most recently active roots.
+		sort.Slice(sessions, func(i, j int) bool {
+			if sessions[i].Working != sessions[j].Working {
+				return sessions[i].Working
+			}
+			if sessions[i].LastSeen != sessions[j].LastSeen {
+				return sessions[i].LastSeen > sessions[j].LastSeen
+			}
+			return sessions[i].Name < sessions[j].Name
+		})
+	}
+
+	updated := 0
+	scanned := 0
+	for _, sess := range sessions {
+		if stopCh != nil {
+			select {
+			case <-stopCh:
+				return updated
+			default:
+			}
+		}
+		if !hasBackfillSID(sess.ID) || !supportsDiskMeta(sess.Agent) {
+			continue
+		}
+		isRoot := sess.Depth == 0 && sess.ParentID == ""
+		isAgy := isAntigravityAgent(sess.Agent)
+		if periodic {
+			if !isRoot {
+				continue
+			}
+			if !isAgy && sess.Title != "" {
+				continue
+			}
+			if scanned >= maxPeriodicBackfillSessions {
+				break
+			}
+		}
+		scanned++
+
+		info := resolve(sessionmeta.Input{
+			Agent:       sess.Agent,
+			SessionID:   sess.ID,
+			Cwd:         sess.Cwd,
+			Env:         daemonMetaEnv,
+			DisableHTTP: true,
+		})
+
+		var meta bus.SessionMeta
+		if sess.Title == "" && info.Title != "" {
+			meta.Title = info.Title
+		}
+		if !periodic {
+			if sess.NativeName == "" && info.NativeName != "" {
+				meta.NativeName = info.NativeName
+			}
+			if sess.ParentID == "" && info.ParentID != "" {
+				meta.ParentID = info.ParentID
+			}
+			if sess.RootID == "" && info.RootID != "" {
+				meta.RootID = info.RootID
+			}
+			if sess.Group == "" && info.Group != "" {
+				meta.Group = info.Group
+			}
+			if sess.Depth == 0 && info.Depth > 0 {
+				meta.Depth = info.Depth
+			}
+		} else if sess.Group == "" && info.Group != "" {
+			meta.Group = info.Group
+		}
+
+		// Refresh Antigravity swarm coordinator delegate roster & swarm title.
+		if isAgy && isRoot && info.Depth == 0 && info.ParentID == "" && info.HasDelegates {
+			meta.Delegates = convertSessionMetaDelegates(info.Delegates)
+			meta.HasDelegates = true
+			if info.Group != "" {
+				meta.Group = info.Group
+			}
+		}
+
+		if sessionMetaChanges(sess, meta) {
+			s.b.SetMeta(sess.ID, meta)
+			updated++
+		}
+	}
+	return updated
 }

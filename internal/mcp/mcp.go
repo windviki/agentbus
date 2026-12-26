@@ -24,6 +24,7 @@ import (
 	"github.com/windviki/agentbus/internal/procinfo"
 	"github.com/windviki/agentbus/internal/proto"
 	"github.com/windviki/agentbus/internal/server"
+	"github.com/windviki/agentbus/internal/sessionmeta"
 )
 
 const protocolVersion = "2025-06-18"
@@ -37,13 +38,17 @@ type toolDef struct {
 var tools = []toolDef{
 	{
 		Name: "agentbus_who",
-		Description: "List AI agent sessions that are working right now (name, agent CLI, what they are doing, worktree, how long). " +
+		Description: "List AI agent sessions that are working right now (name, short SID, agent CLI, title/status, worktree, how long). " +
 			"Run this before starting non-trivial work to spot overlapping parallel sessions. " +
-			"Finished/idle sessions are hidden by default; pass all=true to list them too (sessions with native push can be woken with a directed request).",
+			"Finished/idle sessions are hidden by default; pass all=true or any search filter (query, sid, repo, title) to search across working and idle sessions.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"all": map[string]any{"type": "boolean", "description": "include idle sessions (alive but not inside a turn)"},
+				"all":   map[string]any{"type": "boolean", "description": "include idle sessions (alive but not inside a turn) and unregistered swarm delegates"},
+				"query": map[string]any{"type": "string", "description": "free-text search across name, title, native_name, sid, repo, status, and delegates"},
+				"sid":   map[string]any{"type": "string", "description": "filter by session ID or prefix (including swarm delegate native ID)"},
+				"repo":  map[string]any{"type": "string", "description": "filter by repo name or workspace path substring"},
+				"title": map[string]any{"type": "string", "description": "filter by native session title or group substring"},
 			},
 			"additionalProperties": false,
 		},
@@ -74,12 +79,12 @@ var tools = []toolDef{
 	},
 	{
 		Name: "agentbus_send",
-		Description: "Send a message to another agent session by name, or broadcast with to=\"all\". " +
+		Description: "Send a message to another agent session by name, sid:<id>, title:<q>, repo:<q>, <parent>/<child> (including swarm worker relay), or broadcast with to=\"all\". " +
 			"kind: chat (default) | request (direct request wakes an idle peer and expects a reply) | reply | notice (no reply needed) | urgent (real interruption; also wakes).",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"to":       map[string]any{"type": "string", "description": "session name, or \"all\""},
+				"to":       map[string]any{"type": "string", "description": "session name, sid:<id>, title:<q>, repo:<q>, <parent>/<child>, or \"all\""},
 				"body":     map[string]any{"type": "string"},
 				"kind":     map[string]any{"type": "string", "enum": []string{"chat", "request", "reply", "notice", "urgent"}},
 				"reply_to": map[string]any{"type": "string", "description": "optional messageId this message replies to"},
@@ -90,12 +95,12 @@ var tools = []toolDef{
 	},
 	{
 		Name: "agentbus_ask",
-		Description: "Ask another agent session a question and wait for its reply (request-reply). " +
+		Description: "Ask another agent session a question and wait for its reply (request-reply). Supports multi-key targets (<name>, sid:<id>, title:<q>, repo:<q>, <parent>/<child>). " +
 			"The directed request wakes an idle peer, so use it for a decision that blocks you; the reply is returned directly.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"to":           map[string]any{"type": "string"},
+				"to":           map[string]any{"type": "string", "description": "session name, sid:<id>, title:<q>, repo:<q>, or <parent>/<child>"},
 				"body":         map[string]any{"type": "string"},
 				"wait_seconds": map[string]any{"type": "number", "description": "max seconds to wait (default 120)"},
 			},
@@ -398,11 +403,38 @@ func sessionID(home string) (string, error) {
 func (r *runner) sessionID() (string, error) {
 	id := resolveIdentity(r.getenv, r.detect, r.getpid)
 	cwd, repo, branch := r.workspaceMeta()
-	resp, err := client.Call(r.home, true, proto.Request{
-		Op: "register", ID: id.key, Agent: id.label,
+	req := proto.Request{
+		Op: "register", ID: id.key, Want: strings.TrimSpace(r.getenv("AGENTBUS_NAME")), Agent: id.label,
 		Cwd: cwd, Repo: repo, Branch: branch,
 		Pid: id.pid, PidStart: id.pidStart,
+	}
+	meta := sessionmeta.Resolve(sessionmeta.Input{
+		Agent:     id.label,
+		SessionID: id.key,
+		Cwd:       cwd,
+		Env:       r.getenv,
 	})
+	if req.Want == "" && meta.Want != "" {
+		req.Want = meta.Want
+	}
+	req.Title = meta.Title
+	req.NativeName = meta.NativeName
+	req.ParentID = meta.ParentID
+	req.RootID = meta.RootID
+	req.Depth = meta.Depth
+	req.Group = meta.Group
+	if meta.HasDelegates {
+		req.HasDelegates = true
+		if len(meta.Delegates) > 0 {
+			req.Delegates = make([]proto.Delegate, len(meta.Delegates))
+			for i, d := range meta.Delegates {
+				req.Delegates[i] = proto.Delegate{
+					Name: d.Name, NativeID: d.NativeID, Role: d.Role, State: d.State,
+				}
+			}
+		}
+	}
+	resp, err := client.Call(r.home, true, req)
 	if err != nil {
 		return "", err
 	}
@@ -446,34 +478,76 @@ func (r *runner) callTool(params json.RawMessage) (string, bool) {
 			return resp.Error, true
 		}
 		all, _ := args["all"].(bool)
-		_, idle := bus.CountWorking(resp.Sessions)
+		q := bus.SearchQuery{
+			Query: strings.TrimSpace(str("query")),
+			SID:   strings.TrimSpace(str("sid")),
+			Repo:  strings.TrimSpace(str("repo")),
+			Title: strings.TrimSpace(str("title")),
+		}
+		filtering := q.Query != "" || q.SID != "" || q.Repo != "" || q.Title != ""
 		if len(resp.Sessions) == 0 {
 			return "no other live agent sessions", false
 		}
-		shown := resp.Sessions
-		if !all {
-			shown = bus.WorkingOnly(resp.Sessions)
+		matched := resp.Sessions
+		if filtering {
+			matched = bus.MatchSessions(resp.Sessions, q)
+		}
+		_, idle := bus.CountWorking(matched)
+		includeIdle := all || filtering
+		shown := matched
+		if !includeIdle {
+			shown = bus.WorkingOnly(matched)
 		}
 		var b strings.Builder
 		if len(shown) == 0 {
+			if filtering {
+				return "no matching sessions", false
+			}
 			fmt.Fprintf(&b, "no session is working right now (%d idle, not a conflict)", idle)
 			if !all {
 				b.WriteString("; pass all=true to list them")
 			}
 			return b.String(), false
 		}
-		if all {
+		switch {
+		case filtering:
+			fmt.Fprintf(&b, "%d matching session(s):\n", len(shown))
+		case all:
 			fmt.Fprintf(&b, "%d session(s) alive:\n", len(shown))
-		} else {
+		default:
 			fmt.Fprintf(&b, "%d session(s) working right now:\n", len(shown))
+		}
+		liveRawIDs := make(map[string]bool, len(resp.Sessions))
+		for _, s := range resp.Sessions {
+			if raw := strings.TrimPrefix(strings.TrimSpace(s.ID), "sid:"); raw != "" {
+				liveRawIDs[raw] = true
+			}
 		}
 		for _, s := range shown {
 			writeSessionLine(&b, s)
+			if (all || filtering) && len(s.Delegates) > 0 {
+				showAllDelegates := all || (filtering && mcpSessionMatchesSelf(s, q))
+				for _, d := range s.Delegates {
+					raw := strings.TrimPrefix(strings.TrimSpace(d.NativeID), "sid:")
+					if raw != "" && liveRawIDs[raw] {
+						continue
+					}
+					if !showAllDelegates && !mcpDelegateMatchesInSession(s, d, q) {
+						continue
+					}
+					dSID := shortSID(d.NativeID)
+					if dSID != "" {
+						fmt.Fprintf(&b, "  ↳ @%s [swarm · via %s] (%s) · target=%s/%s\n", d.Name, s.Name, dSID, s.Name, d.Name)
+					} else {
+						fmt.Fprintf(&b, "  ↳ @%s [swarm · via %s] · target=%s/%s\n", d.Name, s.Name, s.Name, d.Name)
+					}
+				}
+			}
 		}
-		if !all && idle > 0 {
+		if !includeIdle && idle > 0 {
 			fmt.Fprintf(&b, "%d idle session(s) hidden (finished or waiting); pass all=true to list — a directed request wakes sessions with native push\n", idle)
 		}
-		b.WriteString("message: agentbus_send(to=<name>, body=...) or agentbus_ask(to=<name>, body=...)")
+		b.WriteString("message: agentbus_send(to=<target>, body=...) or agentbus_ask(to=<target>, body=...)")
 		return b.String(), false
 
 	case "agentbus_peers":
@@ -603,7 +677,15 @@ func (r *runner) callTool(params json.RawMessage) (string, bool) {
 		if resp.Skipped > 0 {
 			skipNote = fmt.Sprintf(" (%d in other repos skipped; pass global=true to include)", resp.Skipped)
 		}
-		return fmt.Sprintf("message %s queued for '%s' (%d recipient(s))%s; inspect acceptance with agentbus_receipt", resp.MsgID, str("to"), resp.Recipients, skipNote), false
+		if resp.RelayedVia != "" {
+			return fmt.Sprintf("message %s relayed to @%s via '%s' (relayed_via=%s, relayed_target=%s, %d recipient(s))%s; inspect acceptance with agentbus_receipt",
+				resp.MsgID, resp.RelayedTarget, resp.RelayedVia, resp.RelayedVia, resp.RelayedTarget, resp.Recipients, skipNote), false
+		}
+		target := resp.Peer
+		if target == "" {
+			target = str("to")
+		}
+		return fmt.Sprintf("message %s queued for '%s' (%d recipient(s))%s; inspect acceptance with agentbus_receipt", resp.MsgID, target, resp.Recipients, skipNote), false
 
 	case "agentbus_ask":
 		key, err := r.sessionID()
@@ -620,13 +702,28 @@ func (r *runner) callTool(params json.RawMessage) (string, bool) {
 		if !resp.Ok {
 			return resp.Error, true
 		}
+		target := resp.Peer
+		if target == "" {
+			target = str("to")
+		}
 		if len(resp.Messages) == 0 {
-			if num("wait_seconds", 120) == 0 {
-				return fmt.Sprintf("request %s queued for '%s'; the reply will arrive asynchronously", resp.MsgID, str("to")), false
+			if resp.RelayedVia != "" {
+				if num("wait_seconds", 120) == 0 {
+					return fmt.Sprintf("request %s relayed to @%s via '%s' (relayed_via=%s, relayed_target=%s); the reply will arrive asynchronously",
+						resp.MsgID, resp.RelayedTarget, resp.RelayedVia, resp.RelayedVia, resp.RelayedTarget), false
+				}
+				return fmt.Sprintf("no reply from @%s (relayed_via=%s, relayed_target=%s) before timeout — proceed and re-check later",
+					resp.RelayedTarget, resp.RelayedVia, resp.RelayedTarget), false
 			}
-			return fmt.Sprintf("no reply from '%s' before timeout — proceed and re-check later", str("to")), false
+			if num("wait_seconds", 120) == 0 {
+				return fmt.Sprintf("request %s queued for '%s'; the reply will arrive asynchronously", resp.MsgID, target), false
+			}
+			return fmt.Sprintf("no reply from '%s' before timeout — proceed and re-check later", target), false
 		}
 		m := resp.Messages[0]
+		if resp.RelayedVia != "" {
+			return fmt.Sprintf("reply from %s (relayed_via=%s, relayed_target=%s): %s", m.From, resp.RelayedVia, resp.RelayedTarget, m.Body), false
+		}
 		return "reply from " + m.From + ": " + m.Body, false
 
 	case "agentbus_reply":
@@ -756,10 +853,45 @@ func (r *runner) findSenderForMessage(key, msgID string) string {
 	return ""
 }
 
+func shortSID(id string) string {
+	raw := strings.TrimPrefix(strings.TrimSpace(id), "sid:")
+	if raw == "" {
+		return ""
+	}
+	if len(raw) > 8 {
+		return raw[:8]
+	}
+	return raw
+}
+
+func mcpSessionMatchesSelf(s bus.Session, q bus.SearchQuery) bool {
+	self := s
+	self.Delegates = nil
+	return len(bus.MatchSessions([]bus.Session{self}, q)) > 0
+}
+
+func mcpDelegateMatchesInSession(s bus.Session, d bus.Delegate, q bus.SearchQuery) bool {
+	cand := s
+	cand.Delegates = []bus.Delegate{d}
+	return len(bus.MatchSessions([]bus.Session{cand}, q)) > 0
+}
+
 func writeSessionLine(b *strings.Builder, s bus.Session) {
-	fmt.Fprintf(b, "- %s · %s · %s · %s", s.Name, s.Agent, s.Cwd, activityStr(s))
+	name := s.Name
+	if sid := shortSID(s.ID); sid != "" {
+		name += " (" + sid + ")"
+	}
+	fmt.Fprintf(b, "- %s · %s · %s · %s", name, s.Agent, s.Cwd, activityStr(s))
 	if s.Branch != "" && s.Branch != "HEAD" {
 		fmt.Fprintf(b, "@%s", s.Branch)
+	}
+	if s.Title != "" {
+		fmt.Fprintf(b, " · title=%q", s.Title)
+	} else if s.NativeName != "" && !strings.EqualFold(s.NativeName, s.Name) {
+		fmt.Fprintf(b, " · role=%q", s.NativeName)
+	}
+	if s.ParentID != "" {
+		fmt.Fprintf(b, " · parent=%s", shortSID(s.ParentID))
 	}
 	if s.Status != "" {
 		fmt.Fprintf(b, " · \"%s\"", s.Status)

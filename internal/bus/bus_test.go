@@ -2,7 +2,9 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -1182,5 +1184,514 @@ func TestPendingNativeFastPath(t *testing.T) {
 	pending := b.PendingNative()
 	if len(pending) != 1 || pending[0].Name != "bob" {
 		t.Fatalf("expected bob in pending native, got %+v", pending)
+	}
+}
+
+func TestNamingMax48AndHighFanoutCollisionDisambiguation(t *testing.T) {
+	b, _ := newTestBus()
+
+	// 48-char explicit name is adopted cleanly without truncation to 32.
+	long48 := "aurora-auditor-subagent-worker-name-forty-eight1"
+	if len(long48) != NameMax {
+		t.Fatalf("test fixture length = %d, want %d", len(long48), NameMax)
+	}
+	sLong, renamed, err := b.Register("sid:long0001", long48, "antigravity", "/w", "", 0, "")
+	if err != nil || sLong.Name != long48 || renamed != "" {
+		t.Fatalf("48-char name: err=%v name=%q renamed=%q", err, sLong.Name, renamed)
+	}
+	// Colliding 48-char name stays within NameMax even with suffix.
+	sLong2, renamed2, err := b.RegisterWithMeta("sid:long0002", long48, "antigravity", "/w", "", 0, "", SessionMeta{
+		ParentID: "sid:bb8e1f2c-0000",
+		Depth:    1,
+	})
+	if err != nil {
+		t.Fatalf("colliding 48-char name failed: %v", err)
+	}
+	if len(sLong2.Name) > NameMax || !strings.HasSuffix(sLong2.Name, "-bb8e") || renamed2 != long48 {
+		t.Fatalf("colliding 48-char name = %q (len=%d) renamed=%q", sLong2.Name, len(sLong2.Name), renamed2)
+	}
+
+	// Cross-parent collision disambiguates using parent short-id (<want>-<parent4>),
+	// then self short-id (<want>-<self4>), then 2..99, then random 4-hex.
+	m1, _, err := b.RegisterWithMeta("sid:aaaa0001", "monitor", "antigravity", "/w", "", 0, "", SessionMeta{
+		ParentID: "sid:1111aaaa-0000", Depth: 1,
+	})
+	if err != nil || m1.Name != "monitor" {
+		t.Fatalf("first monitor: %v %q", err, m1.Name)
+	}
+	m2, renamed, err := b.RegisterWithMeta("sid:bbbb0002", "monitor", "antigravity", "/w", "", 0, "", SessionMeta{
+		ParentID: "sid:bb8e1f2c-0000", Depth: 1,
+	})
+	if err != nil || m2.Name != "monitor-bb8e" || renamed != "monitor" {
+		t.Fatalf("second monitor (different parent): err=%v name=%q renamed=%q", err, m2.Name, renamed)
+	}
+	// Third monitor under the same parent bb8e falls back to self4 ("cccc").
+	m3, renamed, err := b.RegisterWithMeta("sid:cccc0003", "monitor", "antigravity", "/w", "", 0, "", SessionMeta{
+		ParentID: "sid:bb8e1f2c-0000", Depth: 1,
+	})
+	if err != nil || m3.Name != "monitor-cccc" || renamed != "monitor" {
+		t.Fatalf("third monitor (same parent, distinct self4): err=%v name=%q renamed=%q", err, m3.Name, renamed)
+	}
+
+	// High-fanout: 110 subagents all requesting "judge" with the same parent & self prefix
+	// must NEVER fail with ErrNameTaken (exercises parent4 -> self4 -> 2..99 -> random 4-hex).
+	seen := map[string]bool{}
+	for i := 0; i < 110; i++ {
+		id := fmt.Sprintf("sid:jjjj-%04d", i)
+		s, _, err := b.RegisterWithMeta(id, "judge", "antigravity", "/w", "", 0, "", SessionMeta{
+			ParentID: "sid:pppp-0000",
+			Depth:    1,
+		})
+		if err != nil {
+			t.Fatalf("judge %d failed: %v", i, err)
+		}
+		if len(s.Name) > NameMax {
+			t.Fatalf("judge %d name exceeds NameMax: %q", i, s.Name)
+		}
+		if seen[s.Name] {
+			t.Fatalf("judge %d duplicate name %q", i, s.Name)
+		}
+		seen[s.Name] = true
+	}
+}
+
+func TestNameStabilityAndSetMetaDeepCopy(t *testing.T) {
+	b, _ := newTestBus()
+
+	s1, _, err := b.RegisterWithMeta("sid:coord-1", "", "antigravity", "/repo", "main", 1, "s1", SessionMeta{
+		Title:      "小说审稿主会话",
+		NativeName: "coordinator",
+		Group:      "Novel Review Swarm",
+		Aliases:    []string{"main-coord"},
+		Delegates: []Delegate{
+			{Name: "aurora-auditor", NativeID: "cd3da4e3-1111", Role: "worker", State: "RUNNING"},
+			{Name: "monitor", NativeID: "ee55ff66-2222", Role: "worker", State: "WAITING"},
+		},
+		HasDelegates: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	origName := s1.Name
+
+	// Mutating returned slice fields must not corrupt internal bus state.
+	s1.Aliases[0] = "mutated"
+	s1.Delegates[0].Name = "mutated"
+
+	// Subsequent RegisterWithMeta with a different Want MUST NOT mutate Name.
+	s2, renamed, err := b.RegisterWithMeta("sid:coord-1", "completely-different-name", "antigravity", "/repo", "dev", 1, "s1", SessionMeta{
+		Title: "更新后的中文标题",
+		Group: "Updated Swarm",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s2.Name != origName || renamed != "" {
+		t.Fatalf("name mutated on re-register: got %q (renamed=%q), want %q", s2.Name, renamed, origName)
+	}
+	if s2.Title != "更新后的中文标题" || s2.Group != "Updated Swarm" || s2.NativeName != "coordinator" {
+		t.Fatalf("metadata refresh failed: %+v", s2)
+	}
+	// Omitting HasDelegates must preserve existing delegates.
+	if len(s2.Delegates) != 2 || s2.Delegates[0].Name != "aurora-auditor" {
+		t.Fatalf("delegates lost or mutated: %+v", s2.Delegates)
+	}
+	if len(s2.Aliases) != 1 || s2.Aliases[0] != "main-coord" {
+		t.Fatalf("aliases lost or mutated: %+v", s2.Aliases)
+	}
+
+	// SetMeta with HasDelegates=true and empty Delegates clears killed workers without changing Name.
+	b.SetMeta("sid:coord-1", SessionMeta{
+		Title:        "Final Title",
+		HasDelegates: true,
+		Delegates:    nil,
+	})
+	who := b.Who()
+	if len(who) != 1 || who[0].Name != origName || who[0].Title != "Final Title" || len(who[0].Delegates) != 0 {
+		t.Fatalf("SetMeta clear delegates mismatch: %+v", who)
+	}
+
+	// Backward compatibility: unmarshaling legacy Session JSON omits new fields cleanly.
+	legacyJSON := `{"id":"sid:old","name":"swift-otter","agent":"claude-code","created_at":1,"last_seen":1}`
+	var legacy Session
+	if err := json.Unmarshal([]byte(legacyJSON), &legacy); err != nil {
+		t.Fatalf("legacy Session unmarshal: %v", err)
+	}
+	if legacy.ID != "sid:old" || legacy.Name != "swift-otter" || legacy.Title != "" || len(legacy.Delegates) != 0 {
+		t.Fatalf("legacy Session mismatch: %+v", legacy)
+	}
+	raw, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, absent := range []string{"title", "native_name", "parent_id", "root_id", "depth", "group", "aliases", "delegates"} {
+		if strings.Contains(string(raw), absent) {
+			t.Fatalf("legacy Session unexpectedly serialized %q: %s", absent, raw)
+		}
+	}
+}
+
+func TestSubagentIdleTTL(t *testing.T) {
+	c := newFakeClock()
+	c.pid[9001] = true // live shared host PID
+	b := New(Options{
+		Now:                    c.Now,
+		PidAlive:               c.alive,
+		TTLSeconds:             6 * 3600,
+		IdleTTLSeconds:         24 * 3600,
+		SubagentIdleTTLSeconds: 1800, // 30m
+		BusyTTLSeconds:         1200,
+	})
+
+	b.Register("sid:root", "root-coord", "antigravity", "/w", "", 9001, "s1")
+	b.RegisterWithMeta("sid:child-depth", "worker-a", "antigravity", "/w", "", 9001, "s1", SessionMeta{Depth: 1})
+	b.RegisterWithMeta("sid:child-parent", "worker-b", "antigravity", "/w", "", 9001, "s1", SessionMeta{ParentID: "sid:root"})
+	b.RegisterWithMeta("sid:child-working", "worker-c", "antigravity", "/w", "", 9001, "s1", SessionMeta{ParentID: "sid:root", Depth: 1})
+
+	b.SetState("sid:root", StateIdle)
+	b.SetState("sid:child-depth", StateIdle)
+	b.SetState("sid:child-parent", StateIdle)
+	b.SetState("sid:child-working", StateWorking)
+
+	// At 29m, all 4 are still present.
+	c.advance(29 * time.Minute)
+	b.SetState("sid:child-working", StateWorking)
+	if len(b.Who()) != 4 {
+		t.Fatalf("expected 4 sessions before 30m, got %+v", b.Who())
+	}
+
+	// At 31m, idle subagents (Depth>0 or ParentID!="") reap; idle root & working subagent survive.
+	c.advance(2 * time.Minute)
+	b.SetState("sid:child-working", StateWorking)
+	who := b.Who()
+	if len(who) != 2 {
+		t.Fatalf("expected root + working subagent after 31m, got %+v", who)
+	}
+	names := []string{who[0].Name, who[1].Name}
+	if names[0] != "root-coord" || names[1] != "worker-c" {
+		t.Fatalf("unexpected survivors: %v", names)
+	}
+
+	// SubagentIdleTTLSeconds=0 disables subagent-specific short TTL (falls back to IdleTTLSeconds).
+	bDisabled := New(Options{
+		Now:                    c.Now,
+		PidAlive:               c.alive,
+		TTLSeconds:             6 * 3600,
+		IdleTTLSeconds:         24 * 3600,
+		SubagentIdleTTLSeconds: 0,
+	})
+	bDisabled.RegisterWithMeta("sid:sub-keep", "sub-keep", "antigravity", "/w", "", 9001, "s1", SessionMeta{ParentID: "sid:root", Depth: 1})
+	bDisabled.SetState("sid:sub-keep", StateIdle)
+	c.advance(2 * time.Hour)
+	if len(bDisabled.Who()) != 1 {
+		t.Fatal("SubagentIdleTTLSeconds=0 must not reap subagent before IdleTTLSeconds")
+	}
+
+	// Env override check in DefaultOptions.
+	t.Setenv("AGENTBUS_SUBAGENT_IDLE_TTL", "900")
+	if got := DefaultOptions().SubagentIdleTTLSeconds; got != 900 {
+		t.Fatalf("DefaultOptions().SubagentIdleTTLSeconds = %d, want 900", got)
+	}
+	t.Setenv("AGENTBUS_SUBAGENT_IDLE_TTL", "0")
+	if got := DefaultOptions().SubagentIdleTTLSeconds; got != 0 {
+		t.Fatalf("DefaultOptions().SubagentIdleTTLSeconds = %d, want 0", got)
+	}
+}
+
+func TestResolveTargetMultiKeyAndCoordinatorRelay(t *testing.T) {
+	b, _ := newTestBus()
+
+	// Coordinator 1 (novel repo, Chinese title, 2 delegates: aurora-auditor and monitor)
+	b.RegisterWithMeta("sid:bb8e1f2c-0001", "swift-otter", "antigravity", "/work/novel", "main", 1, "s1", SessionMeta{
+		Title:   "小说审稿主会话",
+		Group:   "Novel Swarm",
+		Aliases: []string{"novel-lead"},
+		Delegates: []Delegate{
+			{Name: "aurora-auditor", NativeID: "cd3da4e3-9999-0001", Role: "worker", State: "RUNNING"},
+			{Name: "monitor", NativeID: "1111aaaa-9999-0002", Role: "worker", State: "WAITING"},
+		},
+		HasDelegates: true,
+	})
+	b.SetRepo("sid:bb8e1f2c-0001", "/work/novel/.git")
+	b.SetState("sid:bb8e1f2c-0001", StateWorking)
+
+	// Registered live child under Coordinator 1
+	b.RegisterWithMeta("sid:deadbeef-0002", "live-judge", "antigravity", "/work/novel", "main", 1, "s1", SessionMeta{
+		NativeName: "G2 Blind Judge ch092-A",
+		ParentID:   "sid:bb8e1f2c-0001",
+		RootID:     "sid:bb8e1f2c-0001",
+		Depth:      1,
+		Aliases:    []string{"ch092-judge"},
+	})
+	b.SetRepo("sid:deadbeef-0002", "/work/novel/.git")
+	b.SetState("sid:deadbeef-0002", StateIdle)
+
+	// Coordinator 2 (agentbus repo, English title, also has a delegate named "monitor")
+	b.RegisterWithMeta("sid:aa22cc33-0003", "amber-falcon", "claude-code", "/work/agentbus", "feat", 1, "s1", SessionMeta{
+		Title: "AgentBus Identity Upgrade",
+		Delegates: []Delegate{
+			{Name: "monitor", NativeID: "2222bbbb-8888-0003", Role: "worker", State: "WAITING"},
+			{Name: "no-id-worker", Role: "worker", State: "RUNNING"},
+		},
+		HasDelegates: true,
+	})
+	b.SetRepo("sid:aa22cc33-0003", "/work/agentbus/.git")
+	b.SetState("sid:aa22cc33-0003", StateWorking)
+
+	// 1. Hierarchical parent/child: live child by NativeName / Alias / ID prefix -> direct delivery.
+	for _, spec := range []string{
+		"swift-otter/live-judge",
+		"bb8e1f2c/G2 Blind Judge ch092-A",
+		"sid:bb8e1f2c/ch092-judge",
+		"小说审稿主会话/deadbeef",
+	} {
+		res, err := b.ResolveTarget(spec)
+		if err != nil || res.Relayed || res.Session.Name != "live-judge" {
+			t.Fatalf("ResolveTarget(%q) = (%+v, %v), want direct live-judge", spec, res, err)
+		}
+	}
+
+	// 1b. Hierarchical parent/child: unregistered delegate by Name or NativeID prefix -> relay via parent.
+	for _, spec := range []string{
+		"swift-otter/aurora-auditor",
+		"bb8e1f2c/cd3da4e3",
+		"bb8e1f2c/monitor",
+		"aa22cc33/monitor",
+	} {
+		res, err := b.ResolveTarget(spec)
+		if err != nil || !res.Relayed {
+			t.Fatalf("ResolveTarget(%q) = (%+v, %v), want relayed", spec, res, err)
+		}
+		if strings.HasPrefix(spec, "aa22") {
+			if res.Session.Name != "amber-falcon" || res.RelayTarget != "monitor" {
+				t.Fatalf("ResolveTarget(%q) = %+v", spec, res)
+			}
+		} else {
+			if res.Session.Name != "swift-otter" {
+				t.Fatalf("ResolveTarget(%q) expected swift-otter, got %+v", spec, res)
+			}
+		}
+	}
+
+	// 2a. Explicit sid:<q>: live session exact & prefix, plus delegate NativeID relay fallback.
+	if res, err := b.ResolveTarget("sid:bb8e1f2c"); err != nil || res.Relayed || res.Session.Name != "swift-otter" {
+		t.Fatalf("sid live prefix: %+v %v", res, err)
+	}
+	if res, err := b.ResolveTarget("sid:cd3da4e3"); err != nil || !res.Relayed || res.Session.Name != "swift-otter" || res.RelayTarget != "aurora-auditor" {
+		t.Fatalf("sid delegate relay: %+v %v", res, err)
+	}
+
+	// 2b. Explicit title:<q> (UTF-8 Chinese & English substring).
+	if res, err := b.ResolveTarget("title:小说审稿"); err != nil || res.Session.Name != "swift-otter" {
+		t.Fatalf("title Chinese: %+v %v", res, err)
+	}
+	if res, err := b.ResolveTarget("title:identity upgrade"); err != nil || res.Session.Name != "amber-falcon" {
+		t.Fatalf("title English: %+v %v", res, err)
+	}
+
+	// 2c. Explicit repo:<q> (unique working session disambiguates novel repo where swift-otter is working and live-judge is idle!).
+	if res, err := b.ResolveTarget("repo:novel"); err != nil || res.Session.Name != "swift-otter" {
+		t.Fatalf("repo unique working: %+v %v", res, err)
+	}
+	if res, err := b.ResolveTarget("repo:/work/agentbus"); err != nil || res.Session.Name != "amber-falcon" {
+		t.Fatalf("repo abs path: %+v %v", res, err)
+	}
+	// When live-judge is also working, repo:novel becomes ambiguous and lists both sessions.
+	b.SetState("sid:deadbeef-0002", StateWorking)
+	if _, err := b.ResolveTarget("repo:novel"); !errors.Is(err, ErrAmbiguousTarget) || !strings.Contains(err.Error(), "swift-otter") || !strings.Contains(err.Error(), "live-judge") {
+		t.Fatalf("repo ambiguous expected ErrAmbiguousTarget listing both, got %v", err)
+	}
+
+	// 3. Exact live Name.
+	if res, err := b.ResolveTarget("amber-falcon"); err != nil || res.Session.Name != "amber-falcon" {
+		t.Fatalf("exact name: %+v %v", res, err)
+	}
+	// 4. Exact live Alias.
+	if res, err := b.ResolveTarget("novel-lead"); err != nil || res.Session.Name != "swift-otter" {
+		t.Fatalf("exact alias: %+v %v", res, err)
+	}
+	// 5. Raw session ID prefix (>= 4 chars) without sid:.
+	if res, err := b.ResolveTarget("deadbeef"); err != nil || res.Session.Name != "live-judge" {
+		t.Fatalf("raw sid prefix: %+v %v", res, err)
+	}
+	// 6. Live NativeName.
+	if res, err := b.ResolveTarget("G2 Blind Judge ch092-A"); err != nil || res.Session.Name != "live-judge" {
+		t.Fatalf("native name: %+v %v", res, err)
+	}
+	// 7. Unambiguous Title match without prefix.
+	if res, err := b.ResolveTarget("小说审稿"); err != nil || res.Session.Name != "swift-otter" {
+		t.Fatalf("unambiguous title: %+v %v", res, err)
+	}
+	// 8. Unregistered delegate fallback: unique -> relay; ambiguous -> disambiguation with <parent-sid8>/<delegate>.
+	if res, err := b.ResolveTarget("aurora-auditor"); err != nil || !res.Relayed || res.Session.Name != "swift-otter" || res.RelayTarget != "aurora-auditor" {
+		t.Fatalf("unique delegate relay: %+v %v", res, err)
+	}
+	if _, err := b.ResolveTarget("monitor"); !errors.Is(err, ErrAmbiguousTarget) ||
+		!strings.Contains(err.Error(), "bb8e1f2c/monitor") || !strings.Contains(err.Error(), "aa22cc33/monitor") {
+		t.Fatalf("ambiguous delegate expected parent-sid8/delegate hints, got %v", err)
+	}
+
+	// 9. SendDetailed relay delivery: body prefixing, no double-prefix, dedupe separation by RelayTarget, MaxBody cap.
+	m1, n1, dup1, res1, err := b.SendDetailed("amber-falcon", "aurora-auditor", "check chapter 92", KindRequest, "")
+	if err != nil || n1 != 1 || dup1 || res1 == nil || !res1.Relayed {
+		t.Fatalf("SendDetailed relay: m=%+v n=%d dup=%v res=%+v err=%v", m1, n1, dup1, res1, err)
+	}
+	if m1.To != "swift-otter" || m1.RelayTarget != "aurora-auditor" || m1.RelayNativeID != "cd3da4e3-9999-0001" {
+		t.Fatalf("relayed Msg metadata mismatch: %+v", m1)
+	}
+	if m1.Body != "[relay → @aurora-auditor (cd3da4e3)] check chapter 92" {
+		t.Fatalf("relayed body = %q", m1.Body)
+	}
+
+	// Same body relayed to a DIFFERENT delegate on the same coordinator must NOT be deduped.
+	m2, n2, dup2, res2, err := b.SendDetailed("amber-falcon", "bb8e1f2c/monitor", "check chapter 92", KindRequest, "")
+	if err != nil || n2 != 1 || dup2 || res2 == nil || !res2.Relayed || m2.ID == m1.ID {
+		t.Fatalf("second delegate wrongly deduped: m2=%+v n=%d dup=%v err=%v", m2, n2, dup2, err)
+	}
+	if m2.RelayTarget != "monitor" || m2.Body != "[relay → @monitor (1111aaaa)] check chapter 92" {
+		t.Fatalf("second relayed msg mismatch: %+v", m2)
+	}
+
+	// Same body relayed to the SAME delegate IS deduped.
+	_, _, dup3, _, err := b.SendDetailed("amber-falcon", "aurora-auditor", "check chapter 92", KindRequest, "")
+	if err != nil || !dup3 {
+		t.Fatalf("identical relay should be deduped: dup=%v err=%v", dup3, err)
+	}
+
+	// Delegate without NativeID omits (<shortNativeID>).
+	m3, _, _, _, err := b.SendDetailed("swift-otter", "no-id-worker", "ping", KindNotice, "")
+	if err != nil {
+		t.Fatalf("no-id-worker relay: %v", err)
+	}
+	if m3.Body != "[relay → @no-id-worker] ping" {
+		t.Fatalf("no-id-worker body = %q", m3.Body)
+	}
+
+	// Relay body stays within MaxBody even when original body is MaxBody bytes (with UTF-8 boundary safety).
+	bigBody := strings.Repeat("中", MaxBody/3) // 8190 bytes <= MaxBody
+	mBig, _, _, _, err := b.SendDetailed("amber-falcon", "aurora-auditor", bigBody, KindChat, "")
+	if err != nil {
+		t.Fatalf("big relay failed: %v", err)
+	}
+	if len(mBig.Body) > MaxBody || !utf8.ValidString(mBig.Body) || !strings.HasPrefix(mBig.Body, "[relay → @aurora-auditor (cd3da4e3)] ") {
+		t.Fatalf("big relay body invalid: len=%d validUTF8=%v prefix=%q", len(mBig.Body), utf8.ValidString(mBig.Body), Trunc(mBig.Body, 45))
+	}
+
+	// Already-prefixed body is not double-prefixed.
+	mPre, _, _, _, err := b.SendDetailed("amber-falcon", "aurora-auditor", "[relay → @aurora-auditor (cd3da4e3)] already tagged", KindNotice, "")
+	if err != nil || mPre.Body != "[relay → @aurora-auditor (cd3da4e3)] already tagged" {
+		t.Fatalf("already-prefixed relay body = %q err=%v", mPre.Body, err)
+	}
+}
+
+func TestResolveTargetExplicitSelectorsWithSlashesPrecedence(t *testing.T) {
+	b, _ := newTestBus()
+
+	// Decoy sessions whose names match the first segment before '/' so any
+	// misparsing of repo:writing/recabyss or title:foo/bar as parent/child fails loudly.
+	b.Register("sid:decoy-1", "writing", "claude-code", "/tmp/decoy1", "main", 0, "")
+	b.Register("sid:decoy-2", "foo", "claude-code", "/tmp/decoy2", "main", 0, "")
+
+	b.RegisterWithMeta("sid:recabyss-1", "quill-raven", "antigravity", "/home/coder/writing/recabyss", "main", 0, "", SessionMeta{
+		Title: "Fix foo/bar parser edge case",
+	})
+	b.SetRepo("sid:recabyss-1", "/home/coder/writing/recabyss/.git")
+
+	// Explicit repo: with '/' must resolve by repo/cwd, never as parent/child.
+	res, err := b.ResolveTarget("repo:writing/recabyss")
+	if err != nil || res.Relayed || res.Session.Name != "quill-raven" {
+		t.Fatalf("ResolveTarget(repo:writing/recabyss) = (%+v, %v), want quill-raven", res, err)
+	}
+	// Explicit title: with '/' must resolve by title, never as parent/child.
+	res, err = b.ResolveTarget("title:foo/bar")
+	if err != nil || res.Relayed || res.Session.Name != "quill-raven" {
+		t.Fatalf("ResolveTarget(title:foo/bar) = (%+v, %v), want quill-raven", res, err)
+	}
+	// Explicit sid:<parent>/<child> still resolves hierarchically.
+	b.SetMeta("sid:recabyss-1", SessionMeta{
+		Delegates:    []Delegate{{Name: "reviewer", NativeID: "aaaa9999"}},
+		HasDelegates: true,
+	})
+	res, err = b.ResolveTarget("sid:recabyss/reviewer")
+	if err != nil || !res.Relayed || res.Session.Name != "quill-raven" || res.RelayTarget != "reviewer" {
+		t.Fatalf("ResolveTarget(sid:recabyss/reviewer) = (%+v, %v), want relay via quill-raven", res, err)
+	}
+}
+
+func TestResolveTargetMultipleNativeNameDisambiguation(t *testing.T) {
+	b, _ := newTestBus()
+	b.RegisterWithMeta("sid:1111aaaa-0001", "judge", "antigravity", "/w", "", 0, "", SessionMeta{
+		NativeName: "judge", ParentID: "sid:bb8e1f2c-0000", Depth: 1,
+	})
+	b.RegisterWithMeta("sid:2222bbbb-0002", "judge", "antigravity", "/w", "", 0, "", SessionMeta{
+		NativeName: "judge", ParentID: "sid:aa22cc33-0000", Depth: 1,
+	})
+	// Exact Name "judge" resolves to first session directly; test NativeName collision with distinct Bus Names.
+	b.RegisterWithMeta("sid:3333cccc-0003", "alpha-reviewer", "antigravity", "/w", "", 0, "", SessionMeta{
+		NativeName: "Blind Judge", ParentID: "sid:bb8e1f2c-0000", Depth: 1,
+	})
+	b.RegisterWithMeta("sid:4444dddd-0004", "beta-reviewer", "antigravity", "/w", "", 0, "", SessionMeta{
+		NativeName: "Blind Judge", ParentID: "sid:aa22cc33-0000", Depth: 1,
+	})
+	_, err := b.ResolveTarget("Blind Judge")
+	if !errors.Is(err, ErrAmbiguousTarget) ||
+		!strings.Contains(err.Error(), "bb8e1f2c/Blind Judge") ||
+		!strings.Contains(err.Error(), "aa22cc33/Blind Judge") {
+		t.Fatalf("expected parent-sid8/native_name disambiguation, got %v", err)
+	}
+}
+
+func TestMatchSessions(t *testing.T) {
+	sessions := []Session{
+		{
+			ID: "sid:bb8e1f2c-1111", Name: "swift-otter", Agent: "antigravity",
+			Cwd: "/home/coder/novel", Repo: "/home/coder/novel/.git", Branch: "main",
+			Title: "小说审稿", Group: "Novel Swarm",
+			Delegates: []Delegate{
+				{Name: "aurora-auditor", NativeID: "cd3da4e3-9999", Role: "worker", State: "RUNNING"},
+			},
+		},
+		{
+			ID: "sid:aa22cc33-2222", Name: "amber-falcon", Agent: "claude-code",
+			Cwd: "/home/coder/agentbus", Repo: "/home/coder/agentbus/.git", Branch: "feat/id",
+			Title: "Identity Upgrade", NativeName: "core-bus",
+		},
+	}
+
+	if got := MatchSessions(sessions, SearchQuery{}); len(got) != 2 {
+		t.Fatalf("empty query = %d, want 2", len(got))
+	}
+	// SID matches coordinator delegate NativeID too.
+	if got := MatchSessions(sessions, SearchQuery{SID: "cd3da4e3"}); len(got) != 1 || got[0].Name != "swift-otter" {
+		t.Fatalf("SID delegate query = %+v", got)
+	}
+	if got := MatchSessions(sessions, SearchQuery{SID: "sid:aa22"}); len(got) != 1 || got[0].Name != "amber-falcon" {
+		t.Fatalf("SID prefixed query = %+v", got)
+	}
+	// Repo matches basename, repo dir, or cwd.
+	if got := MatchSessions(sessions, SearchQuery{Repo: "agentbus"}); len(got) != 1 || got[0].Name != "amber-falcon" {
+		t.Fatalf("Repo basename query = %+v", got)
+	}
+	// Title matches both Title and Group.
+	if got := MatchSessions(sessions, SearchQuery{Title: "Novel Swarm"}); len(got) != 1 || got[0].Name != "swift-otter" {
+		t.Fatalf("Title group query = %+v", got)
+	}
+	if got := MatchSessions(sessions, SearchQuery{Title: "小说"}); len(got) != 1 || got[0].Name != "swift-otter" {
+		t.Fatalf("Title Chinese query = %+v", got)
+	}
+	// Agent filter.
+	if got := MatchSessions(sessions, SearchQuery{Agent: "claude"}); len(got) != 1 || got[0].Name != "amber-falcon" {
+		t.Fatalf("Agent query = %+v", got)
+	}
+	// Free-text Query across identity fields & delegates (including multi-token).
+	if got := MatchSessions(sessions, SearchQuery{Query: "aurora-auditor"}); len(got) != 1 || got[0].Name != "swift-otter" {
+		t.Fatalf("Free-text delegate query = %+v", got)
+	}
+	if got := MatchSessions(sessions, SearchQuery{Query: "claude core-bus"}); len(got) != 1 || got[0].Name != "amber-falcon" {
+		t.Fatalf("Free-text multi-token query = %+v", got)
+	}
+	// Combined AND filters.
+	if got := MatchSessions(sessions, SearchQuery{Agent: "antigravity", Repo: "agentbus"}); len(got) != 0 {
+		t.Fatalf("mismatched AND query = %+v, want 0", got)
 	}
 }

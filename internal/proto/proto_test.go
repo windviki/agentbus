@@ -16,23 +16,35 @@ func TestRequestRoundTripAndOmitEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := string(raw)
-	for _, absent := range []string{"repo", "global", "path", "max_idle_sec"} {
+	for _, absent := range []string{
+		"repo", "global", "path", "max_idle_sec",
+		"title", "native_name", "parent_id", "root_id", "depth", "group", "delegates", "has_delegates",
+	} {
 		if strings.Contains(s, absent) {
 			t.Fatalf("minimal request unexpectedly serialized %q: %s", absent, s)
 		}
 	}
 
-	// New v0.4 fields round-trip cleanly.
+	// New fields round-trip cleanly.
 	full := Request{
-		Op:         "send",
-		ID:         "sid:1",
-		To:         "all",
-		Body:       "hello",
-		Kind:       bus.KindNotice,
-		Repo:       "/home/coder/proj/.git",
-		Global:     true,
-		Path:       "/home/coder/proj/main.go",
-		MaxIdleSec: 3600,
+		Op:           "register",
+		ID:           "sid:1",
+		To:           "all",
+		Body:         "hello",
+		Kind:         bus.KindNotice,
+		Repo:         "/home/coder/proj/.git",
+		Global:       true,
+		Path:         "/home/coder/proj/main.go",
+		MaxIdleSec:   3600,
+		Title:        "小说审稿",
+		NativeName:   "aurora-auditor",
+		ParentID:     "sid:root-1",
+		RootID:       "sid:root-1",
+		Depth:        1,
+		Group:        "Swarm Alpha",
+		Aliases:      []string{"auditor"},
+		Delegates:    []Delegate{{Name: "worker-1", NativeID: "aaaa1111", Role: "worker", State: "RUNNING"}},
+		HasDelegates: true,
 	}
 	data, err := json.Marshal(full)
 	if err != nil {
@@ -44,6 +56,17 @@ func TestRequestRoundTripAndOmitEmpty(t *testing.T) {
 	}
 	if decoded.Repo != full.Repo || decoded.Global != full.Global || decoded.Path != full.Path || decoded.MaxIdleSec != full.MaxIdleSec {
 		t.Fatalf("round-trip mismatch: got %+v, want %+v", decoded, full)
+	}
+	if decoded.Title != full.Title || decoded.NativeName != full.NativeName || decoded.ParentID != full.ParentID ||
+		decoded.RootID != full.RootID || decoded.Depth != full.Depth || decoded.Group != full.Group ||
+		!decoded.HasDelegates || len(decoded.Delegates) != 1 || decoded.Delegates[0].NativeID != "aaaa1111" {
+		t.Fatalf("metadata round-trip mismatch: got %+v", decoded)
+	}
+	if !decoded.HasMeta() {
+		t.Fatal("decoded.HasMeta() = false, want true")
+	}
+	if (&Request{Op: "poll", ID: "sid:1"}).HasMeta() {
+		t.Fatal("plain poll HasMeta() = true, want false")
 	}
 
 	// Legacy JSON payload without new fields still unmarshals with zero defaults.
@@ -65,19 +88,22 @@ func TestResponseRoundTripAndOmitEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := string(raw)
-	for _, absent := range []string{"pruned", "skipped", "overlaps"} {
+	for _, absent := range []string{"pruned", "skipped", "overlaps", "relayed_via", "relayed_target", "relayed_native_id"} {
 		if strings.Contains(s, absent) {
 			t.Fatalf("minimal response unexpectedly serialized %q: %s", absent, s)
 		}
 	}
 
-	// Full response with v0.4 fields round-trips cleanly.
+	// Full response with relay & v0.4 fields round-trips cleanly.
 	full := Response{
-		Ok:         true,
-		MsgID:      "m1",
-		Recipients: 2,
-		Skipped:    3,
-		Pruned:     15,
+		Ok:              true,
+		MsgID:           "m1",
+		Recipients:      2,
+		Skipped:         3,
+		Pruned:          15,
+		RelayedVia:      "swift-otter",
+		RelayedTarget:   "aurora-auditor",
+		RelayedNativeID: "cd3da4e3-1111",
 		Overlaps: []FileOverlap{
 			{Session: "alice", Agent: "antigravity", Path: "/work/app.go", AgeSec: 42},
 		},
@@ -90,7 +116,8 @@ func TestResponseRoundTripAndOmitEmpty(t *testing.T) {
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if decoded.Pruned != 15 || decoded.Skipped != 3 || len(decoded.Overlaps) != 1 {
+	if decoded.Pruned != 15 || decoded.Skipped != 3 || len(decoded.Overlaps) != 1 ||
+		decoded.RelayedVia != "swift-otter" || decoded.RelayedTarget != "aurora-auditor" || decoded.RelayedNativeID != "cd3da4e3-1111" {
 		t.Fatalf("round-trip mismatch: %+v", decoded)
 	}
 	got := decoded.Overlaps[0]

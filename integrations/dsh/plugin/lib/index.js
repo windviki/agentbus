@@ -202,15 +202,90 @@ function runCli(args, agent, { input, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   })
 }
 
-/** Run one hook event for an agent; returns the parsed hook JSON (or null). */
-async function runHook(agent, event, { state = '', waitMs = 0 } = {}) {
-  const payload = JSON.stringify({
+function firstNonEmptyString(...values) {
+  for (const value of values) {
+    if (typeof value === 'string') {
+      const trimmed = value.trim()
+      if (trimmed) return trimmed
+    }
+  }
+  return ''
+}
+
+function sessionMetadata(agent, ctx) {
+  try {
+    const session = agent?.session
+    const header = session?.header
+    const scope = ctx ?? agent?.ctx
+
+    let serviceTitle = ''
+    try {
+      const snap = scope?.sessionTitle?.get?.(session)
+      if (typeof snap?.title === 'string') serviceTitle = snap.title
+    } catch {
+      /* ignore: sessionTitle service may be absent or session may be disposed */
+    }
+
+    let projTitle = ''
+    let subagentLabel = ''
+    try {
+      const proj = scope?.sessionProjections?.getProjections?.(session, ['title', 'subagent'])?.values
+      if (typeof proj?.title === 'string') projTitle = proj.title
+      if (typeof proj?.subagent?.label === 'string') subagentLabel = proj.subagent.label
+    } catch {
+      /* ignore: sessionProjections service may be absent */
+    }
+
+    const title = firstNonEmptyString(
+      serviceTitle,
+      projTitle,
+      session?.title,
+      header?.title,
+    )
+    const parentSessionId = firstNonEmptyString(
+      header?.parentSession,
+      header?.parentSessionId,
+      header?.parentId,
+      session?.parentSession,
+      session?.parentSessionId,
+      session?.parentId,
+    )
+    const isSubagent = Boolean(parentSessionId || header?.origin === 'subagent')
+    const presetName = isSubagent && header?.agentPreset && header.agentPreset !== 'default'
+      ? header.agentPreset
+      : ''
+    const agentName = firstNonEmptyString(
+      agent?.name,
+      subagentLabel,
+      session?.name,
+      header?.agentName,
+      presetName,
+    )
+
+    const meta = {}
+    if (title) meta.title = title
+    if (agentName) meta.agent_name = agentName
+    if (parentSessionId) meta.parent_session_id = parentSessionId
+    return meta
+  } catch {
+    return {}
+  }
+}
+
+export function buildHookPayload(agent, event, { state = '', waitMs = 0, ctx = null } = {}) {
+  return {
     hook_event_name: event,
     session_id: String(agent?.session?.id ?? ''),
     cwd: agent?.session?.header?.cwd ?? '',
     agentbus_state: state,
     wait_ms: waitMs,
-  })
+    ...sessionMetadata(agent, ctx),
+  }
+}
+
+/** Run one hook event for an agent; returns the parsed hook JSON (or null). */
+async function runHook(agent, event, { state = '', waitMs = 0, ctx = null } = {}) {
+  const payload = JSON.stringify(buildHookPayload(agent, event, { state, waitMs, ctx }))
   const { stdout } = await runCli(['hook'], agent, {
     input: payload,
     timeoutMs: event === 'SessionStart' ? 15000 : (waitMs > 0 ? waitMs + 5000 : DEFAULT_TIMEOUT_MS),
@@ -284,7 +359,7 @@ export function apply(ctx) {
   ctx.on('agent/created', async ({ agent }) => {
     liveAgents.add(agent)
     try {
-      const output = await serial(agent, () => runHook(agent, 'SessionStart'))
+      const output = await serial(agent, () => runHook(agent, 'SessionStart', { ctx }))
       const text = additionalContextOf(output)
       if (text) agent.inject(relayMessage(text, 'instructions'))
     } catch {
@@ -298,7 +373,7 @@ export function apply(ctx) {
     const decision = await next()
     if (decision?.kind !== 'enter') return decision
     try {
-      const output = await serial(agent, () => runHook(agent, 'UserPromptSubmit'))
+      const output = await serial(agent, () => runHook(agent, 'UserPromptSubmit', { ctx }))
       const text = additionalContextOf(output)
       if (text) {
         return { ...decision, messages: [...decision.messages, relayMessage(text)] }
@@ -315,7 +390,7 @@ export function apply(ctx) {
     const agent = exec?.agent
     if (!agent) return decision
     try {
-      const output = await serial(agent, () => runHook(agent, 'PostToolUse'))
+      const output = await serial(agent, () => runHook(agent, 'PostToolUse', { ctx }))
       const text = additionalContextOf(output)
       if (text) {
         const extra = Array.isArray(decision?.additionalContexts) ? decision.additionalContexts : []
@@ -330,7 +405,7 @@ export function apply(ctx) {
   // 4) Stop equivalent: an urgent message or a direct request keeps the turn alive.
   ctx.on('agent/turn-stopping', async ({ agent }) => {
     try {
-      const output = await serial(agent, () => runHook(agent, 'Stop'))
+      const output = await serial(agent, () => runHook(agent, 'Stop', { ctx }))
       if (output?.decision === 'block' && typeof output.reason === 'string' && output.reason) {
         agent.steer(relayMessage(output.reason))
       }
@@ -350,7 +425,7 @@ export function apply(ctx) {
     void (async () => {
       while (!stopped && liveAgents.has(agent)) {
         const state = agent.status === 'idle' ? 'idle' : 'working'
-        const output = await runHook(agent, 'Watch', { state, waitMs: WATCH_WAIT_MS })
+        const output = await runHook(agent, 'Watch', { state, waitMs: WATCH_WAIT_MS, ctx })
         if (output?.decision !== 'block' || typeof output.reason !== 'string' || !output.reason) continue
         try {
           agent.steer(relayMessage(output.reason, state === 'idle' ? 'wake' : 'push'))

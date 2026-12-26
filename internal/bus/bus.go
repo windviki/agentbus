@@ -21,20 +21,22 @@ import (
 )
 
 var (
-	ErrUnknownSession = errors.New("unknown session")
-	ErrNameTaken      = errors.New("name taken")
-	ErrRateLimited    = errors.New("rate limited")
-	ErrBadInput       = errors.New("bad input")
-	ErrNotUnread      = errors.New("message is not unread")
+	ErrUnknownSession  = errors.New("unknown session")
+	ErrAmbiguousTarget = errors.New("ambiguous target")
+	ErrNameTaken       = errors.New("name taken")
+	ErrRateLimited     = errors.New("rate limited")
+	ErrBadInput        = errors.New("bad input")
+	ErrNotUnread       = errors.New("message is not unread")
 )
 
 const (
 	MaxBody      = 8192
 	MaxStatus    = 200
+	MaxTitle     = 512
 	InboxCap     = 200
 	MineCap      = 5
 	RecentCap    = 300
-	NameMax      = 32
+	NameMax      = 48
 	dupWindowS   = 60
 	claimTTL     = 30
 	fileTouchTTL = 10 * 60
@@ -80,10 +82,12 @@ type Msg struct {
 	// Recipients is how many inboxes the message reached (1 for a direct
 	// message or the human side, N for a broadcast). The dashboard uses it to
 	// show the difference between a broadcast and a one-to-one message.
-	Recipients int          `json:"recipients,omitempty"`
-	Body       string       `json:"body"`
-	Ts         int64        `json:"ts"`
-	Context    *WorkContext `json:"context,omitempty"`
+	Recipients    int          `json:"recipients,omitempty"`
+	Body          string       `json:"body"`
+	Ts            int64        `json:"ts"`
+	Context       *WorkContext `json:"context,omitempty"`
+	RelayTarget   string       `json:"relayTarget,omitempty"`
+	RelayNativeID string       `json:"relayNativeId,omitempty"`
 }
 
 // Message kinds — they drive delivery behaviour (see docs/design.md "delivery
@@ -158,20 +162,71 @@ const (
 	StateIdle    = "idle"
 )
 
+// Delegate describes an unregistered child or swarm worker managed by a
+// coordinator session, enabling discovery and coordinator-relayed delivery.
+type Delegate struct {
+	Name     string `json:"name"`
+	NativeID string `json:"native_id,omitempty"`
+	Role     string `json:"role,omitempty"`
+	State    string `json:"state,omitempty"`
+}
+
+// SessionMeta carries optional native identity, hierarchy, and delegate
+// metadata applied during RegisterWithMeta or SetMeta. Updating metadata
+// never mutates a registered session's canonical bus Name.
+type SessionMeta struct {
+	Title        string
+	NativeName   string
+	ParentID     string
+	RootID       string
+	Group        string
+	Depth        int
+	Aliases      []string
+	Delegates    []Delegate
+	HasDelegates bool
+}
+
+// ResolveResult describes how a target address resolved on the bus. When
+// Relayed is true, Session is the coordinator receiving the message on behalf
+// of the unregistered worker named by RelayTarget / RelayNativeID.
+type ResolveResult struct {
+	Session       *Session
+	Relayed       bool
+	RelayTarget   string
+	RelayNativeID string
+}
+
+// SearchQuery filters sessions across identity fields and coordinator delegates.
+type SearchQuery struct {
+	Query string
+	SID   string
+	Repo  string
+	Title string
+	Agent string
+}
+
 // Session is one agent session on the bus. ID is a stable client-side key
 // ("sid:<uuid>" from a hook session id, or "pid:<pid>:<start>"); Name is the
 // short human/agent-facing handle messages are addressed to.
 type Session struct {
-	ID       string    `json:"id"`
-	Name     string    `json:"name"`
-	Agent    string    `json:"agent,omitempty"`
-	Cwd      string    `json:"cwd,omitempty"`
-	Repo     string    `json:"repo,omitempty"` // git common dir (groups worktrees)
-	Branch   string    `json:"branch,omitempty"`
-	Pid      int       `json:"pid,omitempty"`
-	PidStart string    `json:"pid_start,omitempty"`
-	Status   string    `json:"status,omitempty"`
-	Delivery *Delivery `json:"delivery,omitempty"`
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	Agent      string     `json:"agent,omitempty"`
+	Cwd        string     `json:"cwd,omitempty"`
+	Repo       string     `json:"repo,omitempty"` // git common dir (groups worktrees)
+	Branch     string     `json:"branch,omitempty"`
+	Pid        int        `json:"pid,omitempty"`
+	PidStart   string     `json:"pid_start,omitempty"`
+	Status     string     `json:"status,omitempty"`
+	Title      string     `json:"title,omitempty"`
+	NativeName string     `json:"native_name,omitempty"`
+	ParentID   string     `json:"parent_id,omitempty"`
+	RootID     string     `json:"root_id,omitempty"`
+	Depth      int        `json:"depth,omitempty"`
+	Group      string     `json:"group,omitempty"`
+	Aliases    []string   `json:"aliases,omitempty"`
+	Delegates  []Delegate `json:"delegates,omitempty"`
+	Delivery   *Delivery  `json:"delivery,omitempty"`
 	// State is the activity state last asserted by the harness ("working" or
 	// "idle"); StateAt is when it entered that state (unchanged by repeated
 	// assertions of the same state, so it means "since").
@@ -200,13 +255,14 @@ type fileTouch struct {
 
 // Options tunes bus behaviour (injected by tests).
 type Options struct {
-	Now            func() time.Time
-	PidAlive       func(pid int, start string) bool
-	TTLSeconds     int64 // sessions without a pid expire after this idle time
-	IdleTTLSeconds int64 // StateIdle sessions expire after this idle time even when pid is alive (0 disables)
-	MsgTTLSeconds  int64
-	TombTTLSeconds int64 // freed names stay reserved this long
-	RatePerMinute  int
+	Now                    func() time.Time
+	PidAlive               func(pid int, start string) bool
+	TTLSeconds             int64 // sessions without a pid expire after this idle time
+	IdleTTLSeconds         int64 // StateIdle sessions expire after this idle time even when pid is alive (0 disables)
+	SubagentIdleTTLSeconds int64 // StateIdle subagent sessions (Depth > 0 || ParentID != "") expire after this idle time (0 disables)
+	MsgTTLSeconds          int64
+	TombTTLSeconds         int64 // freed names stay reserved this long
+	RatePerMinute          int
 	// BusyTTLSeconds bounds how long a "working" assertion stays credible
 	// without any further hook/activity (checked against LastSeen). A crashed
 	// or killed turn must not look like parallel work forever.
@@ -236,16 +292,17 @@ func envInt64(name string, def int64, allowZero bool) int64 {
 
 func DefaultOptions() Options {
 	return Options{
-		Now:                  time.Now,
-		PidAlive:             procinfo.Alive,
-		TTLSeconds:           6 * 3600,
-		IdleTTLSeconds:       envInt64("AGENTBUS_IDLE_TTL", 24*3600, true),
-		MsgTTLSeconds:        6 * 3600,
-		TombTTLSeconds:       3600,
-		RatePerMinute:        20,
-		BusyTTLSeconds:       envInt64("AGENTBUS_BUSY_TTL", 1200, false),
-		UnknownActiveSeconds: 10 * 60,
-		ReapInterval:         5 * time.Second,
+		Now:                    time.Now,
+		PidAlive:               procinfo.Alive,
+		TTLSeconds:             6 * 3600,
+		IdleTTLSeconds:         envInt64("AGENTBUS_IDLE_TTL", 24*3600, true),
+		SubagentIdleTTLSeconds: envInt64("AGENTBUS_SUBAGENT_IDLE_TTL", 1800, true),
+		MsgTTLSeconds:          6 * 3600,
+		TombTTLSeconds:         3600,
+		RatePerMinute:          20,
+		BusyTTLSeconds:         envInt64("AGENTBUS_BUSY_TTL", 1200, false),
+		UnknownActiveSeconds:   10 * 60,
+		ReapInterval:           5 * time.Second,
 	}
 }
 
@@ -346,6 +403,16 @@ func cloneSession(s *Session) *Session {
 		d := *s.Delivery
 		cp.Delivery = &d
 	}
+	if len(s.Aliases) > 0 {
+		cp.Aliases = append([]string(nil), s.Aliases...)
+	} else {
+		cp.Aliases = nil
+	}
+	if len(s.Delegates) > 0 {
+		cp.Delegates = append([]Delegate(nil), s.Delegates...)
+	} else {
+		cp.Delegates = nil
+	}
 	return &cp
 }
 
@@ -355,6 +422,14 @@ func (b *Bus) now() int64 { return b.opt.Now().Unix() }
 // want may be empty (auto name). The second return value is the originally
 // requested name when a collision forced a rename.
 func (b *Bus) Register(id, want, agent, cwd, branch string, pid int, pidStart string) (*Session, string, error) {
+	return b.RegisterWithMeta(id, want, agent, cwd, branch, pid, pidStart, SessionMeta{})
+}
+
+// RegisterWithMeta creates a session or refreshes an existing one (idempotent
+// by ID) while applying native session metadata. On first registration,
+// meta.ParentID (or meta.RootID) enables parent-aware name collision
+// disambiguation. Once registered, a session's canonical Name is immutable.
+func (b *Bus) RegisterWithMeta(id, want, agent, cwd, branch string, pid int, pidStart string, meta SessionMeta) (*Session, string, error) {
 	if id == "" {
 		return nil, "", fmt.Errorf("%w: empty session id", ErrBadInput)
 	}
@@ -375,9 +450,14 @@ func (b *Bus) Register(id, want, agent, cwd, branch string, pid int, pidStart st
 		if pid != 0 {
 			s.Pid, s.PidStart = pid, pidStart
 		}
+		b.applyMetaLocked(s, meta)
 		return cloneSession(s), "", nil
 	}
-	name, renamed, err := b.pickNameLocked(want)
+	parentForName := meta.ParentID
+	if strings.TrimSpace(parentForName) == "" {
+		parentForName = meta.RootID
+	}
+	name, renamed, err := b.pickNameLocked(want, id, parentForName)
 	if err != nil {
 		return nil, "", err
 	}
@@ -386,9 +466,83 @@ func (b *Bus) Register(id, want, agent, cwd, branch string, pid int, pidStart st
 		ID: id, Name: name, Agent: agent, Cwd: cwd, Branch: branch,
 		Pid: pid, PidStart: pidStart, CreatedAt: n, LastSeen: n,
 	}
+	b.applyMetaLocked(s, meta)
 	b.sess[id] = s
 	b.byName[name] = s
 	return cloneSession(s), renamed, nil
+}
+
+// SetMeta refreshes native identity, hierarchy, and delegate metadata for an
+// existing session without ever mutating its canonical bus Name.
+func (b *Bus) SetMeta(id string, meta SessionMeta) {
+	if id == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if s := b.sess[id]; s != nil {
+		b.applyMetaLocked(s, meta)
+	}
+}
+
+func (b *Bus) applyMetaLocked(s *Session, meta SessionMeta) {
+	if v := strings.TrimSpace(meta.Title); v != "" {
+		s.Title = Trunc(v, MaxTitle)
+	}
+	if v := strings.TrimSpace(meta.NativeName); v != "" {
+		s.NativeName = Trunc(v, 256)
+	}
+	if v := strings.TrimSpace(meta.ParentID); v != "" {
+		s.ParentID = v
+	}
+	if v := strings.TrimSpace(meta.RootID); v != "" {
+		s.RootID = v
+	}
+	if v := strings.TrimSpace(meta.Group); v != "" {
+		s.Group = Trunc(v, 256)
+	}
+	if meta.Depth > 0 {
+		s.Depth = meta.Depth
+	}
+	if len(meta.Aliases) > 0 {
+		seen := make(map[string]bool, len(s.Aliases)+len(meta.Aliases))
+		for _, a := range s.Aliases {
+			seen[strings.ToLower(a)] = true
+		}
+		for _, raw := range meta.Aliases {
+			a := strings.TrimSpace(raw)
+			if a == "" || strings.EqualFold(a, s.Name) {
+				continue
+			}
+			k := strings.ToLower(a)
+			if !seen[k] {
+				seen[k] = true
+				s.Aliases = append(s.Aliases, a)
+			}
+		}
+	}
+	if meta.HasDelegates || len(meta.Delegates) > 0 {
+		if len(meta.Delegates) == 0 {
+			s.Delegates = nil
+		} else {
+			cp := make([]Delegate, 0, len(meta.Delegates))
+			for _, d := range meta.Delegates {
+				d.Name = strings.TrimSpace(d.Name)
+				if d.Name == "" {
+					continue
+				}
+				d.NativeID = strings.TrimSpace(d.NativeID)
+				d.Role = strings.TrimSpace(d.Role)
+				d.State = strings.TrimSpace(d.State)
+				cp = append(cp, d)
+			}
+			if len(cp) == 0 {
+				s.Delegates = nil
+			} else {
+				s.Delegates = cp
+			}
+		}
+	}
 }
 
 // SetRepo records the repo identity (git common dir) for workspace-aware
@@ -494,14 +648,32 @@ func (b *Bus) Announce(id, status string) (*Session, error) {
 	return cloneSession(s), nil
 }
 
+// ResolveTarget resolves a target string (hierarchical parent/child, explicit
+// sid:/title:/repo: selector, name, alias, raw session ID, native name, title,
+// or unregistered coordinator delegate) to a live session (directly or via
+// coordinator relay).
+func (b *Bus) ResolveTarget(to string) (ResolveResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.reapLocked(false)
+	return b.resolveTargetLocked(to)
+}
+
 // Send routes one message. to = "all" broadcasts to every live session except
 // the sender. kind selects the delivery class (chat/request/reply/notice/
 // urgent); replyTo correlates a reply with the message it answers. Returns
 // the message, recipient count, and whether it was dropped as a duplicate of
 // a recent identical send.
 func (b *Bus) Send(from, to, body, kind, replyTo string) (Msg, int, bool, error) {
-	m, n, _, dup, err := b.SendScoped(from, to, body, kind, replyTo, "", true)
+	m, n, dup, _, err := b.SendDetailed(from, to, body, kind, replyTo)
 	return m, n, dup, err
+}
+
+// SendDetailed routes one message and additionally returns target resolution
+// metadata (including coordinator relay details for unregistered workers).
+func (b *Bus) SendDetailed(from, to, body, kind, replyTo string) (Msg, int, bool, *ResolveResult, error) {
+	m, n, _, dup, res, err := b.sendCore(from, to, body, kind, replyTo, "", true)
+	return m, n, dup, res, err
 }
 
 // SendScoped routes one message with optional repository-scoped broadcasting.
@@ -510,46 +682,59 @@ func (b *Bus) Send(from, to, body, kind, replyTo string) (Msg, int, bool, error)
 // of skipped cross-repo peers is returned. If global == true or no repo scope
 // applies, broadcasts reach all live peers.
 func (b *Bus) SendScoped(from, to, body, kind, replyTo, repo string, global bool) (Msg, int, int, bool, error) {
+	m, n, skipped, dup, _, err := b.sendCore(from, to, body, kind, replyTo, repo, global)
+	return m, n, skipped, dup, err
+}
+
+// SendScopedDetailed combines SendScoped's repository-scoped broadcast support
+// with SendDetailed's target resolution and relay metadata.
+func (b *Bus) SendScopedDetailed(from, to, body, kind, replyTo, repo string, global bool) (Msg, int, int, bool, *ResolveResult, error) {
+	return b.sendCore(from, to, body, kind, replyTo, repo, global)
+}
+
+func (b *Bus) sendCore(from, to, body, kind, replyTo, repo string, global bool) (Msg, int, int, bool, *ResolveResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.reapLocked(false)
 
-	body = strings.TrimSpace(body)
-	if body == "" || len(body) > MaxBody {
-		return Msg{}, 0, 0, false, fmt.Errorf("%w: body must be 1..%d bytes", ErrBadInput, MaxBody)
+	rawBody := strings.TrimSpace(body)
+	if rawBody == "" || len(rawBody) > MaxBody {
+		return Msg{}, 0, 0, false, nil, fmt.Errorf("%w: body must be 1..%d bytes", ErrBadInput, MaxBody)
 	}
 	from = NormName(from)
 	if from == "" {
-		return Msg{}, 0, 0, false, fmt.Errorf("%w: empty sender", ErrBadInput)
+		return Msg{}, 0, 0, false, nil, fmt.Errorf("%w: empty sender", ErrBadInput)
 	}
 	kind = strings.ToLower(strings.TrimSpace(kind))
 	if kind == "" {
 		kind = KindChat
 	}
 	if !ValidKind(kind) {
-		return Msg{}, 0, 0, false, fmt.Errorf("%w: kind must be chat|request|reply|notice|urgent", ErrBadInput)
+		return Msg{}, 0, 0, false, nil, fmt.Errorf("%w: kind must be chat|request|reply|notice|urgent", ErrBadInput)
 	}
 	now := b.now()
 	if !b.allowRateLocked(from, now) {
-		return Msg{}, 0, 0, false, fmt.Errorf("%w: over %d msgs/min from %q — pause and summarize", ErrRateLimited, b.opt.RatePerMinute, from)
+		return Msg{}, 0, 0, false, nil, fmt.Errorf("%w: over %d msgs/min from %q — pause and summarize", ErrRateLimited, b.opt.RatePerMinute, from)
 	}
-	to = strings.ToLower(strings.TrimSpace(to))
-	broadcast := to == "" || to == "all" || to == "#all"
-	dest := to
+
+	trimmedTo := strings.TrimSpace(to)
+	lowerTo := strings.ToLower(trimmedTo)
+	broadcast := lowerTo == "" || lowerTo == "all" || lowerTo == "#all"
+	human := lowerTo == "user" || lowerTo == "user-web"
+
+	dest := lowerTo
 	if broadcast {
 		dest = "all"
 	}
-	// "user" is the human side of the bus: there is no session process to
-	// deliver to, but the message belongs in the global log/dashboard so a
-	// human can read it. This makes `agentbus reply` work for human messages
-	// (for example an urgent interrupt sent from the CLI/dashboard).
-	human := dest == "user" || dest == "user-web"
-	m := Msg{ID: b.nextIDLocked(), ReplyTo: replyTo, From: from, To: dest, Kind: kind, Body: body, Ts: now}
-	sender := b.byName[from]
-	if sender != nil {
-		m.Context = &WorkContext{Cwd: sender.Cwd, Repo: sender.Repo, Branch: sender.Branch, Status: sender.Status}
-	}
 
+	var resolved *ResolveResult
+	var targets []*Session
+	skipped := 0
+	finalBody := rawBody
+	relayTarget := ""
+	relayNativeID := ""
+
+	sender := b.byName[from]
 	scopeRepo := ""
 	if broadcast && !global {
 		scopeRepo = strings.TrimSpace(repo)
@@ -558,17 +743,6 @@ func (b *Bus) SendScoped(from, to, body, kind, replyTo, repo string, global bool
 		}
 	}
 
-	scopeKey := ""
-	if scopeRepo != "" {
-		scopeKey = "repo:" + pathutil.Key(scopeRepo)
-	}
-	key := from + "\x00" + dest + "\x00" + kind + "\x00" + scopeKey + "\x00" + body
-	if d, ok := b.dup[key]; ok && now-d.ts < dupWindowS {
-		return d.m, 0, 0, true, nil
-	}
-
-	var targets []*Session
-	skipped := 0
 	if human {
 		// no session inbox; the message is delivered to the log below
 	} else if broadcast {
@@ -583,11 +757,47 @@ func (b *Bus) SendScoped(from, to, body, kind, replyTo, repo string, global bool
 			targets = append(targets, s)
 		}
 	} else {
-		t := b.byName[dest]
-		if t == nil {
-			return Msg{}, 0, 0, false, fmt.Errorf("%w: no live session %q%s", ErrUnknownSession, dest, b.suggestLocked(dest))
+		res, err := b.resolveTargetLocked(trimmedTo)
+		if err != nil {
+			return Msg{}, 0, 0, false, nil, err
 		}
-		targets = []*Session{t}
+		resCopy := res
+		resolved = &resCopy
+		liveTarget := b.sess[res.Session.ID]
+		if liveTarget == nil {
+			return Msg{}, 0, 0, false, nil, fmt.Errorf("%w: no live session %q%s", ErrUnknownSession, trimmedTo, b.suggestLocked(trimmedTo))
+		}
+		dest = liveTarget.Name
+		targets = []*Session{liveTarget}
+		if res.Relayed {
+			relayTarget = res.RelayTarget
+			relayNativeID = res.RelayNativeID
+			finalBody = formatRelayBody(rawBody, relayTarget, relayNativeID)
+		}
+	}
+
+	scopeKey := ""
+	if scopeRepo != "" {
+		scopeKey = "repo:" + pathutil.Key(scopeRepo)
+	}
+	key := from + "\x00" + dest + "\x00" + relayTarget + "\x00" + kind + "\x00" + scopeKey + "\x00" + rawBody
+	if d, ok := b.dup[key]; ok && now-d.ts < dupWindowS {
+		return d.m, 0, 0, true, resolved, nil
+	}
+
+	m := Msg{
+		ID:            b.nextIDLocked(),
+		ReplyTo:       replyTo,
+		From:          from,
+		To:            dest,
+		Kind:          kind,
+		Body:          finalBody,
+		Ts:            now,
+		RelayTarget:   relayTarget,
+		RelayNativeID: relayNativeID,
+	}
+	if sender != nil {
+		m.Context = &WorkContext{Cwd: sender.Cwd, Repo: sender.Repo, Branch: sender.Branch, Status: sender.Status}
 	}
 	// Record the audience once, so every copy (inbox, recent log, state.json,
 	// dashboard) agrees on broadcast vs one-to-one.
@@ -611,9 +821,25 @@ func (b *Bus) SendScoped(from, to, body, kind, replyTo, repo string, global bool
 		b.notifyLocked()
 	}
 	if human {
-		return m, 1, 0, false, nil
+		return m, 1, 0, false, nil, nil
 	}
-	return m, len(targets), skipped, false, nil
+	return m, len(targets), skipped, false, resolved, nil
+}
+
+func formatRelayBody(body, target, nativeID string) string {
+	var prefix string
+	if sid := shortSID(nativeID); sid != "" {
+		prefix = fmt.Sprintf("[relay → @%s (%s)] ", target, sid)
+	} else {
+		prefix = fmt.Sprintf("[relay → @%s] ", target)
+	}
+	if strings.HasPrefix(body, prefix) || strings.HasPrefix(body, "[relay → @"+target) {
+		return Trunc(body, MaxBody)
+	}
+	if len(prefix)+len(body) > MaxBody {
+		return prefix + Trunc(body, MaxBody-len(prefix))
+	}
+	return prefix + body
 }
 
 type PollOptions struct {
@@ -1136,12 +1362,18 @@ func (b *Bus) Mine(id string) ([]Msg, string, error) {
 // answers. Messages from the human ("user") and from sessions that have
 // already left are skipped so a reply always has a real recipient.
 func (b *Bus) LastPeer(id, peer string) (Msg, bool) {
-	peer = strings.ToLower(strings.TrimSpace(peer))
+	rawPeer := strings.TrimSpace(peer)
+	peer = strings.ToLower(rawPeer)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	s := b.sess[id]
 	if s == nil {
 		return Msg{}, false
+	}
+	if rawPeer != "" && peer != "user" && peer != "user-web" && b.byName[peer] == nil {
+		if res, err := b.resolveTargetLocked(rawPeer); err == nil && res.Session != nil {
+			peer = strings.ToLower(res.Session.Name)
+		}
 	}
 	name := s.Name
 	// A reply target can come from three places: already-delivered mail
@@ -1360,7 +1592,11 @@ func (b *Bus) reapLocked(force bool) int {
 		} else {
 			alive = now-s.LastSeen < b.opt.TTLSeconds
 		}
-		if alive && s.State == StateIdle && b.opt.IdleTTLSeconds > 0 && now-s.LastSeen >= b.opt.IdleTTLSeconds {
+		idleTTL := b.opt.IdleTTLSeconds
+		if (s.Depth > 0 || s.ParentID != "") && b.opt.SubagentIdleTTLSeconds > 0 {
+			idleTTL = b.opt.SubagentIdleTTLSeconds
+		}
+		if alive && s.State == StateIdle && idleTTL > 0 && now-s.LastSeen >= idleTTL {
 			alive = false
 			reapedIdle++
 		}
@@ -1437,7 +1673,7 @@ func (b *Bus) removeLocked(s *Session) {
 	b.notifyLocked()
 }
 
-func (b *Bus) pickNameLocked(want string) (string, string, error) {
+func (b *Bus) pickNameLocked(want, selfID, parentID string) (string, string, error) {
 	now := b.now()
 	if want == "" {
 		for i := 0; i < 64; i++ {
@@ -1449,22 +1685,84 @@ func (b *Bus) pickNameLocked(want string) (string, string, error) {
 				return n, "", nil
 			}
 		}
+		for i := 0; i < 64; i++ {
+			n := fmt.Sprintf("agent-%04x", rand.Intn(0x10000))
+			if b.freeLocked(n, now) {
+				return n, "", nil
+			}
+		}
 		return "", "", fmt.Errorf("%w: name generator exhausted", ErrNameTaken)
 	}
 	want = NormName(want)
 	if want == "" {
-		return b.pickNameLocked("")
+		return b.pickNameLocked("", selfID, parentID)
 	}
 	if b.freeLocked(want, now) {
 		return want, "", nil
 	}
-	for i := 2; i <= 9; i++ {
-		c := fmt.Sprintf("%s-%d", want, i)
+	if p4 := shortToken4(parentID); p4 != "" && !sameSessionID(parentID, selfID) && !strings.HasSuffix(want, "-"+p4) {
+		c := withNameSuffix(want, p4)
 		if b.freeLocked(c, now) {
 			return c, want, nil
 		}
 	}
-	return "", "", fmt.Errorf("%w: %q and variants 2..9 in use (agentbus who)", ErrNameTaken, want)
+	if s4 := shortToken4(selfID); s4 != "" && !strings.HasSuffix(want, "-"+s4) {
+		c := withNameSuffix(want, s4)
+		if b.freeLocked(c, now) {
+			return c, want, nil
+		}
+	}
+	for i := 2; i <= 99; i++ {
+		c := withNameSuffix(want, strconv.Itoa(i))
+		if b.freeLocked(c, now) {
+			return c, want, nil
+		}
+	}
+	for i := 0; i < 64; i++ {
+		c := withNameSuffix(want, fmt.Sprintf("%04x", rand.Intn(0x10000)))
+		if b.freeLocked(c, now) {
+			return c, want, nil
+		}
+	}
+	for i := 0; i < 64; i++ {
+		c := withNameSuffix(want, fmt.Sprintf("%08x", rand.Uint32()))
+		if b.freeLocked(c, now) {
+			return c, want, nil
+		}
+	}
+	return "", "", fmt.Errorf("%w: %q variants exhausted (agentbus who)", ErrNameTaken, want)
+}
+
+func shortToken4(id string) string {
+	s := strings.TrimSpace(id)
+	if s == "" || strings.HasPrefix(strings.ToLower(s), "pid:") {
+		return ""
+	}
+	s = stripSID(s)
+	var bd strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			bd.WriteRune(r)
+			if bd.Len() == 4 {
+				return bd.String()
+			}
+		}
+	}
+	return ""
+}
+
+func withNameSuffix(base, suffix string) string {
+	maxBase := NameMax - 1 - len(suffix)
+	if maxBase < 1 {
+		return NormName(suffix)
+	}
+	if len(base) > maxBase {
+		base = strings.TrimRight(base[:maxBase], "-")
+	}
+	if base == "" {
+		return suffix
+	}
+	return base + "-" + suffix
 }
 
 func (b *Bus) freeLocked(n string, now int64) bool {
@@ -1478,20 +1776,900 @@ func (b *Bus) freeLocked(n string, now int64) bool {
 }
 
 func (b *Bus) suggestLocked(want string) string {
+	ql := strings.ToLower(strings.TrimSpace(want))
+	qn := NormName(want)
+	seen := map[string]bool{}
 	var hits []string
-	for name := range b.byName {
-		if strings.HasPrefix(name, want) || strings.Contains(name, want) || strings.Contains(want, name) {
-			hits = append(hits, name)
+	add := func(label string) {
+		if label == "" || seen[label] {
+			return
+		}
+		seen[label] = true
+		hits = append(hits, label)
+	}
+	// Deterministic order over sessions.
+	sessions := b.sortedSessionsLocked()
+	for _, s := range sessions {
+		if ql != "" && (strings.HasPrefix(s.Name, ql) || strings.Contains(s.Name, ql) || strings.Contains(ql, s.Name)) {
+			add(s.Name)
+		} else if qn != "" && (strings.HasPrefix(s.Name, qn) || strings.Contains(s.Name, qn) || strings.Contains(qn, s.Name)) {
+			add(s.Name)
+		}
+		if s.NativeName != "" {
+			nl := strings.ToLower(s.NativeName)
+			nn := NormName(s.NativeName)
+			if (ql != "" && (strings.Contains(nl, ql) || strings.Contains(ql, nl))) ||
+				(qn != "" && nn != "" && (strings.Contains(nn, qn) || strings.Contains(qn, nn))) {
+				add(s.Name)
+			}
+		}
+		if s.Title != "" && ql != "" && strings.Contains(strings.ToLower(s.Title), ql) {
+			add(fmt.Sprintf("%s (title:%q)", s.Name, Trunc(s.Title, 40)))
+		}
+		for _, d := range s.Delegates {
+			dl := strings.ToLower(d.Name)
+			dn := NormName(d.Name)
+			nid := strings.ToLower(stripSID(d.NativeID))
+			if (ql != "" && (strings.HasPrefix(dl, ql) || strings.Contains(dl, ql) || (len(ql) >= 3 && nid != "" && strings.HasPrefix(nid, ql)))) ||
+				(qn != "" && dn != "" && (strings.HasPrefix(dn, qn) || strings.Contains(dn, qn))) {
+				prefix := shortSID(s.ID)
+				if prefix == "" {
+					prefix = s.Name
+				}
+				add(prefix + "/" + d.Name)
+			}
 		}
 	}
-	sort.Strings(hits)
-	if len(hits) > 3 {
-		hits = hits[:3]
+	if len(hits) > 5 {
+		hits = hits[:5]
 	}
 	if len(hits) == 0 {
 		return " (agentbus who)"
 	}
 	return " (did you mean: " + strings.Join(hits, ", ") + "?)"
+}
+
+func (b *Bus) sortedSessionsLocked() []*Session {
+	out := make([]*Session, 0, len(b.sess))
+	for _, s := range b.sess {
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+func stripSID(id string) string {
+	id = strings.TrimSpace(id)
+	if len(id) >= 4 && strings.EqualFold(id[:4], "sid:") {
+		return id[4:]
+	}
+	return id
+}
+
+func shortSID(id string) string {
+	raw := stripSID(id)
+	if len(raw) > 8 {
+		return raw[:8]
+	}
+	return raw
+}
+
+func sameSessionID(a, b string) bool {
+	sa, sb := stripSID(a), stripSID(b)
+	return sa != "" && sb != "" && strings.EqualFold(sa, sb)
+}
+
+func isChildOf(child, parent *Session) bool {
+	if child == nil || parent == nil || child.ID == parent.ID {
+		return false
+	}
+	return sameSessionID(child.ParentID, parent.ID) || sameSessionID(child.RootID, parent.ID)
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+func matchIDQuery(id, q string) (exact bool, prefix bool) {
+	sid := strings.ToLower(stripSID(id))
+	sq := strings.ToLower(stripSID(q))
+	if sid == "" || sq == "" {
+		return false, false
+	}
+	if sid == sq {
+		return true, true
+	}
+	if len(sq) >= 4 && strings.HasPrefix(sid, sq) {
+		return false, true
+	}
+	return false, false
+}
+
+func matchAlias(s *Session, q string) bool {
+	qn := ""
+	if isASCII(q) {
+		qn = NormName(q)
+	}
+	for _, a := range s.Aliases {
+		if strings.EqualFold(strings.TrimSpace(a), q) {
+			return true
+		}
+		if qn != "" && NormName(a) == qn {
+			return true
+		}
+	}
+	return false
+}
+
+func matchNativeName(s *Session, q string) bool {
+	if strings.TrimSpace(s.NativeName) == "" {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(s.NativeName), q) {
+		return true
+	}
+	if isASCII(q) {
+		qn := NormName(q)
+		if qn != "" && NormName(s.NativeName) == qn {
+			return true
+		}
+	}
+	return false
+}
+
+func matchDelegateName(d Delegate, q string) bool {
+	if strings.TrimSpace(d.Name) == "" {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(d.Name), q) {
+		return true
+	}
+	if isASCII(q) {
+		qn := NormName(q)
+		if qn != "" && NormName(d.Name) == qn {
+			return true
+		}
+	}
+	return false
+}
+
+func repoRootDir(repo string) string {
+	p := filepath.Clean(strings.TrimSpace(repo))
+	if p == "" || p == "." {
+		return ""
+	}
+	if strings.EqualFold(filepath.Base(p), ".git") {
+		p = filepath.Dir(p)
+	}
+	return p
+}
+
+func repoBasename(repo, cwd string) string {
+	if r := repoRootDir(repo); r != "" && r != "/" && r != "." {
+		base := filepath.Base(r)
+		if strings.HasSuffix(strings.ToLower(base), ".git") && len(base) > 4 {
+			base = base[:len(base)-4]
+		}
+		if base != "" && base != "." && base != "/" {
+			return base
+		}
+	}
+	if c := filepath.Clean(strings.TrimSpace(cwd)); c != "" && c != "." && c != "/" {
+		return filepath.Base(c)
+	}
+	return ""
+}
+
+func formatSessionChoice(s *Session) string {
+	var parts []string
+	if sid := shortSID(s.ID); sid != "" {
+		parts = append(parts, "sid:"+sid)
+	}
+	if s.Title != "" {
+		parts = append(parts, fmt.Sprintf("title=%q", Trunc(s.Title, 40)))
+	}
+	if rb := repoBasename(s.Repo, s.Cwd); rb != "" {
+		parts = append(parts, "repo="+rb)
+	}
+	if len(parts) == 0 {
+		return s.Name
+	}
+	return fmt.Sprintf("%s (%s)", s.Name, strings.Join(parts, ", "))
+}
+
+func formatSessionChoices(matches []*Session) string {
+	choices := make([]string, 0, len(matches))
+	for _, s := range matches {
+		choices = append(choices, formatSessionChoice(s))
+	}
+	return strings.Join(choices, "; ")
+}
+
+type delegateMatch struct {
+	coord *Session
+	del   Delegate
+}
+
+func formatDelegateChoices(matches []delegateMatch) string {
+	choices := make([]string, 0, len(matches))
+	for _, m := range matches {
+		prefix := shortSID(m.coord.ID)
+		if prefix == "" {
+			prefix = m.coord.Name
+		}
+		choices = append(choices, fmt.Sprintf("%s/%s (via %s)", prefix, m.del.Name, m.coord.Name))
+	}
+	return strings.Join(choices, "; ")
+}
+
+func (b *Bus) resolveTargetLocked(to string) (ResolveResult, error) {
+	raw := strings.TrimSpace(to)
+	if raw == "" {
+		return ResolveResult{}, fmt.Errorf("%w: empty target", ErrBadInput)
+	}
+	lower := strings.ToLower(raw)
+
+	// 1. Explicit prefix selectors first so values containing '/' (such as
+	//    repo:writing/recabyss or title:a/b) are never misparsed as parent/child.
+	//    Note: sid:<parent>/<child> contains '/' and intentionally falls through
+	//    to hierarchical resolution below.
+	if strings.HasPrefix(lower, "repo:") {
+		return b.resolveRepoSelectorLocked(raw, strings.TrimSpace(raw[5:]))
+	}
+	if strings.HasPrefix(lower, "title:") {
+		return b.resolveTitleSelectorLocked(raw, strings.TrimSpace(raw[6:]))
+	}
+	if strings.HasPrefix(lower, "sid:") && !strings.Contains(raw, "/") {
+		return b.resolveSIDSelectorLocked(raw, strings.TrimSpace(raw[4:]))
+	}
+
+	// 2. Hierarchical parent/child (contains '/' and is not an absolute path).
+	if strings.Contains(raw, "/") && !pathutil.IsAbs(raw) {
+		slash := strings.LastIndexByte(raw, '/')
+		parentSpec := strings.TrimSpace(raw[:slash])
+		childSpec := strings.TrimSpace(raw[slash+1:])
+		if parentSpec != "" && childSpec != "" {
+			return b.resolveHierarchicalLocked(raw, parentSpec, childSpec)
+		}
+	}
+
+	sessions := b.sortedSessionsLocked()
+
+	// 3. Exact live Name (byName[NormName(to)]).
+	if isASCII(raw) {
+		if norm := NormName(raw); norm != "" {
+			if s := b.byName[norm]; s != nil {
+				return ResolveResult{Session: cloneSession(s)}, nil
+			}
+		}
+	}
+
+	// 4. Exact live Alias.
+	var aliasHits []*Session
+	for _, s := range sessions {
+		if matchAlias(s, raw) {
+			aliasHits = append(aliasHits, s)
+		}
+	}
+	if len(aliasHits) == 1 {
+		return ResolveResult{Session: cloneSession(aliasHits[0])}, nil
+	}
+	if len(aliasHits) > 1 {
+		return ResolveResult{}, fmt.Errorf("%w: alias %q matches multiple sessions: %s", ErrAmbiguousTarget, raw, formatSessionChoices(aliasHits))
+	}
+
+	// 5. Live session ID without sid: prefix (exact or unambiguous prefix >= 4 chars).
+	var exactID, prefixID []*Session
+	for _, s := range sessions {
+		exact, prefix := matchIDQuery(s.ID, raw)
+		if exact {
+			exactID = append(exactID, s)
+		} else if prefix {
+			prefixID = append(prefixID, s)
+		}
+	}
+	if len(exactID) == 1 {
+		return ResolveResult{Session: cloneSession(exactID[0])}, nil
+	}
+	if len(exactID) > 1 {
+		return ResolveResult{}, fmt.Errorf("%w: session id %q matches multiple sessions: %s", ErrAmbiguousTarget, raw, formatSessionChoices(exactID))
+	}
+	if len(prefixID) == 1 {
+		return ResolveResult{Session: cloneSession(prefixID[0])}, nil
+	}
+	if len(prefixID) > 1 {
+		return ResolveResult{}, fmt.Errorf("%w: session id prefix %q matches multiple sessions: %s", ErrAmbiguousTarget, raw, formatSessionChoices(prefixID))
+	}
+
+	// 6. Live NativeName (exact case-insensitive or NormName match).
+	var nativeHits []*Session
+	for _, s := range sessions {
+		if matchNativeName(s, raw) {
+			nativeHits = append(nativeHits, s)
+		}
+	}
+	if len(nativeHits) == 1 {
+		return ResolveResult{Session: cloneSession(nativeHits[0])}, nil
+	}
+	if len(nativeHits) > 1 {
+		opts := make([]string, 0, len(nativeHits))
+		for _, s := range nativeHits {
+			parentKey := shortSID(s.ParentID)
+			if parentKey == "" {
+				parentKey = shortSID(s.RootID)
+			}
+			if parentKey != "" {
+				opts = append(opts, fmt.Sprintf("%s/%s (name=%s, sid:%s)", parentKey, s.NativeName, s.Name, shortSID(s.ID)))
+			} else {
+				opts = append(opts, formatSessionChoice(s))
+			}
+		}
+		return ResolveResult{}, fmt.Errorf("%w: native name %q matches multiple sessions; specify one of: %s", ErrAmbiguousTarget, raw, strings.Join(opts, "; "))
+	}
+
+	// 7. Unambiguous Title match (exact case-insensitive first; then substring if len(q) >= 3 and matches exactly 1 live session).
+	ql := strings.ToLower(raw)
+	var exactTitle, subTitle []*Session
+	for _, s := range sessions {
+		if strings.TrimSpace(s.Title) == "" {
+			continue
+		}
+		tl := strings.ToLower(strings.TrimSpace(s.Title))
+		if tl == ql {
+			exactTitle = append(exactTitle, s)
+		} else if len(raw) >= 3 && strings.Contains(tl, ql) {
+			subTitle = append(subTitle, s)
+		}
+	}
+	if len(exactTitle) == 1 {
+		return ResolveResult{Session: cloneSession(exactTitle[0])}, nil
+	}
+	if len(exactTitle) > 1 {
+		return ResolveResult{}, fmt.Errorf("%w: title %q matches multiple sessions: %s", ErrAmbiguousTarget, raw, formatSessionChoices(exactTitle))
+	}
+	if len(subTitle) == 1 {
+		return ResolveResult{Session: cloneSession(subTitle[0])}, nil
+	}
+
+	// 8. Unregistered Delegate fallback across all live coordinators.
+	var nameDel, exactIDDel, prefixIDDel []delegateMatch
+	for _, s := range sessions {
+		for _, d := range s.Delegates {
+			if matchDelegateName(d, raw) {
+				nameDel = append(nameDel, delegateMatch{coord: s, del: d})
+				continue
+			}
+			if d.NativeID != "" {
+				exact, prefix := matchIDQuery(d.NativeID, raw)
+				if exact {
+					exactIDDel = append(exactIDDel, delegateMatch{coord: s, del: d})
+				} else if prefix {
+					prefixIDDel = append(prefixIDDel, delegateMatch{coord: s, del: d})
+				}
+			}
+		}
+	}
+	for _, tier := range [][]delegateMatch{nameDel, exactIDDel, prefixIDDel} {
+		if len(tier) == 1 {
+			m := tier[0]
+			return ResolveResult{
+				Session:       cloneSession(m.coord),
+				Relayed:       true,
+				RelayTarget:   m.del.Name,
+				RelayNativeID: m.del.NativeID,
+			}, nil
+		}
+		if len(tier) > 1 {
+			return ResolveResult{}, fmt.Errorf("%w: %q matches delegates on multiple coordinators; specify one of: %s", ErrAmbiguousTarget, raw, formatDelegateChoices(tier))
+		}
+	}
+
+	// 9. Not found -> ErrUnknownSession with smart suggestions.
+	return ResolveResult{}, fmt.Errorf("%w: no live session %q%s", ErrUnknownSession, raw, b.suggestLocked(raw))
+}
+
+func (b *Bus) resolveHierarchicalLocked(raw, parentSpec, childSpec string) (ResolveResult, error) {
+	parent, err := b.resolveParentLocked(parentSpec)
+	if err != nil {
+		return ResolveResult{}, err
+	}
+
+	sessions := b.sortedSessionsLocked()
+	var nameHits, aliasHits, exactIDHits, nativeHits, prefixIDHits []*Session
+	for _, s := range sessions {
+		if !isChildOf(s, parent) {
+			continue
+		}
+		if isASCII(childSpec) {
+			if cn := NormName(childSpec); cn != "" && s.Name == cn {
+				nameHits = append(nameHits, s)
+				continue
+			}
+		}
+		if matchAlias(s, childSpec) {
+			aliasHits = append(aliasHits, s)
+			continue
+		}
+		exact, prefix := matchIDQuery(s.ID, childSpec)
+		if exact {
+			exactIDHits = append(exactIDHits, s)
+			continue
+		}
+		if matchNativeName(s, childSpec) {
+			nativeHits = append(nativeHits, s)
+			continue
+		}
+		if prefix {
+			prefixIDHits = append(prefixIDHits, s)
+		}
+	}
+	for _, tier := range [][]*Session{nameHits, aliasHits, exactIDHits, nativeHits, prefixIDHits} {
+		if len(tier) == 1 {
+			return ResolveResult{Session: cloneSession(tier[0])}, nil
+		}
+		if len(tier) > 1 {
+			return ResolveResult{}, fmt.Errorf("%w: %q matches multiple children of %s: %s", ErrAmbiguousTarget, raw, parent.Name, formatSessionChoices(tier))
+		}
+	}
+
+	// Not found among live children -> match against parent.Delegates for coordinator relay.
+	var delName, delExactID, delPrefixID []Delegate
+	for _, d := range parent.Delegates {
+		if matchDelegateName(d, childSpec) {
+			delName = append(delName, d)
+			continue
+		}
+		if d.NativeID != "" {
+			exact, prefix := matchIDQuery(d.NativeID, childSpec)
+			if exact {
+				delExactID = append(delExactID, d)
+			} else if prefix {
+				delPrefixID = append(delPrefixID, d)
+			}
+		}
+	}
+	for _, tier := range [][]Delegate{delName, delExactID, delPrefixID} {
+		if len(tier) == 1 {
+			d := tier[0]
+			return ResolveResult{
+				Session:       cloneSession(parent),
+				Relayed:       true,
+				RelayTarget:   d.Name,
+				RelayNativeID: d.NativeID,
+			}, nil
+		}
+		if len(tier) > 1 {
+			names := make([]string, 0, len(tier))
+			for _, d := range tier {
+				if sid := shortSID(d.NativeID); sid != "" {
+					names = append(names, fmt.Sprintf("%s (sid:%s)", d.Name, sid))
+				} else {
+					names = append(names, d.Name)
+				}
+			}
+			return ResolveResult{}, fmt.Errorf("%w: %q matches multiple delegates of %s: %s", ErrAmbiguousTarget, raw, parent.Name, strings.Join(names, "; "))
+		}
+	}
+
+	var avail []string
+	for _, s := range sessions {
+		if isChildOf(s, parent) {
+			avail = append(avail, s.Name)
+		}
+	}
+	for _, d := range parent.Delegates {
+		avail = append(avail, d.Name)
+	}
+	if len(avail) > 0 {
+		return ResolveResult{}, fmt.Errorf("%w: no child or delegate %q under %s (available: %s)", ErrUnknownSession, childSpec, parent.Name, strings.Join(avail, ", "))
+	}
+	return ResolveResult{}, fmt.Errorf("%w: no child or delegate %q under %s", ErrUnknownSession, childSpec, parent.Name)
+}
+
+func (b *Bus) resolveParentLocked(parentSpec string) (*Session, error) {
+	lower := strings.ToLower(parentSpec)
+	if strings.HasPrefix(lower, "sid:") {
+		q := strings.TrimSpace(parentSpec[4:])
+		if q == "" {
+			return nil, fmt.Errorf("%w: empty sid selector in %q", ErrBadInput, parentSpec)
+		}
+		return b.findLiveByIDLocked(parentSpec, q)
+	}
+	if strings.HasPrefix(lower, "title:") {
+		res, err := b.resolveTitleSelectorLocked(parentSpec, strings.TrimSpace(parentSpec[6:]))
+		if err != nil {
+			return nil, err
+		}
+		return b.sess[res.Session.ID], nil
+	}
+	if strings.HasPrefix(lower, "repo:") {
+		res, err := b.resolveRepoSelectorLocked(parentSpec, strings.TrimSpace(parentSpec[5:]))
+		if err != nil {
+			return nil, err
+		}
+		return b.sess[res.Session.ID], nil
+	}
+
+	sessions := b.sortedSessionsLocked()
+
+	// Exact Name.
+	if isASCII(parentSpec) {
+		if norm := NormName(parentSpec); norm != "" {
+			if s := b.byName[norm]; s != nil {
+				return s, nil
+			}
+		}
+	}
+	// Exact Alias.
+	var aliasHits []*Session
+	for _, s := range sessions {
+		if matchAlias(s, parentSpec) {
+			aliasHits = append(aliasHits, s)
+		}
+	}
+	if len(aliasHits) == 1 {
+		return aliasHits[0], nil
+	}
+	if len(aliasHits) > 1 {
+		return nil, fmt.Errorf("%w: parent alias %q matches multiple sessions: %s", ErrAmbiguousTarget, parentSpec, formatSessionChoices(aliasHits))
+	}
+	// Session ID exact/prefix >= 4.
+	var exactID, prefixID []*Session
+	for _, s := range sessions {
+		exact, prefix := matchIDQuery(s.ID, parentSpec)
+		if exact {
+			exactID = append(exactID, s)
+		} else if prefix {
+			prefixID = append(prefixID, s)
+		}
+	}
+	if len(exactID) == 1 {
+		return exactID[0], nil
+	}
+	if len(exactID) > 1 {
+		return nil, fmt.Errorf("%w: parent sid %q matches multiple sessions: %s", ErrAmbiguousTarget, parentSpec, formatSessionChoices(exactID))
+	}
+	if len(prefixID) == 1 {
+		return prefixID[0], nil
+	}
+	if len(prefixID) > 1 {
+		return nil, fmt.Errorf("%w: parent sid prefix %q matches multiple sessions: %s", ErrAmbiguousTarget, parentSpec, formatSessionChoices(prefixID))
+	}
+	// NativeName.
+	var nativeHits []*Session
+	for _, s := range sessions {
+		if matchNativeName(s, parentSpec) {
+			nativeHits = append(nativeHits, s)
+		}
+	}
+	if len(nativeHits) == 1 {
+		return nativeHits[0], nil
+	}
+	if len(nativeHits) > 1 {
+		return nil, fmt.Errorf("%w: parent native name %q matches multiple sessions: %s", ErrAmbiguousTarget, parentSpec, formatSessionChoices(nativeHits))
+	}
+	// Title (exact or unique substring >= 3).
+	ql := strings.ToLower(parentSpec)
+	var exactTitle, subTitle []*Session
+	for _, s := range sessions {
+		if strings.TrimSpace(s.Title) == "" {
+			continue
+		}
+		tl := strings.ToLower(strings.TrimSpace(s.Title))
+		if tl == ql {
+			exactTitle = append(exactTitle, s)
+		} else if len(parentSpec) >= 3 && strings.Contains(tl, ql) {
+			subTitle = append(subTitle, s)
+		}
+	}
+	if len(exactTitle) == 1 {
+		return exactTitle[0], nil
+	}
+	if len(exactTitle) > 1 {
+		return nil, fmt.Errorf("%w: parent title %q matches multiple sessions: %s", ErrAmbiguousTarget, parentSpec, formatSessionChoices(exactTitle))
+	}
+	if len(subTitle) == 1 {
+		return subTitle[0], nil
+	}
+	// Repo fallback.
+	if res, err := b.resolveRepoSelectorLocked(parentSpec, parentSpec); err == nil {
+		return b.sess[res.Session.ID], nil
+	} else if errors.Is(err, ErrAmbiguousTarget) {
+		return nil, err
+	}
+	if len(subTitle) > 1 {
+		return nil, fmt.Errorf("%w: parent title %q matches multiple sessions: %s", ErrAmbiguousTarget, parentSpec, formatSessionChoices(subTitle))
+	}
+	return nil, fmt.Errorf("%w: no live parent session %q%s", ErrUnknownSession, parentSpec, b.suggestLocked(parentSpec))
+}
+
+func (b *Bus) findLiveByIDLocked(raw, q string) (*Session, error) {
+	sessions := b.sortedSessionsLocked()
+	var exactHits, prefixHits []*Session
+	for _, s := range sessions {
+		exact, prefix := matchIDQuery(s.ID, q)
+		if exact {
+			exactHits = append(exactHits, s)
+		} else if prefix {
+			prefixHits = append(prefixHits, s)
+		}
+	}
+	if len(exactHits) == 1 {
+		return exactHits[0], nil
+	}
+	if len(exactHits) > 1 {
+		return nil, fmt.Errorf("%w: %q matches multiple sessions: %s", ErrAmbiguousTarget, raw, formatSessionChoices(exactHits))
+	}
+	if len(prefixHits) == 1 {
+		return prefixHits[0], nil
+	}
+	if len(prefixHits) > 1 {
+		return nil, fmt.Errorf("%w: %q matches multiple sessions: %s", ErrAmbiguousTarget, raw, formatSessionChoices(prefixHits))
+	}
+	return nil, fmt.Errorf("%w: no live session %q%s", ErrUnknownSession, raw, b.suggestLocked(q))
+}
+
+func (b *Bus) resolveSIDSelectorLocked(raw, q string) (ResolveResult, error) {
+	if q == "" {
+		return ResolveResult{}, fmt.Errorf("%w: empty sid selector", ErrBadInput)
+	}
+	s, err := b.findLiveByIDLocked(raw, q)
+	if err == nil {
+		return ResolveResult{Session: cloneSession(s)}, nil
+	}
+	if errors.Is(err, ErrAmbiguousTarget) {
+		return ResolveResult{}, err
+	}
+	// No live session matched -> search live coordinators' Delegates by NativeID.
+	sessions := b.sortedSessionsLocked()
+	var exactDel, prefixDel []delegateMatch
+	for _, coord := range sessions {
+		for _, d := range coord.Delegates {
+			if d.NativeID == "" {
+				continue
+			}
+			exact, prefix := matchIDQuery(d.NativeID, q)
+			if exact {
+				exactDel = append(exactDel, delegateMatch{coord: coord, del: d})
+			} else if prefix {
+				prefixDel = append(prefixDel, delegateMatch{coord: coord, del: d})
+			}
+		}
+	}
+	for _, tier := range [][]delegateMatch{exactDel, prefixDel} {
+		if len(tier) == 1 {
+			m := tier[0]
+			return ResolveResult{
+				Session:       cloneSession(m.coord),
+				Relayed:       true,
+				RelayTarget:   m.del.Name,
+				RelayNativeID: m.del.NativeID,
+			}, nil
+		}
+		if len(tier) > 1 {
+			return ResolveResult{}, fmt.Errorf("%w: %q matches delegates on multiple coordinators: %s", ErrAmbiguousTarget, raw, formatDelegateChoices(tier))
+		}
+	}
+	return ResolveResult{}, fmt.Errorf("%w: no live session or delegate %q%s", ErrUnknownSession, raw, b.suggestLocked(q))
+}
+
+func (b *Bus) resolveTitleSelectorLocked(raw, q string) (ResolveResult, error) {
+	if q == "" {
+		return ResolveResult{}, fmt.Errorf("%w: empty title selector", ErrBadInput)
+	}
+	ql := strings.ToLower(q)
+	sessions := b.sortedSessionsLocked()
+	var exactHits, subHits []*Session
+	for _, s := range sessions {
+		if strings.TrimSpace(s.Title) == "" {
+			continue
+		}
+		tl := strings.ToLower(strings.TrimSpace(s.Title))
+		if tl == ql {
+			exactHits = append(exactHits, s)
+		} else if strings.Contains(tl, ql) {
+			subHits = append(subHits, s)
+		}
+	}
+	if len(exactHits) == 1 {
+		return ResolveResult{Session: cloneSession(exactHits[0])}, nil
+	}
+	if len(exactHits) > 1 {
+		return ResolveResult{}, fmt.Errorf("%w: %q matches multiple sessions: %s", ErrAmbiguousTarget, raw, formatSessionChoices(exactHits))
+	}
+	if len(subHits) == 1 {
+		return ResolveResult{Session: cloneSession(subHits[0])}, nil
+	}
+	if len(subHits) > 1 {
+		return ResolveResult{}, fmt.Errorf("%w: %q matches multiple sessions: %s", ErrAmbiguousTarget, raw, formatSessionChoices(subHits))
+	}
+	return ResolveResult{}, fmt.Errorf("%w: no live session with title matching %q%s", ErrUnknownSession, q, b.suggestLocked(q))
+}
+
+func (b *Bus) resolveRepoSelectorLocked(raw, q string) (ResolveResult, error) {
+	if q == "" {
+		return ResolveResult{}, fmt.Errorf("%w: empty repo selector", ErrBadInput)
+	}
+	ql := strings.ToLower(q)
+	qClean := filepath.Clean(q)
+	sessions := b.sortedSessionsLocked()
+	var exactHits, subHits []*Session
+	for _, s := range sessions {
+		rb := strings.ToLower(repoBasename(s.Repo, ""))
+		cb := strings.ToLower(repoBasename("", s.Cwd))
+		repoPath := strings.ToLower(strings.TrimSpace(s.Repo))
+		cwdPath := strings.ToLower(strings.TrimSpace(s.Cwd))
+		exact := (rb != "" && rb == ql) ||
+			(cb != "" && cb == ql) ||
+			(s.Repo != "" && pathutil.Equal(s.Repo, q)) ||
+			(s.Cwd != "" && pathutil.Equal(s.Cwd, q)) ||
+			(s.Repo != "" && pathutil.Equal(repoRootDir(s.Repo), qClean))
+		if exact {
+			exactHits = append(exactHits, s)
+			continue
+		}
+		if (rb != "" && strings.Contains(rb, ql)) ||
+			(cb != "" && strings.Contains(cb, ql)) ||
+			(repoPath != "" && strings.Contains(repoPath, ql)) ||
+			(cwdPath != "" && strings.Contains(cwdPath, ql)) {
+			subHits = append(subHits, s)
+		}
+	}
+	matches := exactHits
+	if len(matches) == 0 {
+		matches = subHits
+	}
+	if len(matches) == 0 {
+		return ResolveResult{}, fmt.Errorf("%w: no live session in repo %q%s", ErrUnknownSession, q, b.suggestLocked(q))
+	}
+	if len(matches) == 1 {
+		return ResolveResult{Session: cloneSession(matches[0])}, nil
+	}
+	now := b.now()
+	var working []*Session
+	for _, s := range matches {
+		if b.workingLocked(s, now) {
+			working = append(working, s)
+		}
+	}
+	if len(working) == 1 {
+		return ResolveResult{Session: cloneSession(working[0])}, nil
+	}
+	return ResolveResult{}, fmt.Errorf("%w: %q matches multiple sessions: %s", ErrAmbiguousTarget, raw, formatSessionChoices(matches))
+}
+
+// MatchSessions filters sessions case-insensitively by SID (including
+// delegates' NativeID), Repo (repo dir, basename, cwd), Title (title & group),
+// Agent, and free-text Query across all identity fields and delegates.
+func MatchSessions(sessions []Session, q SearchQuery) []Session {
+	qSID := strings.ToLower(stripSID(strings.TrimSpace(q.SID)))
+	qRepo := strings.ToLower(strings.TrimSpace(q.Repo))
+	qTitle := strings.ToLower(strings.TrimSpace(q.Title))
+	qAgent := strings.ToLower(strings.TrimSpace(q.Agent))
+	qFree := strings.ToLower(strings.TrimSpace(q.Query))
+
+	out := make([]Session, 0, len(sessions))
+	for i := range sessions {
+		s := &sessions[i]
+		if !sessionMatchesQuery(s, qSID, qRepo, qTitle, qAgent, qFree) {
+			continue
+		}
+		out = append(out, *cloneSession(s))
+	}
+	return out
+}
+
+func sessionMatchesQuery(s *Session, qSID, qRepo, qTitle, qAgent, qFree string) bool {
+	if qSID != "" {
+		matched := strings.Contains(strings.ToLower(stripSID(s.ID)), qSID) ||
+			strings.Contains(strings.ToLower(s.ID), qSID)
+		if !matched {
+			for _, d := range s.Delegates {
+				if d.NativeID != "" && (strings.Contains(strings.ToLower(stripSID(d.NativeID)), qSID) ||
+					strings.Contains(strings.ToLower(d.NativeID), qSID)) {
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	if qRepo != "" {
+		matched := strings.Contains(strings.ToLower(s.Repo), qRepo) ||
+			strings.Contains(strings.ToLower(repoBasename(s.Repo, "")), qRepo) ||
+			strings.Contains(strings.ToLower(s.Cwd), qRepo) ||
+			strings.Contains(strings.ToLower(repoBasename("", s.Cwd)), qRepo)
+		if !matched {
+			return false
+		}
+	}
+	if qTitle != "" {
+		matched := strings.Contains(strings.ToLower(s.Title), qTitle) ||
+			strings.Contains(strings.ToLower(s.Group), qTitle)
+		if !matched {
+			return false
+		}
+	}
+	if qAgent != "" {
+		if !strings.Contains(strings.ToLower(s.Agent), qAgent) {
+			return false
+		}
+	}
+	if qFree != "" {
+		if !sessionMatchesFreeToken(s, qFree) {
+			tokens := strings.Fields(qFree)
+			if len(tokens) <= 1 {
+				return false
+			}
+			for _, tok := range tokens {
+				if !sessionMatchesFreeToken(s, tok) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func sessionMatchesFreeToken(s *Session, tok string) bool {
+	tokStripped := strings.ToLower(stripSID(tok))
+	fields := []string{
+		s.ID,
+		stripSID(s.ID),
+		s.Name,
+		s.Agent,
+		s.Cwd,
+		s.Repo,
+		repoBasename(s.Repo, ""),
+		repoBasename("", s.Cwd),
+		s.Branch,
+		s.Status,
+		s.Title,
+		s.NativeName,
+		s.ParentID,
+		stripSID(s.ParentID),
+		s.RootID,
+		stripSID(s.RootID),
+		s.Group,
+	}
+	for _, f := range fields {
+		if f != "" && strings.Contains(strings.ToLower(f), tok) {
+			return true
+		}
+	}
+	if tokStripped != tok && tokStripped != "" {
+		if strings.Contains(strings.ToLower(stripSID(s.ID)), tokStripped) {
+			return true
+		}
+	}
+	for _, a := range s.Aliases {
+		if strings.Contains(strings.ToLower(a), tok) {
+			return true
+		}
+	}
+	for _, d := range s.Delegates {
+		if strings.Contains(strings.ToLower(d.Name), tok) ||
+			strings.Contains(strings.ToLower(d.NativeID), tok) ||
+			strings.Contains(strings.ToLower(stripSID(d.NativeID)), tok) ||
+			(tokStripped != "" && d.NativeID != "" && strings.Contains(strings.ToLower(stripSID(d.NativeID)), tokStripped)) ||
+			strings.Contains(strings.ToLower(d.Role), tok) ||
+			strings.Contains(strings.ToLower(d.State), tok) {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *Bus) allowRateLocked(from string, now int64) bool {

@@ -377,7 +377,7 @@ func (s *server) handleSend(w http.ResponseWriter, r *http.Request) {
 	if bus.NormName(from) == "" {
 		from = "user-web"
 	}
-	m, n, dup, err := s.b.Send(from, in.To, in.Body, in.Kind, in.ReplyTo)
+	m, n, dup, res, err := s.b.SendDetailed(from, in.To, in.Body, in.Kind, in.ReplyTo)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -385,9 +385,21 @@ func (s *server) handleSend(w http.ResponseWriter, r *http.Request) {
 	if s.onChange != nil {
 		s.onChange()
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "messageId": m.ID, "recipients": n, "dup": dup,
-	})
+	out := map[string]any{
+		"ok":         true,
+		"messageId":  m.ID,
+		"to":         m.To,
+		"recipients": n,
+		"dup":        dup,
+	}
+	if res != nil && res.Relayed {
+		out["relayedVia"] = res.Session.Name
+		out["relayedTarget"] = res.RelayTarget
+		if res.RelayNativeID != "" {
+			out["relayedNativeId"] = res.RelayNativeID
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 type deleteDTO struct {
@@ -660,6 +672,9 @@ func (s *server) sessionByName(name string) (bus.Session, bool) {
 			return sess, true
 		}
 	}
+	if res, err := s.b.ResolveTarget(name); err == nil && res.Session != nil && !res.Relayed {
+		return *res.Session, true
+	}
 	return bus.Session{}, false
 }
 
@@ -672,16 +687,19 @@ func (s *server) handleA2A(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "no live session " + name})
 		return
 	}
+	canonName := sess.Name
 	// Agent Card: GET /a2a/{name}/.well-known/agent-card.json
 	if len(parts) > 1 && strings.Join(parts[1:], "/") == ".well-known/agent-card.json" {
-		desc := fmt.Sprintf("agentbus session '%s' (%s)", name, sess.Agent)
-		if sess.Status != "" {
+		desc := fmt.Sprintf("agentbus session '%s' (%s)", canonName, sess.Agent)
+		if sess.Title != "" {
+			desc += " — " + sess.Title
+		} else if sess.Status != "" {
 			desc += " — " + sess.Status
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"name":               name,
+			"name":               canonName,
 			"description":        desc,
-			"url":                s.baseURL + "/a2a/" + name,
+			"url":                s.baseURL + "/a2a/" + canonName,
 			"version":            s.version,
 			"protocolVersion":    "0.3.0",
 			"preferredTransport": "JSONRPC",
@@ -751,7 +769,7 @@ func (s *server) handleA2A(w http.ResponseWriter, r *http.Request) {
 	if bus.NormName(from) == "" {
 		from = "a2a-client"
 	}
-	m, _, _, err := s.b.Send(from, name, text.String(), md.Kind, md.ReplyTo)
+	m, _, _, err := s.b.Send(from, canonName, text.String(), md.Kind, md.ReplyTo)
 	if err != nil {
 		rpcErr(-32000, err.Error())
 		return
@@ -766,8 +784,8 @@ func (s *server) handleA2A(w http.ResponseWriter, r *http.Request) {
 			"messageId": m.ID,
 			"kind":      "message",
 			"role":      "agent",
-			"parts":     []map[string]any{{"kind": "text", "text": "queued for delivery to '" + name + "'"}},
-			"contextId": name,
+			"parts":     []map[string]any{{"kind": "text", "text": "queued for delivery to '" + canonName + "'"}},
+			"contextId": canonName,
 			"metadata":  map[string]any{"agentbus": map[string]any{"queued": true}},
 		},
 	})

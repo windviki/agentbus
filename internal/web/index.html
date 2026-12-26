@@ -433,6 +433,58 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
     background: var(--bg-elev); border: 1px solid var(--border);
     border-radius: 4px; padding: 0 4px; line-height: 16px; white-space: nowrap; flex: 0 0 auto;
   }
+  .sid-badge {
+    font-family: var(--mono); font-size: 10px; color: var(--fg-muted);
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 4px; padding: 0 4px; line-height: 16px; white-space: nowrap; flex: 0 0 auto;
+    cursor: copy;
+    transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  }
+  .sid-badge:hover { border-color: var(--acc-border); color: var(--acc); }
+  .member-title {
+    color: var(--fg); font-size: 12px; font-weight: 500; line-height: 1.38; margin-top: 2px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .children-wrap {
+    margin: 2px 0 4px 15px; padding-left: 8px;
+    border-left: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 1px;
+  }
+  .member.child {
+    padding: 5px 7px; gap: 7px;
+  }
+  .member.child .member-top b { font-size: 12.25px; }
+  .member.delegate .avatar.delegate-av {
+    background: var(--purple-soft); color: var(--purple); border: 1px dashed var(--purple-border);
+    font-size: 11px;
+  }
+  .relay-pill {
+    display: inline-flex; align-items: center; gap: 3px;
+    font-family: var(--mono); font-size: 10px;
+    color: var(--purple); background: var(--purple-soft); border: 1px solid var(--purple-border);
+    border-radius: 4px; padding: 0 5px; line-height: 16px; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis; max-width: 100%;
+  }
+  .group-pill {
+    display: inline-flex; align-items: center; gap: 3px;
+    font-size: 10.5px; font-family: var(--sans);
+    color: var(--acc); background: var(--acc-soft); border: 1px solid var(--acc-border);
+    border-radius: 4px; padding: 0 5px; line-height: 16px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px;
+  }
+  .idle-children-toggle {
+    display: inline-flex; align-items: center; gap: 5px; align-self: flex-start;
+    margin: 2px 0 2px 2px; padding: 2px 8px; border-radius: 5px;
+    border: 1px dashed var(--border-strong); background: var(--bg-elev);
+    color: var(--fg-muted); font-size: 11px; font-weight: 500;
+    transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+  }
+  .idle-children-toggle:hover { border-color: var(--acc); color: var(--fg); background: var(--bg-hover); }
+  .title-human {
+    font-weight: 500; font-size: 13px; color: var(--fg-2);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .title-sep { color: var(--fg-muted); font-weight: 400; }
   .seen {
     margin-left: auto; font-family: var(--mono); font-size: 10.5px;
     color: var(--fg-muted); white-space: nowrap; flex: 0 0 auto;
@@ -585,8 +637,20 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
     max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .meta-chip.ok { color: var(--ok); border-color: var(--ok-border); background: var(--ok-soft); }
+  .meta-chip.relay { color: var(--purple); border-color: var(--purple-border); background: var(--purple-soft); }
   .meta-chip.btn { cursor: pointer; }
   .meta-chip.btn:hover { border-color: var(--border-strong); color: var(--fg); }
+  .meta-chip.link-chip { color: var(--acc); border-color: var(--acc-border); background: var(--acc-soft); }
+  .meta-chip.link-chip:hover { filter: brightness(1.06); }
+  .strip-title {
+    font-size: 13px; font-weight: 600; color: var(--fg); line-height: 1.4; word-break: break-word;
+  }
+  .strip-relay-banner {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 6px 10px; border-radius: 6px;
+    background: var(--purple-soft); border: 1px solid var(--purple-border);
+    color: var(--purple); font-size: 12.5px; font-weight: 550;
+  }
 
   /* ---- message feed (left-aligned developer stream) --------------------- */
   .feed-wrap { position: relative; flex: 1; min-height: 0; display: flex; }
@@ -630,6 +694,7 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
   .msg.broadcast:hover { background: var(--bg-hover); }
   .msg.pending { border-left-color: var(--warn); background: var(--tint-pending); }
   .msg.urgent { border-left-color: var(--err); background: var(--tint-urgent); }
+  .msg.relay-match { border-left-color: var(--purple); background: var(--tint-broadcast); }
   .msg.flash {
     animation: msg-flash 1.3s var(--ease);
   }
@@ -683,6 +748,7 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
   .tag.reply { color: var(--purple); background: var(--purple-soft); border-color: var(--purple-border); text-transform: uppercase; }
   .tag.notice { color: var(--ok); background: var(--ok-soft); border-color: var(--ok-border); text-transform: uppercase; }
   .tag.urgent { color: var(--err); background: var(--err-soft); border-color: var(--err-border); text-transform: uppercase; font-weight: 700; }
+  .tag.relay { color: var(--purple); background: var(--purple-soft); border-color: var(--purple-border); }
 
   .quote {
     display: flex; flex-direction: column; gap: 1px;
@@ -854,6 +920,21 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
     background: transparent; color: var(--purple);
   }
   .replybar button:hover { background: var(--bg-hover); }
+
+  .relaybar {
+    display: flex; align-items: center; gap: 8px;
+    padding: 5px 12px;
+    background: var(--purple-soft); border-bottom: 1px solid var(--purple-border);
+    color: var(--purple); font-size: 12px;
+  }
+  .relaybar.hidden { display: none; }
+  .relaybar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  .relaybar button {
+    border: 1px solid var(--purple-border); border-radius: 4px;
+    background: var(--bg); color: var(--purple);
+    font-size: 11px; padding: 1px 7px; white-space: nowrap;
+  }
+  .relaybar button:hover { background: var(--bg-hover); }
 
   .composer-input-wrap {
     padding: 8px 12px 6px;
@@ -1207,7 +1288,7 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
         </div>
         <div class="search-box">
           <svg class="ic sm search-ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-          <input id="rosterSearch" type="search" placeholder="筛选会话、仓库、分支…" autocomplete="off" aria-label="筛选会话">
+          <input id="rosterSearch" type="search" placeholder="搜索名称、标题、sid、repo、子会话…" title="支持自由文本或 sid: / repo: / title: / agent: 筛选" autocomplete="off" aria-label="筛选会话">
           <button id="rosterSearchClear" class="search-clear hidden" type="button" aria-label="清除会话筛选">
             <svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
           </button>
@@ -1277,6 +1358,12 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
               <button type="button" data-kind="notice" role="radio" aria-checked="false">通知</button>
               <button type="button" data-kind="urgent" role="radio" aria-checked="false">紧急</button>
             </div>
+          </div>
+
+          <div id="relaybar" class="relaybar hidden">
+            <svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+            <span id="relaylabel">通过协调者转达</span>
+            <button id="relayOpenCoord" type="button" title="切换到协调者会话">直发协调者</button>
           </div>
 
           <div id="replybar" class="replybar hidden">
@@ -1421,11 +1508,18 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
           </div>
           <div class="cfg-row col">
             <div class="cfg-label">
-              <b>工作中超时 (秒) <span class="cfg-key">bus.busy_ttl</span><span id="env-bus.busy_ttl" class="env-badge hidden"></span></b>
-              <small>无活动时保持 working 的秒数</small>
+              <b>子会话空闲过期 (秒) <span class="cfg-key">bus.subagent_idle_ttl</span><span id="env-bus.subagent_idle_ttl" class="env-badge hidden"></span></b>
+              <small>子会话空闲自动过期（0 禁用）</small>
             </div>
-            <input id="cfgBusyTTL" class="cfg-input" type="number" min="1" placeholder="1200">
+            <input id="cfgSubagentIdleTTL" class="cfg-input" type="number" min="0" placeholder="1800">
           </div>
+        </div>
+        <div class="cfg-row col">
+          <div class="cfg-label">
+            <b>工作中超时 (秒) <span class="cfg-key">bus.busy_ttl</span><span id="env-bus.busy_ttl" class="env-badge hidden"></span></b>
+            <small>无活动时保持 working 的秒数</small>
+          </div>
+          <input id="cfgBusyTTL" class="cfg-input" type="number" min="1" placeholder="1200">
         </div>
       </div>
 
@@ -1526,6 +1620,7 @@ let replyFrom = "";          // peer being answered
 let rosterQuery = "";
 let feedQuery = "";
 let liveByName = new Map();
+let liveById = new Map();
 let repliesById = new Map(); // requestId -> [reply Msg]
 let requestById = new Map(); // request messageId -> request Msg
 let msgById = new Map();
@@ -1536,6 +1631,8 @@ let unreadByMsg = new Map(); // messageId -> [sessionName...] still unread
 let receiptsByMsg = new Map(); // messageId -> {sessionName: delivery receipt}
 let groups = [];
 let collapsedGroups = new Set();
+let expandedIdleParents = new Set();
+let collapsedIdleParents = new Set();
 let drafts = new Map();      // view -> unsent text
 let workingOnly = false;
 try { workingOnly = localStorage.getItem("ab-working-only") === "1"; } catch (e) {}
@@ -1555,6 +1652,48 @@ const isHuman = (name) => name === "user" || name === "user-web";
 const isHumanTarget = (m) => m.to === "user" || m.to === "user-web";
 const humanName = (name) => name === "user-web" ? "人类 (user-web)" : name === "user" ? "人类" : name;
 const displayName = (name) => isHuman(name) ? "我" : name;
+const stripSid = (id) => String(id || "").trim().replace(/^sid:/i, "");
+const shortSid = (id) => {
+  const raw = stripSid(id);
+  if (!raw || /^pid:/i.test(raw)) return "";
+  return raw.length > 8 ? raw.slice(0, 8) : raw;
+};
+const sidKey = (id) => stripSid(id).toLowerCase();
+const isChildOf = (child, parent) => {
+  if (!child || !parent || child.id === parent.id) return false;
+  const pk = sidKey(parent.id);
+  if (!pk) return false;
+  return sidKey(child.parent_id) === pk || sidKey(child.root_id) === pk;
+};
+function unregisteredDelegates(coord) {
+  if (!coord || !Array.isArray(coord.delegates) || !coord.delegates.length) return [];
+  const liveChildNames = new Set();
+  for (const s of state.sessions) {
+    if (isChildOf(s, coord)) {
+      liveChildNames.add(String(s.name || "").toLowerCase());
+      if (s.native_name) liveChildNames.add(String(s.native_name).toLowerCase());
+    }
+  }
+  return coord.delegates.filter((d) => {
+    if (!d || !d.name) return false;
+    const nk = sidKey(d.native_id);
+    if (nk && liveById.has(nk)) return false;
+    if (liveChildNames.has(String(d.name).toLowerCase())) return false;
+    return true;
+  });
+}
+function parseRelayTarget(val) {
+  const s = String(val || "");
+  const idx = s.indexOf("/");
+  if (idx <= 0 || idx === s.length - 1) return null;
+  const coordName = s.slice(0, idx);
+  const delName = s.slice(idx + 1);
+  const coord = liveByName.get(coordName) || null;
+  const delegate = coord && Array.isArray(coord.delegates)
+    ? (coord.delegates.find((d) => String(d.name || "").toLowerCase() === delName.toLowerCase()) || null)
+    : null;
+  return { coordName, delName, coord, delegate };
+}
 const msgSeq = (m) => {
   const id = String(m.messageId || "");
   const n = Number(id.slice(id.lastIndexOf("-") + 1));
@@ -1665,6 +1804,11 @@ function unreadCount(m) { return (unreadByMsg.get(m.messageId) || []).length; }
 
 function analyze() {
   liveByName = new Map(state.sessions.map((s) => [s.name, s]));
+  liveById = new Map();
+  for (const s of state.sessions) {
+    const k = sidKey(s.id);
+    if (k) liveById.set(k, s);
+  }
   unreadByMsg = new Map(Object.entries(state.unread || {}));
   receiptsByMsg = new Map(Object.entries(state.receipts || {}));
   requestById = new Map();
@@ -1771,10 +1915,86 @@ function renderHeader() {
   document.title = (pendingTotal ? `(${pendingTotal}) ` : "") + "agentbus";
 }
 
+function parseSearchTokens(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (!s) return [];
+  return s.split(/\s+/).filter(Boolean).map((tok) => {
+    const m = tok.match(/^(sid|repo|title|agent|name):(.+)$/);
+    if (m) return { field: m[1], val: m[2] };
+    return { field: "", val: tok };
+  });
+}
+
+function delegateMatchesToken(coord, d, tok) {
+  const v = tok.val;
+  const nid = stripSid(d.native_id).toLowerCase();
+  const dname = String(d.name || "").toLowerCase();
+  const drole = String(d.role || "").toLowerCase();
+  const dstate = String(d.state || "").toLowerCase();
+  if (tok.field === "sid") {
+    const qv = stripSid(v);
+    return (!!nid && nid.includes(qv)) || sidKey(coord.id).includes(qv);
+  }
+  if (tok.field === "name") return dname.includes(v);
+  if (tok.field === "repo") {
+    return [coord.repo, baseName(coord.repo || ""), coord.cwd, baseName(coord.cwd || "")].filter(Boolean).join(" ").toLowerCase().includes(v);
+  }
+  if (tok.field === "title") {
+    return [coord.title, coord.group].filter(Boolean).join(" ").toLowerCase().includes(v);
+  }
+  if (tok.field === "agent") return String(coord.agent || "").toLowerCase().includes(v);
+  const qv = stripSid(v);
+  return dname.includes(v) || drole.includes(v) || dstate.includes(v) || (!!nid && (nid.includes(v) || nid.includes(qv)));
+}
+
+function sessionSelfMatchesToken(s, tok) {
+  const v = tok.val;
+  const sidRaw = stripSid(s.id).toLowerCase();
+  const pidRaw = stripSid(s.parent_id).toLowerCase();
+  const aliases = Array.isArray(s.aliases) ? s.aliases.join(" ") : "";
+  if (tok.field === "sid") {
+    const qv = stripSid(v);
+    return sidRaw.includes(qv) || String(s.id || "").toLowerCase().includes(v) || (!!pidRaw && pidRaw.includes(qv));
+  }
+  if (tok.field === "repo") {
+    const repoHay = [s.repo, baseName(s.repo || ""), s.cwd, baseName(s.cwd || "")].filter(Boolean).join(" ").toLowerCase();
+    return repoHay.includes(v);
+  }
+  if (tok.field === "title") {
+    return [s.title, s.group].filter(Boolean).join(" ").toLowerCase().includes(v);
+  }
+  if (tok.field === "agent") {
+    return String(s.agent || "").toLowerCase().includes(v);
+  }
+  if (tok.field === "name") {
+    return [s.name, s.native_name, aliases].filter(Boolean).join(" ").toLowerCase().includes(v);
+  }
+  const qv = stripSid(v);
+  const hay = [
+    s.id, sidRaw, s.name, s.native_name, s.title, s.parent_id, pidRaw, s.group,
+    s.agent, s.branch, s.status, s.cwd, s.repo, baseName(s.repo || ""), baseName(s.cwd || ""), aliases,
+  ].filter(Boolean).join(" ").toLowerCase();
+  return hay.includes(v) || (qv !== v && !!qv && sidRaw.includes(qv));
+}
+
+function sessionSelfMatchesQuery(s, q) {
+  const tokens = parseSearchTokens(q);
+  if (!tokens.length) return true;
+  return tokens.every((tok) => sessionSelfMatchesToken(s, tok));
+}
+
+function delegateMatchesQuery(coord, d, q) {
+  const tokens = parseSearchTokens(q);
+  if (!tokens.length) return true;
+  return tokens.every((tok) => delegateMatchesToken(coord, d, tok) || sessionSelfMatchesToken(coord, tok));
+}
+
 function sessionMatchesQuery(s, q) {
-  if (!q) return true;
-  const hay = [s.name, s.agent, s.branch, s.status, s.cwd, s.repo].filter(Boolean).join(" ").toLowerCase();
-  return hay.includes(q);
+  const tokens = parseSearchTokens(q);
+  if (!tokens.length) return true;
+  if (tokens.every((tok) => sessionSelfMatchesToken(s, tok))) return true;
+  const dels = Array.isArray(s.delegates) ? s.delegates : [];
+  return dels.some((d) => tokens.every((tok) => delegateMatchesToken(s, d, tok) || sessionSelfMatchesToken(s, tok)));
 }
 
 function renderSidebar(force) {
@@ -1793,8 +2013,15 @@ function renderSidebar(force) {
   const allLast = state.messages.length ? state.messages[state.messages.length - 1] : null;
   const sig = JSON.stringify([
     view, workingOnly, q, state.messages.length, pendingTotal, allLast ? allLast.ts : 0,
-    [...collapsedGroups],
-    groups.map((g) => [g.key, g.sessions.map((s) => [s.name, s.working, s.status, s.branch, s.agent, s.delivery?.driver, pendingBySession.get(s.name) || 0, ago(s.state_at || s.last_seen || 0, state.now)])]),
+    [...collapsedGroups], [...expandedIdleParents], [...collapsedIdleParents],
+    groups.map((g) => [g.key, g.sessions.map((s) => [
+      s.id, s.name, s.working, s.status, s.branch, s.agent,
+      s.title, s.native_name, s.parent_id, s.root_id, s.group,
+      s.delivery?.driver,
+      (s.delegates || []).map((d) => [d.name, d.native_id, d.role, d.state]),
+      pendingBySession.get(s.name) || 0,
+      ago(s.state_at || s.last_seen || 0, state.now),
+    ])]),
   ]);
   if (!force && sig === sidebarSig) return;
   sidebarSig = sig;
@@ -1827,7 +2054,8 @@ function renderSidebar(force) {
     let groupCount = 0;
     let groupWorking = 0;
     for (const wt of g.wts) {
-      const list = wt.sessions.filter((s) => (!workingOnly || s.working) && sessionMatchesQuery(s, q));
+      // When searching, search across all sessions (working + idle) so sid/title/repo queries always find idle sessions.
+      const list = wt.sessions.filter((s) => (q || !workingOnly || s.working) && sessionMatchesQuery(s, q));
       if (list.length) {
         visibleWts.push({ cwd: wt.cwd, branch: wt.branch, sessions: list });
         groupCount += list.length;
@@ -1850,7 +2078,7 @@ function renderSidebar(force) {
       if (visibleWts.length > 1) {
         html += `<div class="wt-head">${IC.branch}<span class="branch">${esc(wt.branch || "HEAD")}</span><span class="path" title="${escA(wt.cwd)}">${esc(shortPath(wt.cwd))}</span></div>`;
       }
-      for (const s of wt.sessions) html += memberRow(s, visibleWts.length === 1);
+      html += renderSessionTree(wt.sessions, visibleWts.length === 1, q);
     }
     html += `</div></div>`;
   }
@@ -1869,30 +2097,167 @@ function renderSidebar(force) {
   el.scrollTop = prevScroll;
 }
 
-function memberRow(s, showBranch) {
+function renderSessionTree(list, showBranch, q) {
+  const byId = new Map();
+  for (const s of list) {
+    const k = sidKey(s.id);
+    if (k) byId.set(k, s);
+  }
+  const childrenByParent = new Map();
+  const roots = [];
+  const parentOf = (s) => {
+    const pk = sidKey(s.parent_id);
+    if (pk && pk !== sidKey(s.id) && byId.has(pk)) return pk;
+    const rk = sidKey(s.root_id);
+    if (rk && rk !== sidKey(s.id) && byId.has(rk)) return rk;
+    return "";
+  };
+  for (const s of list) {
+    const pk = parentOf(s);
+    if (pk) {
+      const arr = childrenByParent.get(pk) || [];
+      arr.push(s);
+      childrenByParent.set(pk, arr);
+    } else {
+      roots.push(s);
+    }
+  }
+
+  const visited = new Set();
+  const markVisited = (s) => {
+    const sk = sidKey(s.id);
+    if (!sk || visited.has(sk)) return;
+    visited.add(sk);
+    for (const c of (childrenByParent.get(sk) || [])) markVisited(c);
+  };
+  const hasActiveSubtree = (s) => {
+    if (s.working || (pendingBySession.get(s.name) || 0) > 0 || view === s.name) return true;
+    const relay = parseRelayTarget(view);
+    if (relay && relay.coordName === s.name) return true;
+    const kids = childrenByParent.get(sidKey(s.id)) || [];
+    return kids.some((c) => hasActiveSubtree(c));
+  };
+
+  const renderNode = (s, depth) => {
+    const sk = sidKey(s.id);
+    if (sk && visited.has(sk)) return "";
+    if (sk) visited.add(sk);
+    let out = memberRow(s, showBranch, depth > 0);
+    const kids = sk ? (childrenByParent.get(sk) || []) : [];
+    const allDels = unregisteredDelegates(s);
+    const dels = q && !sessionSelfMatchesQuery(s, q)
+      ? allDels.filter((d) => delegateMatchesQuery(s, d, q))
+      : allDels;
+    if (!kids.length && !dels.length) return out;
+
+    const activeKids = [];
+    const idleKids = [];
+    for (const c of kids) {
+      if (hasActiveSubtree(c)) activeKids.push(c);
+      else idleKids.push(c);
+    }
+
+    const autoExpand = !!q || activeKids.length > 0;
+    const defaultCollapsed = idleKids.length > 2 && !autoExpand;
+    const isIdleCollapsed = q
+      ? false
+      : (defaultCollapsed ? !expandedIdleParents.has(s.id) : collapsedIdleParents.has(s.id));
+
+    let inner = "";
+    for (const c of activeKids) inner += renderNode(c, depth + 1);
+    if (idleKids.length) {
+      if (isIdleCollapsed) {
+        for (const c of idleKids) markVisited(c);
+        inner += `<button class="idle-children-toggle" type="button" data-toggle-idle-children="${escA(s.id)}" data-default-collapsed="${defaultCollapsed ? "1" : "0"}" aria-expanded="false">▸ ${idleKids.length} 个空闲子会话</button>`;
+      } else {
+        if (idleKids.length > 2 && !q) {
+          inner += `<button class="idle-children-toggle" type="button" data-toggle-idle-children="${escA(s.id)}" data-default-collapsed="${defaultCollapsed ? "1" : "0"}" aria-expanded="true">▾ 收起 ${idleKids.length} 个空闲子会话</button>`;
+        }
+        for (const c of idleKids) inner += renderNode(c, depth + 1);
+      }
+    }
+    for (const d of dels) inner += delegateRow(s, d);
+    if (inner) out += `<div class="children-wrap">${inner}</div>`;
+    return out;
+  };
+
+  let html = "";
+  for (const r of roots) html += renderNode(r, 0);
+  // Render any cycle leftovers defensively.
+  for (const s of list) {
+    const sk = sidKey(s.id);
+    if (!sk || !visited.has(sk)) html += renderNode(s, 0);
+  }
+  return html;
+}
+
+function delegateRow(coord, d) {
+  const relayKey = `${coord.name}/${d.name}`;
+  const sidShort = shortSid(d.native_id);
+  const st = String(d.state || "").toLowerCase();
+  const isRunning = st === "running" || st === "working" || st === "active";
+  const tip = [
+    `@${d.name} (swarm worker via ${coord.name})`,
+    d.native_id ? `sid: ${stripSid(d.native_id)}` : "",
+    d.role ? `role: ${d.role}` : "",
+    d.state ? `state: ${d.state}` : "",
+  ].filter(Boolean).join(" · ");
+  return `
+    <button class="member child delegate ${view === relayKey ? "active" : ""}" data-open="${escA(relayKey)}" type="button" title="${escA(tip)}">
+      <span class="avatar sm delegate-av" aria-hidden="true">@</span>
+      <span class="member-body">
+        <span class="member-top">
+          <b>@${esc(d.name)}</b>
+          ${sidShort ? `<span class="sid-badge" role="button" tabindex="-1" data-copy-sid="${escA(sidShort)}" title="点击复制短 ID (${escA(stripSid(d.native_id))})">${esc(sidShort)}</span>` : ""}
+          ${d.role ? `<span class="agent-tag">${esc(d.role)}</span>` : ""}
+          ${st ? `<span class="seen num ${isRunning ? "working" : ""}">${esc(st)}</span>` : ""}
+        </span>
+        <span class="member-sub">
+          <span class="relay-pill">swarm · via ${esc(coord.name)}</span>
+        </span>
+      </span>
+    </button>`;
+}
+
+function memberRow(s, showBranch, isChild) {
   const pending = pendingBySession.get(s.name) || 0;
   const working = !!s.working;
   const since = s.state_at || s.last_seen || 0;
   const activity = ago(since, state.now);
+  const sidShort = shortSid(s.id);
+  const sidFull = stripSid(s.id);
+  const primaryTitle = s.title || (s.native_name && s.native_name.toLowerCase() !== s.name.toLowerCase() ? s.native_name : "");
+  const titleHTML = primaryTitle
+    ? `<div class="member-title" title="${escA(primaryTitle)}">${esc(primaryTitle)}</div>`
+    : "";
   const status = s.status
     ? `<div class="member-status" title="${escA(s.status)}">${esc(s.status)}</div>`
-    : `<div class="member-status empty">无状态公告</div>`;
+    : (!primaryTitle ? `<div class="member-status empty">无状态公告</div>` : "");
   const bits = [];
+  if (s.group) {
+    bits.push(`<span class="group-pill" title="分组 / Swarm: ${escA(s.group)}">${esc(s.group)}</span>`);
+  }
+  if (s.title && s.native_name && s.native_name.toLowerCase() !== s.name.toLowerCase()) {
+    bits.push(`<span class="agent-tag" title="Native Name">${esc(s.native_name)}</span>`);
+  }
   if (showBranch && s.branch && !["HEAD", "main", "master"].includes(s.branch)) {
     bits.push(`<span class="branch">${esc(s.branch)}</span>`);
   }
   if (s.delivery && s.delivery.driver) {
     bits.push(`<span class="driver" title="原生推送通道: ${escA(s.delivery.driver)}">${IC.bolt}${esc(s.delivery.driver)}</span>`);
   }
+  const tipParts = [s.title, s.native_name, sidFull ? "sid:" + sidFull : "", s.cwd, s.branch].filter(Boolean);
   return `
-    <button class="member ${view === s.name ? "active" : ""}${pending ? " pending" : ""}" data-open="${escA(s.name)}" type="button" title="${escA((s.cwd || "") + (s.branch ? " · " + s.branch : ""))}">
-      ${avatar(s.name, "", working)}
+    <button class="member ${isChild ? "child " : ""}${view === s.name ? "active" : ""}${pending ? " pending" : ""}" data-open="${escA(s.name)}" type="button" title="${escA(tipParts.join(" · "))}">
+      ${avatar(s.name, isChild ? "sm" : "", working)}
       <span class="member-body">
         <span class="member-top">
           <b>${esc(s.name)}</b>
+          ${sidShort ? `<span class="sid-badge" role="button" tabindex="-1" data-copy-sid="${escA(sidShort)}" title="点击复制短 ID (${escA(sidFull)})">${esc(sidShort)}</span>` : ""}
           <span class="agent-tag">${esc(s.agent || "?")}</span>
           <span class="seen num ${working ? "working" : ""}" title="${working ? "正在执行任务" : "空闲（可被定向 request 唤醒）"}">${esc(activity)}</span>
         </span>
+        ${titleHTML}
         ${status}
         <span class="member-sub">${bits.join("")}</span>
       </span>
@@ -1902,7 +2267,8 @@ function memberRow(s, showBranch) {
 
 /* ---- thread header & session strip --------------------------------------- */
 function renderThreadHead() {
-  const member = view !== "all" ? liveByName.get(view) : null;
+  const relay = view !== "all" ? parseRelayTarget(view) : null;
+  const member = view !== "all" ? (relay ? relay.coord : liveByName.get(view)) : null;
   $("backAll").classList.toggle("hidden", view === "all");
   $("filters").classList.toggle("hidden", view !== "all");
   const av = $("threadAvatar");
@@ -1915,39 +2281,111 @@ function renderThreadHead() {
     $("threadSub").textContent = state.sessions.length
       ? `${state.sessions.length} 个在线会话（${workingCount} 个进行中）· 最新消息在最下方`
       : "所有会话 · 最新消息在最下方";
+  } else if (relay) {
+    av.className = "avatar";
+    av.style.setProperty("--av-h", 272);
+    av.textContent = "@";
+    const dSid = relay.delegate ? shortSid(relay.delegate.native_id) : "";
+    $("threadTitle").innerHTML = `${esc("@" + relay.delName)}${dSid ? ` <span class="sid-badge" role="button" tabindex="-1" data-copy-sid="${escA(dSid)}" title="点击复制短 ID">${esc(dSid)}</span>` : ""} <span class="relay-pill">swarm · via ${esc(relay.coordName)}</span>`;
+    if (relay.coord) {
+      const bits = [
+        relay.delegate?.role || "swarm worker",
+        relay.delegate?.state ? relay.delegate.state.toLowerCase() : "",
+        `协调者 ${relay.coord.name}`,
+        relay.coord.group || "",
+      ].filter(Boolean);
+      $("threadSub").textContent = bits.join(" · ");
+    } else {
+      $("threadSub").textContent = `协调者 ${relay.coordName} 当前已离线`;
+    }
   } else {
     av.className = "avatar" + (isHuman(view) ? " human" : "");
     av.style.setProperty("--av-h", isHuman(view) ? 158 : hueFor(view));
     av.textContent = isHuman(view) ? "我" : initials(view);
-    $("threadTitle").textContent = member ? member.name : view;
     if (member) {
+      const sidShort = shortSid(member.id);
+      const label = member.title || (member.native_name && member.native_name.toLowerCase() !== member.name.toLowerCase() ? member.native_name : "");
+      $("threadTitle").innerHTML = `${esc(member.name)}${label ? `<span class="title-sep">·</span><span class="title-human" title="${escA(label)}">${esc(label)}</span>` : ""}${sidShort ? `<span class="sid-badge" role="button" tabindex="-1" data-copy-sid="${escA(sidShort)}" title="点击复制短 ID (${escA(stripSid(member.id))})">${esc(sidShort)}</span>` : ""}`;
       const stateLabel = (member.working ? "进行中 " : "空闲 ") + ago(member.state_at || member.last_seen || 0, state.now);
-      $("threadSub").textContent = [member.agent || "agent", stateLabel, member.branch || ""].filter(Boolean).join(" · ");
+      $("threadSub").textContent = [member.agent || "agent", stateLabel, member.branch || "", member.group || ""].filter(Boolean).join(" · ");
     } else {
+      $("threadTitle").textContent = view;
       $("threadSub").textContent = "该会话当前已离线（仅可查看历史消息）";
     }
   }
-  renderSessionStrip(member);
+  renderSessionStrip(member, relay);
   renderFilters();
 }
 
-function renderSessionStrip(member) {
+function renderSessionStrip(member, relay) {
   const el = $("sessionStrip");
-  if (view === "all" || !member) {
+  if (view === "all" || (!member && !relay)) {
     el.classList.add("hidden");
     stripSig = "";
     return;
   }
+  if (relay) {
+    const d = relay.delegate;
+    const dSid = d ? shortSid(d.native_id) : "";
+    const dFull = d ? stripSid(d.native_id) : "";
+    const coordSid = relay.coord ? shortSid(relay.coord.id) : "";
+    const addr = (coordSid || relay.coordName) + "/" + relay.delName;
+    const sig = JSON.stringify(["relay", view, !!relay.coord, d?.native_id, d?.role, d?.state, relay.coord?.group, relay.coord?.title]);
+    if (sig === stripSig && !el.classList.contains("hidden")) return;
+    stripSig = sig;
+    el.classList.remove("hidden");
+    const banner = `<div class="strip-relay-banner">${IC.arrowRight}<span>通过协调者 <b>${esc(relay.coordName)}</b> 转达给 <b>@${esc(relay.delName)}</b>${dSid ? ` (${esc(dSid)})` : ""} · 下方显示协调者消息流并高亮发往该 worker 的转达消息</span></div>`;
+    const chips = [];
+    if (relay.coord) {
+      chips.push(`<button class="meta-chip btn link-chip" type="button" data-open-session="${escA(relay.coord.name)}">查看协调者: ${esc(relay.coord.name)}</button>`);
+    }
+    if (dFull) {
+      chips.push(`<button class="meta-chip btn" type="button" data-copy-text="${escA(dFull)}" title="点击复制完整 Native ID: ${escA(dFull)}">${IC.copy}sid:${esc(dSid)}</button>`);
+    }
+    if (d && d.role) chips.push(`<span class="meta-chip">role: ${esc(d.role)}</span>`);
+    if (d && d.state) chips.push(`<span class="meta-chip">${esc(d.state)}</span>`);
+    if (relay.coord && relay.coord.group) chips.push(`<span class="meta-chip relay">swarm: ${esc(relay.coord.group)}</span>`);
+    chips.push(`<button class="meta-chip btn" type="button" data-copy-text="${escA(addr)}" title="复制转达地址: ${escA(addr)}">${IC.copy}${esc(addr)}</button>`);
+    el.innerHTML = `${banner}<div class="strip-meta">${chips.join("")}</div>`;
+    return;
+  }
   const stateText = (member.working ? "进行中 " : "空闲 ") + ago(member.state_at || member.last_seen || 0, state.now);
-  const sig = JSON.stringify([member.name, member.working, member.status, member.cwd, member.branch, member.delivery?.driver, member.delivery?.wake, stateText]);
+  const parentSess = member.parent_id ? liveById.get(sidKey(member.parent_id)) : null;
+  const sig = JSON.stringify([
+    member.id, member.name, member.working, member.status, member.title, member.native_name,
+    member.parent_id, parentSess?.name, member.group, member.cwd, member.branch,
+    member.delivery?.driver, member.delivery?.wake, stateText,
+  ]);
   if (sig === stripSig && !el.classList.contains("hidden")) return;
   stripSig = sig;
   el.classList.remove("hidden");
+  const titleLine = member.title
+    ? `<div class="strip-title">${esc(member.title)}</div>`
+    : "";
   const statusHTML = member.status
     ? `<div class="strip-status">${esc(member.status)}</div>`
-    : `<div class="strip-status empty">该会话尚未发布工作状态公告</div>`;
+    : (!member.title ? `<div class="strip-status empty">该会话尚未发布工作状态公告</div>` : "");
   const chips = [];
   chips.push(`<span class="meta-chip ${member.working ? "ok" : ""}">${esc(stateText)}</span>`);
+  const fullId = stripSid(member.id);
+  const sId = shortSid(member.id);
+  if (fullId) {
+    chips.push(`<button class="meta-chip btn" type="button" data-copy-text="${escA(fullId)}" title="点击复制完整 ID: ${escA(fullId)}">${IC.copy}sid:${esc(sId || fullId)}</button>`);
+  }
+  if (member.native_name && member.native_name.toLowerCase() !== member.name.toLowerCase()) {
+    chips.push(`<span class="meta-chip" title="原生角色 / 名称">role: ${esc(member.native_name)}</span>`);
+  }
+  if (member.group) {
+    chips.push(`<span class="meta-chip relay" title="Swarm / Team 分组">${esc(member.group)}</span>`);
+  }
+  if (member.parent_id) {
+    if (parentSess) {
+      const pTitle = parentSess.title ? " · " + parentSess.title.slice(0, 24) : "";
+      chips.push(`<button class="meta-chip btn link-chip" type="button" data-open-session="${escA(parentSess.name)}" title="跳转到上级会话 ${escA(parentSess.name)}">上级: ${esc(parentSess.name + pTitle)}</button>`);
+    } else {
+      chips.push(`<span class="meta-chip" title="上级会话已离线">上级: ${esc(shortSid(member.parent_id) || member.parent_id)} (离线)</span>`);
+    }
+  }
   if (member.branch) chips.push(`<span class="meta-chip">${IC.branch}${esc(member.branch)}</span>`);
   if (member.cwd) chips.push(`<button class="meta-chip btn" type="button" data-copy-text="${escA(member.cwd)}" title="点击复制完整路径: ${escA(member.cwd)}">${IC.folder}${esc(shortPath(member.cwd))}</button>`);
   if (member.delivery && member.delivery.driver) {
@@ -1955,7 +2393,7 @@ function renderSessionStrip(member) {
     chips.push(`<span class="meta-chip" title="原生实时推送通道">${IC.bolt}${esc(member.delivery.driver + wake)}</span>`);
   }
   chips.push(`<button class="meta-chip btn" type="button" data-copy-text="${escA(member.name)}" title="复制会话名">${IC.copy}复制名称</button>`);
-  el.innerHTML = `${statusHTML}<div class="strip-meta">${chips.join("")}</div>`;
+  el.innerHTML = `${titleLine}${statusHTML}<div class="strip-meta">${chips.join("")}</div>`;
 }
 
 /* ---- feed ---------------------------------------------------------------- */
@@ -2018,7 +2456,9 @@ function isPendingReq(m) {
 
 function visibleMessages() {
   let msgs = state.messages;
-  if (view !== "all") msgs = msgs.filter((m) => m.to !== "all" && (m.from === view || m.to === view));
+  const relay = view !== "all" ? parseRelayTarget(view) : null;
+  const threadPeer = relay ? relay.coordName : view;
+  if (view !== "all") msgs = msgs.filter((m) => m.to !== "all" && (m.from === threadPeer || m.to === threadPeer));
   if (view === "all" && filter !== "all") {
     msgs = msgs.filter((m) => filter === "broadcast" ? m.to === "all"
       : filter === "direct" ? m.to !== "all"
@@ -2027,7 +2467,7 @@ function visibleMessages() {
   const q = feedQuery.trim().toLowerCase();
   if (q) {
     msgs = msgs.filter((m) => {
-      const hay = [m.body, m.from, m.to, m.kind, m.messageId, m.context?.branch, m.context?.cwd].filter(Boolean).join(" ").toLowerCase();
+      const hay = [m.body, m.from, m.to, m.relayTarget, m.relayNativeId, m.kind, m.messageId, m.context?.branch, m.context?.cwd].filter(Boolean).join(" ").toLowerCase();
       return hay.includes(q);
     });
   }
@@ -2078,6 +2518,7 @@ function renderFeed(force) {
   let prevDay = "";
   let prevFrom = "";
   let prevTo = "";
+  let prevRelay = "";
   let prevTs = 0;
   for (let i = 0; i < msgs.length; i++) {
     const m = msgs[i];
@@ -2087,12 +2528,15 @@ function renderFeed(force) {
       prevDay = dk;
       prevFrom = "";
       prevTo = "";
+      prevRelay = "";
     }
-    const cont = prevFrom === m.from && prevTo === m.to && m.ts - prevTs < 300
+    const curRelay = m.relayTarget || "";
+    const cont = prevFrom === m.from && prevTo === m.to && prevRelay === curRelay && m.ts - prevTs < 300
       && !isPendingReq(m) && m.kind !== "urgent" && m.kind !== "request" && !m.replyTo;
     html += messageHTML(m, cont, deliveredList[i]);
     prevFrom = m.from;
     prevTo = m.to;
+    prevRelay = curRelay;
     prevTs = m.ts;
   }
   el.innerHTML = html;
@@ -2116,9 +2560,15 @@ function messageHTML(m, cont, delivered) {
          <b>${IC.reply}${esc(humanName(requester.from))}</b>
          <span>${esc((requester.body || "").replace(/```[\s\S]*?```/g, " [code] ").replace(/`/g, "").replace(/\s+/g, " ").trim().slice(0, 140))}</span>
        </button>` : "";
+  const activeRelay = view !== "all" ? parseRelayTarget(view) : null;
+  const threadPeer = activeRelay ? activeRelay.coordName : view;
+  const relayMatched = !!(activeRelay && m.relayTarget && m.relayTarget.toLowerCase() === activeRelay.delName.toLowerCase());
   const aud = broadcast
     ? `<span class="tag bc">广播</span>`
-    : (view === "all" || m.from === view ? `<span class="msg-dest">${IC.arrowRight}${esc(humanName(m.to))}</span>` : "");
+    : (view === "all" || m.from === threadPeer ? `<span class="msg-dest">${IC.arrowRight}${esc(humanName(m.to))}</span>` : "");
+  const relayTag = m.relayTarget
+    ? `<span class="tag relay" title="${escA(m.relayNativeId ? "转达目标 ID: " + stripSid(m.relayNativeId) : "通过协调者转达")}">→ @${esc(m.relayTarget)}</span>`
+    : "";
   const rState = reqState(m);
   if (delivered === undefined) delivered = deliveryState(m);
   let ctxHTML = "";
@@ -2154,6 +2604,7 @@ function messageHTML(m, cont, delivered) {
       ${senderBtn}
       ${agent && !mine ? `<span class="agent-tag">${esc(agent.agent || "?")}</span>` : ""}
       ${aud}
+      ${relayTag}
       ${(m.kind || "chat") === "chat" ? "" : `<span class="tag ${esc(m.kind)}">${esc(m.kind)}</span>`}
       <span class="msg-time num" title="${new Date(m.ts * 1000).toLocaleString()}">${fmtTime(m.ts)}</span>
     </div>`;
@@ -2161,7 +2612,7 @@ function messageHTML(m, cont, delivered) {
   const footContent = [rState, delivered, ctxHTML].filter(Boolean).join("");
 
   return `
-    <article class="msg${mine ? " mine" : ""}${broadcast ? " broadcast" : ""}${pending ? " pending" : ""}${cont ? " cont" : ""}${m.kind === "urgent" ? " urgent" : ""}" data-id="${escA(m.messageId)}">
+    <article class="msg${mine ? " mine" : ""}${broadcast ? " broadcast" : ""}${pending ? " pending" : ""}${relayMatched ? " relay-match" : ""}${cont ? " cont" : ""}${m.kind === "urgent" ? " urgent" : ""}" data-id="${escA(m.messageId)}">
       <div class="msg-gutter">${gutter}</div>
       <div class="msg-main">
         ${metaLine}
@@ -2238,16 +2689,25 @@ function setKind(k) {
 }
 
 function renderTargets() {
-  const sig = JSON.stringify(groups.map((g) => [
-    g.key, g.label, g.path, g.wts.map((w) => [w.cwd, w.branch]),
-    g.sessions.map((s) => [s.name, s.agent, s.branch, pendingBySession.get(s.name) || 0]),
-  ]));
+  const sig = JSON.stringify([
+    selected,
+    groups.map((g) => [
+      g.key, g.label, g.path, g.wts.map((w) => [w.cwd, w.branch]),
+      g.sessions.map((s) => [
+        s.id, s.name, s.title, s.agent, s.branch, pendingBySession.get(s.name) || 0,
+        unregisteredDelegates(s).map((d) => [d.name, d.native_id]),
+      ]),
+    ]),
+  ]);
   const sel = $("target");
   if (sig !== targetSig) {
     targetSig = sig;
-    const names = new Set(state.sessions.map((s) => s.name));
+    const validTargets = new Set(state.sessions.map((s) => s.name));
+    for (const s of state.sessions) {
+      for (const d of unregisteredDelegates(s)) validTargets.add(`${s.name}/${d.name}`);
+    }
     let html = `<optgroup label="广播"><option value="all">所有在线会话（${state.sessions.length}）</option></optgroup>`;
-    if (selected !== "all" && !names.has(selected)) {
+    if (selected !== "all" && !validTargets.has(selected)) {
       html = `<option value="${escA(selected)}" selected>已离线：${esc(selected)}</option>` + html;
     }
     for (const g of groups) {
@@ -2255,7 +2715,13 @@ function renderTargets() {
       for (const s of g.sessions) {
         const p = pendingBySession.get(s.name) || 0;
         const b = s.branch && s.branch !== "HEAD" ? " · " + s.branch : "";
-        html += `<option value="${escA(s.name)}"${s.name === selected ? " selected" : ""}>${esc(s.name)} · ${esc(s.agent || "?")}${esc(b)}${p ? " · 待回 " + p : ""}</option>`;
+        const t = s.title ? " · " + s.title.slice(0, 22) : "";
+        html += `<option value="${escA(s.name)}"${s.name === selected ? " selected" : ""}>${esc(s.name)}${esc(t)} · ${esc(s.agent || "?")}${esc(b)}${p ? " · 待回 " + p : ""}</option>`;
+        for (const d of unregisteredDelegates(s)) {
+          const rk = `${s.name}/${d.name}`;
+          const dSid = shortSid(d.native_id);
+          html += `<option value="${escA(rk)}"${rk === selected ? " selected" : ""}>&nbsp;&nbsp;↳ @${esc(d.name)} · via ${esc(s.name)}${dSid ? " (" + esc(dSid) + ")" : ""}</option>`;
+        }
       }
       html += "</optgroup>";
     }
@@ -2263,10 +2729,13 @@ function renderTargets() {
   }
   if ([...sel.options].some((o) => o.value === selected)) sel.value = selected;
   const ta = $("targetAvatar");
+  const relay = parseRelayTarget(selected);
   if (isHuman(selected)) {
     ta.className = "avatar sm human"; ta.textContent = "我"; ta.removeAttribute("style");
   } else if (selected === "all") {
     ta.className = "avatar sm hub"; ta.innerHTML = IC.hashSm; ta.removeAttribute("style");
+  } else if (relay) {
+    ta.className = "avatar sm"; ta.style.setProperty("--av-h", 272); ta.textContent = "@";
   } else {
     ta.className = "avatar sm"; ta.style.setProperty("--av-h", hueFor(selected)); ta.textContent = initials(selected);
   }
@@ -2275,8 +2744,13 @@ function renderTargets() {
 function updateHint() {
   const kind = $("kind").value;
   const target = $("target").value;
-  const name = target === "all" ? "所有在线会话" : target;
-  let text = "Enter 发送 · Shift+Enter 换行 · 支持 `行内代码` 与 ```代码块```";
+  const relay = parseRelayTarget(target);
+  const name = target === "all"
+    ? "所有在线会话"
+    : (relay ? `@${relay.delName} (经由 ${relay.coordName})` : target);
+  let text = relay
+    ? `经由协调者 ${relay.coordName} 转达给 @${relay.delName} · Enter 发送，Shift+Enter 换行`
+    : "Enter 发送 · Shift+Enter 换行 · 支持 `行内代码` 与 ```代码块```";
   let cls = "hintline";
   if (kind === "request") {
     text = target === "all"
@@ -2295,6 +2769,14 @@ function updateHint() {
   }
   $("hint").textContent = text;
   $("hint").className = cls;
+  const rbar = $("relaybar");
+  if (relay && !replyTo) {
+    const dSid = relay.delegate ? shortSid(relay.delegate.native_id) : "";
+    $("relaylabel").textContent = `通过协调者 ${relay.coordName} 转达给 @${relay.delName}${dSid ? " (" + dSid + ")" : ""}`;
+    rbar.classList.remove("hidden");
+  } else {
+    rbar.classList.add("hidden");
+  }
   $("replybar").classList.toggle("hidden", !replyTo);
   if (replyTo) {
     $("replylabel").textContent = `正在回复 ${replyFrom} 的消息`;
@@ -2308,9 +2790,12 @@ function renderComposer() {
   renderTargets();
   if (replyTo) $("kind").value = "reply";
   else if (!$("kind").value) $("kind").value = "chat";
+  const relay = view !== "all" ? parseRelayTarget(view) : null;
   $("body").placeholder = view === "all"
     ? "广播给所有在线会话…  Enter 发送，Shift+Enter 换行"
-    : `发送给 ${view}…  Enter 发送，Shift+Enter 换行`;
+    : (relay
+      ? `通过 ${relay.coordName} 转达给 @${relay.delName}…  Enter 发送，Shift+Enter 换行`
+      : `发送给 ${view}…  Enter 发送，Shift+Enter 换行`);
   updateHint();
 }
 
@@ -2467,7 +2952,9 @@ async function send() {
   if (body.length > 8192) { setNote("消息过长：最多 8192 字符", false); return; }
   const to = $("target").value;
   if (!to) { setNote("请选择收件人", false); return; }
-  if (to !== "all" && !liveByName.has(to)) { setNote("目标已离线，请重新选择收件人（不会自动改成广播）", false); return; }
+  const relay = parseRelayTarget(to);
+  const targetOnline = to === "all" || liveByName.has(to) || !!(relay && relay.coord);
+  if (!targetOnline) { setNote("目标已离线，请重新选择收件人（不会自动改成广播）", false); return; }
   sending = true;
   $("send").disabled = true;
   try {
@@ -2479,10 +2966,14 @@ async function send() {
     } else {
       let msg;
       if (r.dup) msg = "重复消息，已去重抑制";
+      else if (r.relayedVia) {
+        const rt = r.relayedTarget || (relay ? relay.delName : "");
+        msg = `已通过 ${r.relayedVia} 转达给 @${rt}` + (payload.kind === "request" ? " · 等待回复" : "");
+      }
       else if (payload.kind === "request" && to === "all") msg = `已广播 request 给 ${r.recipients || 0} 个会话（不会唤醒空闲会话）`;
-      else if (payload.kind === "request") msg = `已送达 ${to} · 等待回复（空闲会话已唤醒）`;
+      else if (payload.kind === "request") msg = `已送达 ${r.to || to} · 等待回复（空闲会话已唤醒）`;
       else if (to === "all") msg = `已广播给 ${r.recipients || 0} 个会话`;
-      else msg = `已送达 ${to}`;
+      else msg = `已送达 ${r.to || to}`;
       setNote(msg, true);
       $("body").value = "";
       drafts.delete(view);
@@ -2594,6 +3085,7 @@ function populateConfigModal(data) {
   $("cfgClearToken").checked = false;
   $("cfgTokenState").textContent = web.token_set ? "已设置" : "未设置";
   $("cfgIdleTTL").value = busCfg.idle_ttl != null ? String(busCfg.idle_ttl) : "86400";
+  $("cfgSubagentIdleTTL").value = busCfg.subagent_idle_ttl != null ? String(busCfg.subagent_idle_ttl) : "1800";
   $("cfgBusyTTL").value = busCfg.busy_ttl != null ? String(busCfg.busy_ttl) : "1200";
 
   const pill = $("cfgSvcPill");
@@ -2603,7 +3095,7 @@ function populateConfigModal(data) {
   pill.title = [svc.target, svc.detail].filter(Boolean).join("\n");
 
   const entries = Array.isArray(data.entries) ? data.entries : [];
-  for (const key of ["service.autostart", "web.enabled", "web.ui", "web.host", "web.port", "web.token", "bus.idle_ttl", "bus.busy_ttl"]) {
+  for (const key of ["service.autostart", "web.enabled", "web.ui", "web.host", "web.port", "web.token", "bus.idle_ttl", "bus.subagent_idle_ttl", "bus.busy_ttl"]) {
     const badge = $("env-" + key);
     if (!badge) continue;
     const entry = entries.find((e) => e.key === key);
@@ -2649,10 +3141,12 @@ async function saveConfigModal() {
   const host = $("cfgWebHost").value.trim();
   const port = Number($("cfgWebPort").value);
   const idleTTL = Number($("cfgIdleTTL").value);
+  const subagentIdleTTL = Number($("cfgSubagentIdleTTL").value);
   const busyTTL = Number($("cfgBusyTTL").value);
   if (!host) { showCfgBanner("web.host 不能为空", "err", false); return; }
   if (!Number.isInteger(port) || port < 1 || port > 65535) { showCfgBanner("web.port 必须是 1-65535 的整数", "err", false); return; }
   if (!Number.isInteger(idleTTL) || idleTTL < 0) { showCfgBanner("bus.idle_ttl 必须是 >= 0 的整数", "err", false); return; }
+  if (!Number.isInteger(subagentIdleTTL) || subagentIdleTTL < 0) { showCfgBanner("bus.subagent_idle_ttl 必须是 >= 0 的整数", "err", false); return; }
   if (!Number.isInteger(busyTTL) || busyTTL <= 0) { showCfgBanner("bus.busy_ttl 必须是 > 0 的整数", "err", false); return; }
 
   const updates = {};
@@ -2673,6 +3167,7 @@ async function saveConfigModal() {
   if (!cfgSnapshot || host !== (prevWeb.host || "127.0.0.1")) updates["web.host"] = host;
   if (!cfgSnapshot || port !== Number(prevWeb.port || 8787)) updates["web.port"] = port;
   if (!cfgSnapshot || idleTTL !== Number(prevBus.idle_ttl ?? 86400)) updates["bus.idle_ttl"] = idleTTL;
+  if (!cfgSnapshot || subagentIdleTTL !== Number(prevBus.subagent_idle_ttl ?? 1800)) updates["bus.subagent_idle_ttl"] = subagentIdleTTL;
   if (!cfgSnapshot || busyTTL !== Number(prevBus.busy_ttl ?? 1200)) updates["bus.busy_ttl"] = busyTTL;
   if (clearToken) unsets.push("web.token");
   else if (newToken) updates["web.token"] = newToken;
@@ -2751,6 +3246,27 @@ $("feedSearchClear").addEventListener("click", () => {
 });
 
 $("roster").addEventListener("click", (e) => {
+  const copySid = e.target.closest("[data-copy-sid]");
+  if (copySid) {
+    e.stopPropagation();
+    copyText(copySid.dataset.copySid, null);
+    return;
+  }
+  const idleToggle = e.target.closest("[data-toggle-idle-children]");
+  if (idleToggle) {
+    e.stopPropagation();
+    const pid = idleToggle.dataset.toggleIdleChildren;
+    const defCollapsed = idleToggle.dataset.defaultCollapsed === "1";
+    if (defCollapsed) {
+      if (expandedIdleParents.has(pid)) expandedIdleParents.delete(pid);
+      else expandedIdleParents.add(pid);
+    } else {
+      if (collapsedIdleParents.has(pid)) collapsedIdleParents.delete(pid);
+      else collapsedIdleParents.add(pid);
+    }
+    renderSidebar(true);
+    return;
+  }
   const showAll = e.target.closest("[data-act='show-all-sessions']");
   if (showAll) { setWorkingOnly(false); return; }
   const wsBtn = e.target.closest("[data-toggle-ws]");
@@ -2766,8 +3282,15 @@ $("roster").addEventListener("click", (e) => {
 });
 
 $("sessionStrip").addEventListener("click", (e) => {
+  const openBtn = e.target.closest("[data-open-session]");
+  if (openBtn) { openView(openBtn.dataset.openSession, false); return; }
   const b = e.target.closest("[data-copy-text]");
   if (b) copyText(b.dataset.copyText, null);
+});
+
+$("relayOpenCoord").addEventListener("click", () => {
+  const relay = parseRelayTarget($("target").value || view);
+  if (relay && relay.coordName) openView(relay.coordName, true);
 });
 
 $("feed").addEventListener("click", (e) => {
@@ -2785,6 +3308,8 @@ $("feed").addEventListener("click", (e) => {
 });
 
 $("threadHead").addEventListener("click", (e) => {
+  const copySid = e.target.closest("[data-copy-sid]");
+  if (copySid) { e.stopPropagation(); copyText(copySid.dataset.copySid, null); return; }
   if (e.target.closest("#backAll")) openView("all", false);
 });
 
