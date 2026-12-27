@@ -6,32 +6,44 @@ All notable user-visible changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-27
+
 ### Added
 
 - Added a usage audit of recorded agent sessions (`docs/usage-audit.md`, with
   the `scripts/usage-audit/` extraction, analysis and probe scripts) and the
   changes it motivated.
 - Added command-correlated session identity: tool hooks log the command they
-  precede, and a CLI invocation whose own arguments appear in that log resolves
-  to that session, so parallel sessions of a shared-PID host (kimi, dsh,
-  antigravity) no longer announce under each other's names. Kimi Code gained
-  the `PreToolUse` hook this needs.
-- Added `agentbus <command> --help`, `--to <target>` for `send` / `notify` /
-  `ask`, and `-a` for `who` / `peers`.
+  precede (supporting multiline scripts, line continuations, full binary paths /
+  `.exe`, long command prefixes, and multi-byte UTF-8), and a CLI invocation
+  whose own arguments appear in that log resolves to that session, so parallel
+  sessions of a shared-PID host (kimi, dsh, antigravity) no longer announce
+  under each other's names. Kimi Code gained the `PreToolUse` hook this needs.
+- Added `agentbus <command> --help` and `agentbus help <command>` across all
+  subcommands (including `setup`, `config`, `service`, `serve`, `stop`, `mcp`,
+  `hook`, and `primer`), `--to <target>` for `send` / `notify` / `ask`,
+  `--session` for `peers`, and `-a` for `who` / `peers`.
 - Added `AGENTBUS_ASK_WAIT` (default `60`), a `you are '<name>'` header to
   `agentbus peers` (CLI and MCP), a last-delivered line to an empty
-  `agentbus inbox`, and a cap of 25 idle rows on `who` / `peers --all`.
+  `agentbus inbox`, and a strict 25-row idle cap on `who` / `peers --all`
+  (shared across `same` / `sameRepo` / `other` groups in `peers --all`).
+- Added full search parameters (`query`, `sid`, `repo`, `title`, `agent`,
+  `working`) to DSH `agentbus_who` / `agentbus_peers`, plus `global` and
+  `reply_to` to DSH `agentbus_send`.
 
 ### Changed
 
-- Changed identity resolution so that, with several session variables
-  inherited, the one matching the running harness wins, then the one the
-  daemon knows; an inherited variable from another harness is never acted as
-  or registered under, even when it names a live session (the error names the
-  variable and suggests `--session <key>`). `AGENTBUS_AGENT` (or `register
-  --agent`) now also forces the harness this check judges against.
+- Changed identity resolution (CLI and MCP) so that, with several session
+  variables inherited, the one matching the running harness wins (never
+  overridden by a sibling's last-writer pidmap), then the one the daemon knows;
+  an inherited variable from another harness is symmetrically refused across
+  all harnesses even when it names a live session (the error names the variable
+  and suggests `--session <key>`). `AGENTBUS_AGENT` (or `register --agent`)
+  forces the harness this check judges against, and explicit `--session <key>`
+  values are preserved verbatim (including `pid:` keys).
 - Changed `agentbus ask` to wait 60 s by default (was 120 s) and to accept only
-  a reply that postdates the request; the timeout text now says a late reply is
+  a reply that postdates the request (with nanosecond + sequence ordering for
+  same-second/same-tick sends); the timeout text now says a late reply is
   injected automatically.
 - Changed the `agentbus` skill (4.8 KB → 3.6 KB), primer text, MCP and DSH tool
   descriptions to match: `peers` once at task start, no inbox polling.
@@ -41,11 +53,16 @@ All notable user-visible changes are documented here. The format follows
 - Fixed a directed `send` / `ask` to the sender's own name being silently
   self-delivered; it is now refused with an explanation.
 - Fixed `agentbus ask` returning an older uncorrelated `--kind reply` note as
-  the answer.
+  the answer, and DSH `agentbus_ask` overriding `AGENTBUS_ASK_WAIT`.
 - Fixed `agentbus reply` reporting a bare "no recent peer message" when the
-  sender had left the bus.
+  sender had left the bus or targeted the caller's own name.
 - Fixed forgotten sessions self-registering only for Antigravity; every
   harness-trusted identity now re-registers on the spot.
+- Fixed `prunePidMap` stripping only `.d` (not `.pending`), which would evict
+  live hosts' command-correlation logs, and fixed foreign inherited session
+  variables suppressing pidmap / `.pending` recording for child harnesses.
+- Fixed byte-index truncation in `normalizeCommand` and `inboxEmptyText` that
+  could split multi-byte UTF-8 characters.
 
 ## [0.7.0] - 2026-12-26
 
