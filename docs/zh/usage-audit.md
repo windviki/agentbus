@@ -177,17 +177,17 @@ agentbus notify "text"          -> agentbus: usage: agentbus notify <target|all>
 
 | 领域 | 改动 | 测试 |
 |---|---|---|
-| 身份 | harness 发出的每个工具 hook（`PreToolUse` / `BeforeTool`）记录*它所前导的命令 → 会话 key*（`pidmap/<pid>-<start>.pending`，保留 10 分钟）；CLI 先用自己的 argv 去这份列表里匹配，再回退到按 cwd 分区的 pidmap，共享 PID 宿主的并行会话不再碰撞。Kimi 为此补上了 `PreToolUse` hook | `identity_test.go`、`setup_test.go` |
-| 身份 | 同时设置多个会话变量时，与当前进程 harness 一致者优先，其次 daemon 已认识的；指向其他 harness 的继承变量永远不会被据以行事——那个会话还在线也一样，否则这个 shell 会直接读走它的收件箱（探针第 6 步）——报错会点名它。ZCode 用三个变量导出同一个 id，判定时合在一起看，缺少 hook 关联 key 的 zcode 会话不会被误判成外来的；`AGENTBUS_AGENT` 或 `register --agent` 可声明这一判定所用的 harness | `identity_test.go` |
+| 身份 | harness 发出的每个工具 hook（`PreToolUse` / `BeforeTool`）记录*它所前导的命令 → 会话 key*（`pidmap/<pid>-<start>.pending`，保留 10 分钟，存活宿主清理时保留，仅继承外部环境变量时仍正常记录）；匹配支持多行脚本、续行符、完整路径/Windows `.exe`、超长前缀裁剪及多字节 UTF-8，共享 PID 宿主的并行会话不再碰撞。Kimi 为此补上了 `PreToolUse` hook | `identity_test.go`、`pidmap_test.go`、`setup_test.go` |
+| 身份 | 同时设置多个会话变量时，与当前进程 harness 一致者优先（且不被兄弟会话的 last-writer pidmap 覆盖），其次 daemon 已认识的；指向其他 harness 的继承变量对所有 harness 对称拒绝——那个会话还在线也一样，否则这个 shell 会直接读走它的收件箱（探针第 6 步）——报错会点名它。ZCode 三个同名变量合在一起看；`AGENTBUS_AGENT` 或 `register --agent` 可声明当前 harness；显式 `--session <key>` 原样保留（支持 `pid:` 等）；MCP `resolveIdentity` 同步遵循 harness 匹配优先 | `identity_test.go`、`internal/mcp/mcp_test.go` |
 | 身份 | harness 可信的 key 被总线遗忘时会即时重新注册，对所有 harness 生效（原来只限 antigravity）；不可信的 key 只给出解释 | `identity_test.go` |
 | 身份 | daemon 拒绝目标等于发送者的定向 `send`/`ask`，给出解释而不是静默自发 | `internal/bus/audit_test.go` |
-| `ask` | 默认等待 120 s → 60 s（`AGENTBUS_ASK_WAIT`）；只接受晚于请求的回复；超时文案说明迟到回复会自动注入 | `internal/bus/audit_test.go`、`internal/server/audit_test.go` |
-| `reply` | 无可答时说明发送者是否已离开总线、或请求其实发给了调用者自己的名字，调用者不必再试 | `internal/server/audit_test.go`、`internal/bus/audit_test.go` |
-| `inbox` | 收件箱为空时打印最后一条已投递消息（多久前、来自谁、什么类型），一次检查就能确定“是不是错过了” | `identity_test.go` |
-| `peers` | 首行标明调用者：`you are 'name' [agent] · working 3m · "<status>"` | `identity_test.go`、`internal/mcp/mcp_test.go` |
-| `who`/`peers --all` | 空闲行最多列最近活跃的 25 个，并给收窄提示 | `internal/bus/audit_test.go` |
-| CLI | `agentbus <cmd> --help` 打印该命令的用法、flag 和示例；`send/notify/ask --to`；`who/peers -a`；精简的未知命令报错；`notify` 漏目标、`reply` 无可答时的针对性提示 | `identity_test.go`、`recover_test.go` |
-| 描述 | MCP `who`/`peers` 补上 v0.7 搜索参数和当前默认值；dsh 插件工具写明多键寻址和 `query`；skill 从 4.8 KB 精简到 3.6 KB，开篇即“任务开始时跑一次 `peers`”，不再推荐 `inbox --peek` / 120 s | `internal/mcp/mcp_test.go`、`test/e2e.sh` |
+| `ask` | 默认等待 120 s → 60 s（`AGENTBUS_ASK_WAIT`）；只接受晚于请求的回复（同秒/同 tick 按纳秒与递增序列号判定）；超时文案说明迟到回复会自动注入 | `internal/bus/audit_test.go`、`internal/server/audit_test.go` |
+| `reply` | 无可答时说明发送者是否已离开总线、或目标就是调用者自己的名字，调用者不必再试 | `internal/server/audit_test.go`、`internal/bus/audit_test.go` |
+| `inbox` | 收件箱为空时打印最后一条已投递消息（多久前、来自谁、什么类型，按 UTF-8 字符边界安全截断），一次检查就能确定“是不是错过了” | `identity_test.go`、`internal/mcp/mcp_test.go` |
+| `peers` | 首行标明调用者：`you are 'name' [agent] · working 3m · "<status>"`，并支持 `--session` | `identity_test.go`、`internal/mcp/mcp_test.go` |
+| `who`/`peers --all` | 空闲行严格限制在最近活跃的 25 个（含同时间戳去重，且 `peers --all` 在 `same`/`sameRepo`/`other` 间共享 25 条配额），并给收窄提示 | `internal/bus/audit_test.go`、`internal/mcp/mcp_test.go` |
+| CLI | `agentbus <cmd> --help` 与 `agentbus help <cmd>` 覆盖所有子命令（含 `setup`、`config`、`service`、`serve`、`stop`、`mcp`、`hook`、`primer`）；`send/notify/ask --to`；`who/peers -a`；精简的未知命令报错；`notify` 漏目标、`reply` 无可答时的针对性提示 | `identity_test.go`、`recover_test.go` |
+| 描述 | MCP `who`/`peers` 补上 v0.7 搜索参数和当前默认值；dsh 插件工具补齐完整搜索参数（`query`/`sid`/`repo`/`title`/`agent`/`working`）、`send` 的 `global`/`reply_to` 并遵循 `AGENTBUS_ASK_WAIT`；skill 从 4.8 KB 精简到 3.6 KB，开篇即“任务开始时跑一次 `peers`”，不再推荐 `inbox --peek` / 120 s | `internal/mcp/mcp_test.go`、`test/e2e.sh`、`test/dsh-idle-wake.mjs` |
 
 改动前后各跑一次 `scripts/usage-audit/probe-cli.sh`，可在隔离的 bus home 上逐条看到
 行为变化。

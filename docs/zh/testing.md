@@ -173,7 +173,7 @@ printf '%s' '{"hook_event_name":"Stop",...}' | agentbus hook
 二进制与 daemon，对 mock loopback Harness 端点验证，而非真实模型：Claude 带鉴权
 socket frame（含空闲策略且不重复）、Kimi `steer` + 幂等空闲 `prompts` + accepted
 回执，以及 Codex 活动 turn 异步 `additionalContext`。`test/dsh-idle-wake.mjs`
-还验证活动中 DSH 推送。生成的 9 事件 Kimi 配置通过 `kimi doctor`。这些测试不花
+还验证活动中 DSH 推送。生成的 10 事件 Kimi 配置通过 `kimi doctor`。这些测试不花
 模型额度，验证的是传输与生命周期行为，不宣称真实模型已处理原生消息。
 
 ### 原生 Windows 验证（2026-12-17）

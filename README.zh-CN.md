@@ -138,7 +138,7 @@ Windows 安装器会构建 `%LOCALAPPDATA%\Programs\agentbus\bin\agentbus.exe`�
 |---|---|---|
 | **Claude Code** | 原生 inbox socket + 9 个 hooks（含 `PreCompact`）+ 共享 skill | 工具调用间投递；原生 request/urgent 唤醒；hooks 降级 |
 | **ZCode** | `~/.zcode/cli/config.json` 6 个 hooks + 共享 skill | 下一安全 hook；`Stop` 时 urgent + 定向 request |
-| **Kimi Code** | Server API + 9 个 hooks + `AGENTS.md` 契约 + skill | 活动 `steer`；空闲 request/urgent 幂等 `prompts`；hooks 降级 |
+| **Kimi Code** | Server API + 10 个 hooks + `AGENTS.md` 契约 + skill | 活动 `steer`；空闲 request/urgent 幂等 `prompts`；hooks 降级 |
 | **DSH** | 原生 Cordis 插件 + 每 agent 长轮询 watcher + skill | 活动 `agent.steer`；空闲 request/urgent 唤醒 |
 | **Codex** | `$CODEX_HOME/hooks.json` + 活动 turn 异步 watcher + skill | 下一模型请求；Stop 后不唤醒（需在 `/hooks` 审核信任） |
 | **Antigravity (`agy`)** | 原生插件（`~/.gemini/config/plugins/agentbus`）含 hooks + skill | 每次模型调用前 `PreInvocation`；`Stop` 时 urgent + 定向 request 续跑 |
@@ -193,16 +193,17 @@ agentbus config [--get|get] <key> | [set] <key> <value> | [--unset|unset] <key>
 agentbus service status|install|uninstall|start|stop|restart
 agentbus hook                              # hook 入口（从 stdin 读 JSON）
 agentbus register [--name bob]             # 手动加入
-agentbus who [--all] [-v|--json]           # 正在工作的会话（--all：含空闲）
-agentbus peers [--cwd DIR] [--all] [--json] # you are '<name>' + 按工作区分组的会话
+agentbus who [-a|--all] [-v|--json]         # 正在工作的会话（--all：含最近 25 个空闲）
+agentbus peers [--cwd DIR] [-a|--all] [--json] # you are '<name>' + 按工作区分组的会话
 agentbus state working|idle                # 上报本会话的回合状态（hook 会自动做）
 agentbus announce "fixing auth in wt-auth" # 发布状态
-agentbus send <name|all> "message"         # --kind chat|request|reply|notice|urgent [--global]
+agentbus send <name|all|--to T> "message"  # --kind chat|request|reply|notice|urgent [--global]
 agentbus receipt <message-id> [--json]     # 逐收件人 queued / pushing / accepted
-agentbus ask <name> "question" [--wait 60]  # 请求-答复；迟到回复会自动注入；--wait 0 = 异步
+agentbus ask <name|--to T> "question" [--wait 60] # 请求-答复；迟到回复会自动注入；--wait 0 = 异步
 agentbus reply "message" [--to <name>]     # 回复最近一条对端消息
-agentbus notify <name|all> "information"   # 单向通知 [--global]
+agentbus notify <name|all|--to T> "info"   # 单向通知 [--global]
 agentbus inbox [--wait 60] [--peek]        # 补看收件箱（hook 会自动投递）
+agentbus <command> --help                  # 查看单个命令的用法、flag 与示例
 agentbus prune [--idle 0]                  # 清理陈旧空闲会话
 agentbus primer                            # 打印会话契约
 agentbus log [-n 20]                       # 最近总线流量
@@ -211,8 +212,8 @@ agentbus status | doctor                   # daemon / 安装自检
 agentbus serve [--detach] | stop           # daemon 生命周期
 ```
 
-flag 放在位置参数之前（Go `flag` 约定）：
-`agentbus send --kind urgent bob "stop touching main"`。
+flag 可放在位置参数前后（如 `agentbus reply "done" --to bob` 或 `agentbus send --kind urgent bob "stop touching main"`）；
+随时可用 `agentbus <command> --help`（或 `agentbus help <command>`）查看单个命令的帮助与示例。
 
 ## 看板、MCP 与 A2A
 

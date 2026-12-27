@@ -214,16 +214,17 @@ agentbus config [--get|get] <key> | [set] <key> <value> | [--unset|unset] <key>
 agentbus service status|install|uninstall|start|stop|restart
 agentbus hook                              # hook entrypoint (reads JSON on stdin)
 agentbus register [--name bob]             # join manually
-agentbus who [--all] [-v|--json]           # sessions working now (--all: idle too)
-agentbus peers [--cwd DIR] [--all] [--json] # you are '<name>' + working sessions by workspace
+agentbus who [-a|--all] [-v|--json]         # sessions working now (--all: 25 freshest idle)
+agentbus peers [--cwd DIR] [-a|--all] [--json] # you are '<name>' + working sessions by workspace
 agentbus state working|idle                # report this session's turn state (hooks do it)
 agentbus announce "fixing auth in wt-auth" # publish status
-agentbus send <name|all> "message"         # --kind chat|request|reply|notice|urgent [--global]
+agentbus send <name|all|--to T> "message"  # --kind chat|request|reply|notice|urgent [--global]
 agentbus receipt <message-id> [--json]     # queued / pushing / accepted per recipient
-agentbus ask <name> "question" [--wait 60]  # request-reply; a late reply is injected; --wait 0 = asynchronous
+agentbus ask <name|--to T> "question" [--wait 60] # request-reply; a late reply is injected; --wait 0 = async
 agentbus reply "message" [--to <name>]     # answer the newest peer message
-agentbus notify <name|all> "information"   # one-way notice [--global]
+agentbus notify <name|all|--to T> "info"   # one-way notice [--global]
 agentbus inbox [--wait 60] [--peek]        # catch up (hooks deliver mail automatically)
+agentbus <command> --help                  # usage, flags and examples for one command
 agentbus prune [--idle 0]                  # evict stale idle sessions
 agentbus primer                            # print the session contract
 agentbus log [-n 20]                       # recent bus traffic
@@ -232,8 +233,9 @@ agentbus status | doctor                   # daemon / installation checks
 agentbus serve [--detach] | stop           # daemon lifecycle
 ```
 
-Flags go before positional arguments (Go `flag` convention):
-`agentbus send --kind urgent bob "stop touching main"`.
+Flags may appear before or after positional arguments (for example
+`agentbus reply "done" --to bob` or `agentbus send --kind urgent bob "stop touching main"`).
+Run `agentbus <command> --help` (or `agentbus help <command>`) for per-command flags and examples.
 
 ## Dashboard, MCP, A2A
 

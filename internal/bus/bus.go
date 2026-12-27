@@ -1355,21 +1355,33 @@ func ActivityTs(s Session) int64 {
 // CapIdleRows keeps every working session in order and at most max idle ones
 // (the most recently active), reporting how many idle rows were dropped.
 func CapIdleRows(sessions []Session, max int) ([]Session, int) {
-	var ts []int64
-	for _, s := range sessions {
+	var idleIdx []int
+	for i, s := range sessions {
 		if !s.Working {
-			ts = append(ts, ActivityTs(s))
+			idleIdx = append(idleIdx, i)
 		}
 	}
-	if len(ts) <= max {
+	if max < 0 {
+		max = 0
+	}
+	if len(idleIdx) <= max {
 		return sessions, 0
 	}
-	sort.Slice(ts, func(i, j int) bool { return ts[i] > ts[j] })
-	cutoff := ts[max-1]
-	kept := make([]Session, 0, len(sessions))
+	sort.Slice(idleIdx, func(i, j int) bool {
+		ti, tj := ActivityTs(sessions[idleIdx[i]]), ActivityTs(sessions[idleIdx[j]])
+		if ti != tj {
+			return ti > tj
+		}
+		return idleIdx[i] < idleIdx[j]
+	})
+	keepIdle := make(map[int]bool, max)
+	for _, idx := range idleIdx[:max] {
+		keepIdle[idx] = true
+	}
+	kept := make([]Session, 0, len(sessions)-(len(idleIdx)-max))
 	dropped := 0
-	for _, s := range sessions {
-		if s.Working || ActivityTs(s) >= cutoff {
+	for i, s := range sessions {
+		if s.Working || keepIdle[i] {
 			kept = append(kept, s)
 		} else {
 			dropped++
@@ -1415,27 +1427,56 @@ func (b *Bus) Leave(id string) bool {
 
 // replyPostdates reports whether an uncorrelated reply-kind message was sent
 // after the request it might answer. Seconds are compared first; within one
-// second the nanosecond timestamps embedded in the ids decide.
+// second the nanosecond timestamp and monotonic sequence embedded in the ids
+// decide (so coarse timer ticks on Windows or fake clocks still order cleanly).
 func replyPostdates(m Msg, requestID string, since int64) bool {
 	if m.Ts != since {
 		return m.Ts > since
 	}
-	a, b := msgNanos(m.ID), msgNanos(requestID)
-	return a == 0 || b == 0 || a > b
+	na, sa, okA := msgOrder(m.ID)
+	nb, sb, okB := msgOrder(requestID)
+	if !okA || !okB {
+		return true
+	}
+	if na != nb {
+		return na > nb
+	}
+	return sa > sb
 }
 
-// msgNanos returns the nanosecond timestamp encoded in a message id
-// (m<unix-nano-hex>-<seq-hex>), or 0 when the id has another shape.
-func msgNanos(id string) int64 {
+// msgAfter reports whether a is strictly newer than or equal to b when
+// picking the latest message across recent / mine / inbox.
+func msgAfter(a, b Msg) bool {
+	if a.Ts != b.Ts {
+		return a.Ts > b.Ts
+	}
+	na, sa, okA := msgOrder(a.ID)
+	nb, sb, okB := msgOrder(b.ID)
+	if !okA || !okB {
+		return true
+	}
+	if na != nb {
+		return na > nb
+	}
+	return sa >= sb
+}
+
+// msgOrder parses the nanosecond timestamp and sequence counter encoded in a
+// message id (m<unix-nano-hex>-<seq-hex>).
+func msgOrder(id string) (nanos int64, seq uint64, ok bool) {
 	i := strings.IndexByte(id, '-')
-	if len(id) < 3 || id[0] != 'm' || i <= 1 {
-		return 0
+	if len(id) < 4 || id[0] != 'm' || i <= 1 || i+1 >= len(id) {
+		return 0, 0, false
 	}
 	n, err := strconv.ParseInt(id[1:i], 16, 64)
 	if err != nil {
-		return 0
+		return 0, 0, false
 	}
-	return n
+	s, err := strconv.ParseUint(id[i+1:], 16, 64)
+	if err != nil {
+		return 0, 0, false
+	}
+	return n, s, true
 }
 
 // Mine returns recently-delivered messages (post-ack, for re-reading).
@@ -1494,7 +1535,6 @@ func (b *Bus) ReplyTarget(id, peer string) (Msg, bool, string) {
 	}
 	var best, newest Msg
 	var found, any bool
-	bestTs, newestTs := int64(-1), int64(-1)
 	consider := func(m Msg) {
 		if m.From == "" {
 			return
@@ -1505,12 +1545,12 @@ func (b *Bus) ReplyTarget(id, peer string) (Msg, bool, string) {
 		if peer != "" && strings.ToLower(m.From) != peer {
 			return
 		}
-		if m.Ts >= newestTs {
-			newest, newestTs, any = m, m.Ts, true
+		if !any || msgAfter(m, newest) {
+			newest, any = m, true
 		}
 		// Own messages are never a reply target; they only explain a miss.
-		if m.From != name && live(m) && m.Ts >= bestTs {
-			best, bestTs, found = m, m.Ts, true
+		if m.From != name && live(m) && (!found || msgAfter(m, best)) {
+			best, found = m, true
 		}
 	}
 	for _, m := range b.recent {
@@ -1526,6 +1566,9 @@ func (b *Bus) ReplyTarget(id, peer string) (Msg, bool, string) {
 		return best, true, ReplyNone
 	}
 	if !any {
+		if peer != "" && peer == name {
+			return Msg{}, false, ReplySelf
+		}
 		return Msg{}, false, ReplyNone
 	}
 	if newest.From == name {

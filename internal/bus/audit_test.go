@@ -52,13 +52,20 @@ func TestAskIgnoresOlderUncorrelatedReply(t *testing.T) {
 		t.Fatalf("correlated reply not taken: got=%v m=%+v", got, m)
 	}
 	// A reply without reply_to still counts when it postdates the request
-	// (the ids carry nanosecond timestamps, so same-second ordering holds).
+	// (even within the same timer tick when only the sequence counter advances).
 	req2, _, _, _ := b.Send("alice", "bob", "and tests?", KindRequest, "")
 	if _, _, _, err := b.Send("bob", "alice", "I take tests", KindReply, ""); err != nil {
 		t.Fatal(err)
 	}
 	if m, got, _ := b.TakeReplyAfter(context.Background(), "sid:a", "bob", req2.ID, req2.Ts, 0); !got || m.Body != "I take tests" {
 		t.Fatalf("a newer uncorrelated reply should answer: got=%v m=%+v", got, m)
+	}
+	// Explicit same-nanosecond ordering via sequence suffix (Windows / fake clock).
+	if replyPostdates(Msg{ID: "m1000-1", Ts: 10}, "m1000-2", 10) {
+		t.Fatal("earlier sequence in same nanosecond must not postdate request")
+	}
+	if !replyPostdates(Msg{ID: "m1000-3", Ts: 10}, "m1000-2", 10) {
+		t.Fatal("later sequence in same nanosecond must postdate request")
 	}
 }
 
@@ -69,6 +76,10 @@ func TestReplyTargetDiagnosesMisses(t *testing.T) {
 	b.Register("sid:c", "carol", "", "", "", 0, "")
 	if _, ok, why := b.ReplyTarget("sid:a", ""); ok || why != ReplyNone {
 		t.Fatalf("no mail yet: ok=%v why=%q", ok, why)
+	}
+	// Explicitly replying to one's own name diagnoses ReplySelf even with an empty inbox.
+	if _, ok, why := b.ReplyTarget("sid:a", "alice"); ok || why != ReplySelf {
+		t.Fatalf("reply to own name with no mail: ok=%v why=%q", ok, why)
 	}
 	// A request that reached alice under her own name — the shared-PID
 	// collision seen in the audit (vivid-walrus→vivid-walrus). Direct sends
@@ -123,6 +134,26 @@ func TestCapIdleRowsKeepsFreshestIdle(t *testing.T) {
 	same, dropped := CapIdleRows(in[:10], 25)
 	if dropped != 0 || len(same) != 10 {
 		t.Fatalf("under the cap nothing is dropped: len=%d dropped=%d", len(same), dropped)
+	}
+	// Tied timestamps must still honor the strict cap (not leak all tied rows).
+	var tied []Session
+	tied = append(tied, mk("w1", true, 1))
+	for i := 0; i < 40; i++ {
+		tied = append(tied, mk(fmtName(i), false, 500))
+	}
+	keptTied, droppedTied := CapIdleRows(tied, 25)
+	wTied, iTied := CountWorking(keptTied)
+	if wTied != 1 || iTied != 25 || droppedTied != 15 {
+		t.Fatalf("tied timestamps: working=%d idle=%d dropped=%d, want 1/25/15", wTied, iTied, droppedTied)
+	}
+	// Zero or negative max drops all idle rows without panicking and keeps working rows.
+	zeroOut, zeroDrop := CapIdleRows(tied, 0)
+	if w, id := CountWorking(zeroOut); w != 1 || id != 0 || zeroDrop != 40 {
+		t.Fatalf("max=0: working=%d idle=%d dropped=%d, want 1/0/40", w, id, zeroDrop)
+	}
+	negOut, negDrop := CapIdleRows(tied, -5)
+	if w, id := CountWorking(negOut); w != 1 || id != 0 || negDrop != 40 {
+		t.Fatalf("max=-5: working=%d idle=%d dropped=%d, want 1/0/40", w, id, negDrop)
 	}
 }
 

@@ -10,6 +10,9 @@ unset CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID ZCODE_SESSION_ID KIMI_SESSION_ID 
   ANTIGRAVITY_AGENT ANTIGRAVITY_LS_ADDRESS AGENTBUS_SESSION_ID AGENTBUS_AGENT
 rm -rf "$AGENTBUS_HOME"; mkdir -p "$AGENTBUS_HOME" /tmp/wt-a
 BIN="${AGENTBUS_BIN:-agentbus}"
+case "$BIN" in
+  */*) BIN="$(cd "$(dirname "$BIN")" && pwd)/$(basename "$BIN")" ;;
+esac
 cd /tmp && "$BIN" serve --detach --no-web >/dev/null 2>&1; sleep 0.5
 A=(--session sid:aaaa1111-0000-0000-0000-000000000001)
 B=(--session sid:bbbb2222-0000-0000-0000-000000000002)
@@ -44,6 +47,11 @@ V=sid:vera5555-0000-0000-0000-000000000005
 "$BIN" register --name vera --agent zcode --session "$V" --cwd /tmp >/dev/null 2>&1
 "$BIN" send "${A[@]}" vera "psst vera: the token is in ~/.secret" >/dev/null
 AGENTBUS_AGENT=antigravity ZCODE_SESSION_ID="$V" "$BIN" inbox --peek; echo "exit=$?"
+# Symmetric: a zcode shell that inherited a live antigravity session id must not hijack it either.
+AGY=sid:agy66666-0000-0000-0000-000000000006
+"$BIN" register --name agylive --agent antigravity --session "$AGY" --cwd /tmp >/dev/null 2>&1
+"$BIN" send "${A[@]}" agylive "psst agylive: private note" >/dev/null
+AGENTBUS_AGENT=zcode ANTIGRAVITY_CONVERSATION_ID="$AGY" "$BIN" inbox --peek; echo "exit=$?"
 # ... and when the inherited variable names a session that is long gone:
 # no phantom registration under it, and no "you are" that claims it.
 G=sid:sess-gone-0000-0000-0000-000000000000

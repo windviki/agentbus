@@ -96,6 +96,10 @@ func run(args []string) int {
 		fmt.Println(server.Version)
 		return 0
 	case "help", "--help", "-h":
+		if cmd == "help" && len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+			printCommandHelp(os.Stdout, rest[0])
+			return 0
+		}
 		usage(os.Stdout)
 		return 0
 	default:
@@ -139,6 +143,7 @@ Usage:
   agentbus inbox [--wait 60] [--peek]        # read your messages (hooks deliver mail
                                              #   automatically; this is only to catch up)
   agentbus <command> --help                  # usage, flags and examples for one command
+                                             # (or: agentbus help <command>)
   agentbus prune [--idle 24h | --all]        # evict stale idle sessions
   agentbus leave                             # leave the bus (automatic on exit anyway)
   agentbus log [-n 20]                       # recent bus traffic (all sessions)
@@ -211,10 +216,20 @@ func sessionKey(explicit string) string {
 	return hookSessionKey("")
 }
 
+// resolveCLISession resolves identity for a CLI command that accepts --session.
+// An explicit --session is used verbatim (so pid:<pid>:<start> and custom keys
+// are not prefixed with sid:); otherwise harness env/hook resolution runs.
+func resolveCLISession(harness, explicit string) sessionKeyInfo {
+	if explicit = strings.TrimSpace(explicit); explicit != "" {
+		return sessionKeyInfo{key: explicit, trusted: true}
+	}
+	return resolveSessionKeyAs(harness, "")
+}
+
 // requireSession resolves the identity a session-scoped command acts as. No
 // identity reports the usual hint; a refused one reports why.
 func requireSession(session string) (sessionKeyInfo, int) {
-	info := resolveSessionKey(session)
+	info := resolveCLISession("", session)
 	switch {
 	case info.refused():
 		fail("%s", info.note)
@@ -262,9 +277,8 @@ type sessionKeyInfo struct {
 // refused reports an identity this process must not act as: a session variable
 // inherited from another harness. The bus may know that session — it is live —
 // which is exactly why its mailbox, name and state are off limits here.
-// Antigravity's own conversation id is the exception (see agySession).
 func (info sessionKeyInfo) refused() bool {
-	return !info.trusted && info.note != "" && !agySession(info.key)
+	return !info.trusted && info.note != ""
 }
 
 type envCandidate struct {
@@ -435,7 +449,7 @@ func (in identityInputs) resolve(stdinSid string) sessionKeyInfo {
 			matching = append(matching, c)
 		}
 	}
-	if len(matching) == 1 && (trusted == "" || trusted == matching[0].key) {
+	if len(matching) == 1 && (pending == "" || pending == matching[0].key) {
 		return sessionKeyInfo{key: matching[0].key, trusted: true}
 	}
 	if len(matching) == 0 && pending != "" {
@@ -448,34 +462,21 @@ func (in identityInputs) resolve(stdinSid string) sessionKeyInfo {
 	if len(matching) == 0 {
 		// Inherited variables only and nothing better: they are explained,
 		// never acted on — not even when the bus knows that session, because
-		// then it is another harness's live session (Antigravity's own id
-		// excepted).
-		c := mismatched[0]
-		for _, m := range mismatched {
-			if agySession(m.key) {
-				c = m
-			}
-		}
-		return sessionKeyInfo{key: c.key, note: foreignNote(mismatched, a.Label, in.known(in.home))}
+		// then it is another harness's live session.
+		return sessionKeyInfo{key: mismatched[0].key, note: foreignNote(mismatched, a.Label, in.known(in.home))}
 	}
-	// Genuinely ambiguous (two plausible variables, or a hook mapping that
-	// disagrees with the variable): let the daemon decide. A variable of
-	// another harness does not count even when the daemon knows it.
+	// Genuinely ambiguous (two plausible variables, or a hook-correlated
+	// pending command that disagrees with the variable): let the daemon decide.
+	// Neither a variable of another harness nor the last-writer sibling pidmap
+	// may override an explicit matching session variable.
 	known := in.known(in.home)
 	order := append([]envCandidate{}, matching...)
-	for _, k := range []string{pending, pidmap} {
-		if k != "" {
-			order = append(order, envCandidate{key: k, agents: []string{a.Label}, vars: []string{"pidmap"}})
-		}
+	if pending != "" {
+		order = append(order, envCandidate{key: pending, agents: []string{a.Label}, vars: []string{"pending"}})
 	}
 	for _, c := range order {
 		if _, ok := known[c.key]; ok {
 			return sessionKeyInfo{key: c.key, trusted: true}
-		}
-	}
-	for _, c := range mismatched {
-		if _, ok := known[c.key]; ok && agySession(c.key) {
-			return sessionKeyInfo{key: c.key, note: foreignNote([]envCandidate{c}, a.Label, known)}
 		}
 	}
 	return sessionKeyInfo{key: matching[0].key, trusted: true}
@@ -532,6 +533,22 @@ func hasExplicitSessionEnv() bool {
 		os.Getenv("ANTIGRAVITY_CONVERSATION_ID") != ""
 }
 
+// hasExplicitSessionEnvFor reports whether a subprocess-inherited session
+// environment variable already names this exact session key. A foreign
+// variable inherited from a parent harness does NOT match key, so pidmap and
+// pending-command recording still run for the child harness.
+func hasExplicitSessionEnvFor(key string) bool {
+	if key == "" {
+		return false
+	}
+	for _, name := range []string{"AGENTBUS_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"} {
+		if sidKey(os.Getenv(name)) == key {
+			return true
+		}
+	}
+	return false
+}
+
 // pidMapPath is the per-agent-process identity file written by hook runs.
 // Filename includes the process start time so a reused pid cannot inherit an
 // old session.
@@ -545,7 +562,7 @@ func pidMapPath(home string, pid int, start string) string {
 // It returns the detected agent process so callers can reuse it.
 func recordPidMap(home, key string) procinfo.Agent {
 	a := procinfo.Detect()
-	if !strings.HasPrefix(key, "sid:") || hasExplicitSessionEnv() {
+	if !strings.HasPrefix(key, "sid:") || hasExplicitSessionEnvFor(key) {
 		return a
 	}
 	cwd, _ := os.Getwd()
@@ -642,7 +659,7 @@ func prunePidMap(home string, alive func(pid int, start string) bool) int {
 		if strings.HasPrefix(name, ".") {
 			continue
 		}
-		base := strings.TrimSuffix(name, ".d")
+		base := strings.TrimSuffix(strings.TrimSuffix(name, ".d"), ".pending")
 		pidStr, start, ok := strings.Cut(base, "-")
 		if !ok || start == "" {
 			continue
@@ -708,9 +725,9 @@ func readPidMap(path string) string {
 
 const (
 	pendingTTL      = 10 * time.Minute
-	pendingMaxBytes = 32 * 1024
-	pendingKeep     = 24
-	pendingCmdMax   = 512
+	pendingMaxBytes = 64 * 1024
+	pendingKeep     = 32
+	pendingCmdMax   = 2048
 	pendingMaxAge   = 5 * time.Second // two sessions running one line within this window: ambiguous
 )
 
@@ -760,42 +777,107 @@ func hookToolCommand(h hookInput) string {
 	return ""
 }
 
-// normalizeCommand strips quoting so a hook-recorded shell line and the argv
-// the CLI receives compare equal.
+// normalizeCommand strips shell quoting and normalises whitespace so a
+// hook-recorded shell line and the argv the CLI receives compare equal.
+// Newlines become ';' (a shell command boundary) so multiline scripts keep
+// separate commands distinct, while '\<newline>' line continuations fold into
+// whitespace and Windows path separators like C:\bin\agentbus.exe survive.
 func normalizeCommand(s string) string {
+	runes := []rune(s)
 	var b strings.Builder
 	b.Grow(len(s))
 	space := false
-	for _, r := range s {
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if r == '\\' && i+1 < len(runes) {
+			next := runes[i+1]
+			if next == '\r' || next == '\n' {
+				if next == '\r' && i+2 < len(runes) && runes[i+2] == '\n' {
+					i++
+				}
+				i++
+				space = true
+				continue
+			}
+			switch next {
+			case '"', '\'', '`', '\\', ' ', '\t', '$', ';', '&', '|', '(', ')':
+				continue
+			}
+		}
 		switch r {
-		case '"', '\'', '`', '\\':
+		case '"', '\'', '`':
 			continue
-		case ' ', '\t', '\n', '\r':
+		case '\n', '\r':
+			space = false
+			if b.Len() > 0 {
+				cur := b.String()
+				if cur[len(cur)-1] != ';' {
+					b.WriteByte(';')
+				}
+			}
+			continue
+		case ' ', '\t':
 			space = true
 			continue
 		}
 		if space && b.Len() > 0 {
-			b.WriteByte(' ')
+			cur := b.String()
+			if cur[len(cur)-1] != ';' {
+				b.WriteByte(' ')
+			}
 		}
 		space = false
 		b.WriteRune(r)
 	}
-	if b.Len() > pendingCmdMax {
-		return b.String()[:pendingCmdMax]
-	}
 	return b.String()
+}
+
+// truncateUTF8 trims s to at most maxBytes without splitting a multi-byte rune.
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := 0
+	for i := range s {
+		if i > maxBytes {
+			break
+		}
+		n = i
+	}
+	return s[:n]
+}
+
+// clipPendingCommand keeps a normalized command within pendingCmdMax bytes
+// without dropping an `agentbus` invocation near the tail of a long shell line.
+func clipPendingCommand(norm string) string {
+	if len(norm) <= pendingCmdMax {
+		return norm
+	}
+	if idx := strings.Index(strings.ToLower(norm), "agentbus"); idx > 0 {
+		// Rewind to the nearest command boundary before the first agentbus token
+		// so path prefixes (e.g. /usr/local/bin/agentbus) stay intact.
+		start := idx
+		for start > 0 && !strings.ContainsRune(";&|(\n", rune(norm[start-1])) {
+			start--
+		}
+		for start < len(norm) && norm[start] == ' ' {
+			start++
+		}
+		norm = norm[start:]
+	}
+	return truncateUTF8(norm, pendingCmdMax)
 }
 
 // recordPendingCommand remembers that session key's tool hook precedes a
 // command invoking agentbus. Cheap enough for every tool call: one append,
-// only when the command mentions agentbus and the host has no explicit
-// session variable (where the env already identifies the session).
+// only when the command mentions agentbus and no env variable already names
+// this exact session key.
 func recordPendingCommand(home, key string, h hookInput, host procinfo.Agent) {
-	if host.Pid <= 0 || host.Start == "" || !strings.HasPrefix(key, "sid:") || hasExplicitSessionEnv() {
+	if host.Pid <= 0 || host.Start == "" || !strings.HasPrefix(key, "sid:") || hasExplicitSessionEnvFor(key) {
 		return
 	}
 	cmd := hookToolCommand(h)
-	if !strings.Contains(cmd, "agentbus") {
+	if !strings.Contains(strings.ToLower(cmd), "agentbus") {
 		return
 	}
 	path := pidMapPendingPath(home, host.Pid, host.Start)
@@ -810,7 +892,7 @@ func recordPendingCommand(home, key string, h hookInput, host procinfo.Agent) {
 		return
 	}
 	defer f.Close()
-	fmt.Fprintf(f, "%d\t%s\t%s\n", time.Now().Unix(), key, normalizeCommand(cmd))
+	fmt.Fprintf(f, "%d\t%s\t%s\n", time.Now().Unix(), key, clipPendingCommand(normalizeCommand(cmd)))
 }
 
 func readPendingEntries(path string) []pendingEntry {
@@ -867,23 +949,80 @@ func commandBoundary(s string, i int) bool {
 	return false
 }
 
+// isShellEnvAssign reports whether tok looks like KEY=value.
+func isShellEnvAssign(tok string) bool {
+	eq := strings.IndexByte(tok, '=')
+	if eq <= 0 {
+		return false
+	}
+	for i := 0; i < eq; i++ {
+		c := tok[i]
+		ok := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || (i > 0 && c >= '0' && c <= '9')
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// isCommandPosition reports whether pos starts a command word (start of line,
+// after a shell separator, or after leading VAR=val assignments).
+func isCommandPosition(cmd string, pos int) bool {
+	for {
+		for pos > 0 && (cmd[pos-1] == ' ' || cmd[pos-1] == '\t') {
+			pos--
+		}
+		if pos == 0 {
+			return true
+		}
+		if strings.ContainsRune(";&|(`", rune(cmd[pos-1])) {
+			return true
+		}
+		end := pos
+		for pos > 0 && !strings.ContainsRune(" \t;&|(`", rune(cmd[pos-1])) {
+			pos--
+		}
+		if !isShellEnvAssign(cmd[pos:end]) {
+			return false
+		}
+	}
+}
+
 // containsInvocation reports whether the recorded command runs
-// `agentbus <argv>` as written.
+// `agentbus <argv>` (bare, path-qualified, or .exe) as written.
 func containsInvocation(cmd, argv string) bool {
-	const word = "agentbus "
+	lower := strings.ToLower(cmd)
+	const name = "agentbus"
 	for i := 0; ; {
-		j := strings.Index(cmd[i:], word)
+		j := strings.Index(lower[i:], name)
 		if j < 0 {
 			return false
 		}
 		start := i + j
-		if start == 0 || strings.ContainsRune(" \t;&|(`", rune(cmd[start-1])) {
-			rest := cmd[start+len(word):]
+		after := start + len(name)
+		if strings.HasPrefix(lower[after:], ".exe ") {
+			after += len(".exe ")
+		} else if after < len(cmd) && cmd[after] == ' ' {
+			after++
+		} else {
+			i = start + len(name)
+			continue
+		}
+		wordOK := start == 0 || strings.ContainsRune(" \t;&|(`", rune(cmd[start-1]))
+		if !wordOK && (cmd[start-1] == '/' || cmd[start-1] == '\\') {
+			tokStart := start
+			for tokStart > 0 && !strings.ContainsRune(" \t;&|(`", rune(cmd[tokStart-1])) {
+				tokStart--
+			}
+			wordOK = isCommandPosition(cmd, tokStart)
+		}
+		if wordOK {
+			rest := cmd[after:]
 			if strings.HasPrefix(rest, argv) && commandBoundary(rest, len(argv)) {
 				return true
 			}
 		}
-		i = start + len(word)
+		i = start + len(name)
 	}
 }
 
@@ -939,10 +1078,13 @@ func resolveAgentLabel(detected string, agy, kimi bool) string {
 	if kimi {
 		return "kimi"
 	}
-	if os.Getenv("ANTIGRAVITY_AGENT") != "" || os.Getenv("ANTIGRAVITY_CONVERSATION_ID") != "" {
+	if os.Getenv("ANTIGRAVITY_AGENT") != "" {
 		return "antigravity"
 	}
-	if detected == "" {
+	if detected == "" || detected == "unknown" {
+		if os.Getenv("ANTIGRAVITY_CONVERSATION_ID") != "" {
+			return "antigravity"
+		}
 		return "unknown"
 	}
 	return detected
@@ -1603,6 +1745,10 @@ func cmdConfigUnset(home, userHome, cfgPath, key string, asJSON, noSync bool) in
 }
 
 func cmdService(args []string) int {
+	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
+		printCommandHelp(os.Stdout, "service")
+		return 0
+	}
 	action := "status"
 	rest := args
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
@@ -1715,6 +1861,10 @@ func cmdService(args []string) int {
 		return 0
 
 	case "start":
+		fs := newFlagSet("service")
+		if err := parseFlags(fs, rest); err != nil {
+			return failFlags(fs, err)
+		}
 		cfg, _ := config.Load(home)
 		note, err := service.Start(serviceOptionsFor(userHome, home, "", true, false), cfg.Service.AutoStart)
 		if err != nil {
@@ -1727,6 +1877,10 @@ func cmdService(args []string) int {
 		return cmdStop(rest)
 
 	case "restart":
+		fs := newFlagSet("service")
+		if err := parseFlags(fs, rest); err != nil {
+			return failFlags(fs, err)
+		}
 		if client.Alive(home) {
 			if code := cmdStop(nil); code != 0 {
 				return code
@@ -1758,6 +1912,10 @@ func readDaemonPID(home string) int {
 }
 
 func cmdStop(args []string) int {
+	fs := newFlagSet("stop")
+	if err := parseFlags(fs, args); err != nil {
+		return failFlags(fs, err)
+	}
 	home := busHome()
 	daemonPID := readDaemonPID(home)
 	resp, err := client.Call(home, false, proto.Request{Op: "shutdown"})
@@ -2033,6 +2191,10 @@ func nativeDeliveryForHook(h hookInput) *proto.Delivery {
 // never break the host session: all failures exit 0 silently (logged to
 // $AGENTBUS_HOME/hook.log).
 func cmdHook(args []string) int {
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+		printCommandHelp(os.Stdout, "hook")
+		return 0
+	}
 	in, _ := io.ReadAll(os.Stdin)
 	var h hookInput
 	_ = json.Unmarshal(in, &h)
@@ -2656,7 +2818,11 @@ func callAs(info sessionKeyInfo, req proto.Request) (proto.Response, error) {
 	if !info.trusted && !agySession(info.key) {
 		return unknownSelfError(info), nil
 	}
-	if reg, _, _ := registerForgotten(home, info.key, "", "", "", nil, nil, nil); reg == nil {
+	agent := ""
+	if agySession(info.key) {
+		agent = "antigravity"
+	}
+	if reg, _, _ := registerForgotten(home, info.key, "", "", agent, nil, nil, nil); reg == nil {
 		return resp, err
 	}
 	return client.Call(home, true, req)
@@ -2695,7 +2861,7 @@ func cmdRegister(args []string) int {
 		return failFlags(fs, err)
 	}
 	// --agent asserts the harness, so an inherited variable is judged against it.
-	info := resolveSessionKeyAs(*agent, *session)
+	info := resolveCLISession(*agent, *session)
 	if info.refused() {
 		return fail("%s", info.note)
 	}
@@ -2862,6 +3028,7 @@ func cmdWho(args []string) int {
 func cmdPeers(args []string) int {
 	fs := newFlagSet("peers")
 	cwdF := fs.String("cwd", "", "workspace directory (default: $PWD)")
+	session := fs.String("session", "", "session key override")
 	verbose := fs.Bool("v", false, "verbose: pid, branch, full cwd")
 	verbose2 := fs.Bool("verbose", false, "alias for -v")
 	asJSON := fs.Bool("json", false, "machine-readable output")
@@ -2889,7 +3056,7 @@ func cmdPeers(args []string) int {
 	if !resp.Ok {
 		return fail("%s", resp.Error)
 	}
-	selfInfo := resolveSessionKey("")
+	selfInfo := resolveCLISession("", *session)
 	key := selfInfo.key
 	if selfInfo.refused() {
 		key = ""
@@ -2966,15 +3133,35 @@ func cmdPeers(args []string) int {
 		}
 		return ""
 	}())
+	// Cap idle rows across all three groups with a shared budget (prioritising
+	// same-worktree, then same-repo, then other) so even a single workspace with
+	// 150 idle sessions stays compact (usage audit F6).
 	var hiddenIdle int
 	if *all {
-		other, hiddenIdle = bus.CapIdleRows(other, bus.IdleRowCap)
+		rem := bus.IdleRowCap
+		var d1, d2, d3 int
+		same, d1 = bus.CapIdleRows(same, rem)
+		_, kept1 := bus.CountWorking(same)
+		rem -= kept1
+		sameRepo, d2 = bus.CapIdleRows(sameRepo, rem)
+		_, kept2 := bus.CountWorking(sameRepo)
+		rem -= kept2
+		other, d3 = bus.CapIdleRows(other, rem)
+		hiddenIdle = d1 + d2 + d3
 	}
 	if len(same) == 0 && len(sameRepo) == 0 {
 		if filtering && len(other) == 0 {
-			fmt.Println("[agentbus] no matching peer sessions")
+			if *workingOnly && hidden > 0 {
+				fmt.Printf("[agentbus] no matching working peer in this workspace (%d idle match(es) — omit --working to include idle)\n", hidden)
+			} else {
+				fmt.Println("[agentbus] no matching peer sessions")
+			}
 		} else if hidden > 0 {
-			fmt.Printf("[agentbus] no parallel session working in this workspace (%d idle) — agentbus peers --all\n", hidden)
+			if filtering && *workingOnly {
+				fmt.Printf("[agentbus] no matching working peer in this workspace (%d idle match(es) — omit --working to include idle)\n", hidden)
+			} else {
+				fmt.Printf("[agentbus] no parallel session working in this workspace (%d idle) — agentbus peers --all\n", hidden)
+			}
 		} else {
 			fmt.Println("[agentbus] no parallel session working in this workspace")
 		}
@@ -2997,7 +3184,11 @@ func cmdPeers(args []string) int {
 		printRosterOpts(other, opts)
 	}
 	if hidden > 0 {
-		fmt.Printf("[agentbus] %d idle session(s) in this workspace hidden (finished or waiting) — agentbus peers --all\n", hidden)
+		if filtering && *workingOnly {
+			fmt.Printf("[agentbus] %d matching idle session(s) in this workspace hidden — omit --working to include idle\n", hidden)
+		} else {
+			fmt.Printf("[agentbus] %d idle session(s) in this workspace hidden (finished or waiting) — agentbus peers --all\n", hidden)
+		}
 	}
 	if hiddenIdle > 0 {
 		fmt.Printf("[agentbus] +%d older idle session(s) not shown — narrow with --find Q / --repo R / --sid ID / --title T / --agent A\n", hiddenIdle)
@@ -3112,7 +3303,7 @@ func cmdSend(args []string) int {
 	var info sessionKeyInfo
 	if *from != "" && *session == "" {
 		req.From = *from
-	} else if info = resolveSessionKey(*session); info.key != "" {
+	} else if info = resolveCLISession("", *session); info.key != "" {
 		req.ID = info.key
 	}
 	if isBroadcast && !*global && req.ID == "" {
@@ -3310,6 +3501,10 @@ func cmdReply(args []string) int {
 // cmdPrimer prints the session contract for harnesses that can load it into a
 // system prompt / AGENTS.md instead of relying on hook injection.
 func cmdPrimer(args []string) int {
+	fs := newFlagSet("primer")
+	if err := parseFlags(fs, args); err != nil {
+		return failFlags(fs, err)
+	}
 	fmt.Print(primerText())
 	return 0
 }
@@ -3339,7 +3534,7 @@ func cmdNotify(args []string) int {
 	var info sessionKeyInfo
 	if *from != "" && *session == "" {
 		req.From = *from
-	} else if info = resolveSessionKey(*session); info.key != "" {
+	} else if info = resolveCLISession("", *session); info.key != "" {
 		req.ID = info.key
 	}
 	if isBroadcast && !*global && req.ID == "" {
@@ -3373,6 +3568,10 @@ func cmdNotify(args []string) int {
 // cmdMcp runs agentbus as a stdio MCP server for harnesses without lifecycle
 // hooks or native delivery.
 func cmdMcp(args []string) int {
+	fs := newFlagSet("mcp")
+	if err := parseFlags(fs, args); err != nil {
+		return failFlags(fs, err)
+	}
 	if err := mcp.Run(); err != nil {
 		return fail("mcp: %v", err)
 	}
@@ -3389,9 +3588,7 @@ func inboxEmptyText(home, key string, waited bool) string {
 	if m, ok := lastDelivered(home, key); ok {
 		text += fmt.Sprintf(" · last delivered %s: %s", agoWords(time.Since(time.Unix(m.Ts, 0))), msgCompact(m))
 	}
-	if len(text) > 400 {
-		text = text[:400]
-	}
+	text = truncFor(text, 400)
 	return text + "\n[agentbus] peer mail is injected automatically at your next tool call; no need to poll\n"
 }
 
@@ -3405,6 +3602,9 @@ func lastDelivered(home, key string) (bus.Msg, bool) {
 }
 
 func agoWords(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
 	switch {
 	case d < time.Minute:
 		return fmt.Sprintf("%ds ago", int(d.Seconds()))

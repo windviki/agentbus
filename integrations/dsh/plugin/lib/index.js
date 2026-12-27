@@ -459,8 +459,13 @@ export function apply(ctx) {
         'Prefer agentbus_peers at task start; use this to search (query / sid / repo / title / agent; search includes idle sessions). ' +
         'Idle sessions are hidden by default; pass all=true to include them (an idle dsh session can be woken by a directed request).',
       parameters: {
-        all: { type: 'boolean', description: 'include idle sessions (alive but not inside a turn)' },
+        all: { type: 'boolean', description: 'include idle sessions (25 most recently active shown)' },
         query: { type: 'string', description: 'free text across name, title, sid, repo, status, and delegates' },
+        sid: { type: 'string', description: 'filter by session ID or prefix (including swarm delegate native ID)' },
+        repo: { type: 'string', description: 'filter by repo name or workspace path substring' },
+        title: { type: 'string', description: 'filter by native session title or group substring' },
+        agent: { type: 'string', description: 'filter by harness name (zcode, kimi, dsh, antigravity, claude-code, ...)' },
+        working: { type: 'boolean', description: 'with a search filter: keep only working sessions' },
       },
       output: outputText,
       timeoutMs: 15000,
@@ -468,6 +473,11 @@ export function apply(ctx) {
         const cliArgs = ['who']
         if (args?.all) cliArgs.push('--all')
         if (args?.query) cliArgs.push('--find', String(args.query))
+        if (args?.sid) cliArgs.push('--sid', String(args.sid))
+        if (args?.repo) cliArgs.push('--repo', String(args.repo))
+        if (args?.title) cliArgs.push('--title', String(args.title))
+        if (args?.agent) cliArgs.push('--agent', String(args.agent))
+        if (args?.working) cliArgs.push('--working')
         return cliResultText(await runCli(cliArgs, toolAgent(exec), { timeoutMs: 10000 }))
       },
     }))
@@ -478,9 +488,14 @@ export function apply(ctx) {
         'starting with who you are on the bus. It also lists every other working session, so run it once at task start instead of agentbus_who. ' +
         'Pass all=true to include idle peers.',
       parameters: {
-        all: { type: 'boolean', description: 'include idle sessions in the same repo/worktree' },
+        all: { type: 'boolean', description: 'include idle sessions (25 most recently active across all groups)' },
         cwd: { type: 'string', description: 'optional directory to scope peer lookup (default: session cwd)' },
         query: { type: 'string', description: 'free text across name, title, sid, repo, status, and delegates' },
+        sid: { type: 'string', description: 'filter by session ID or prefix (including swarm delegate native ID)' },
+        repo: { type: 'string', description: 'filter by repo name or workspace path substring' },
+        title: { type: 'string', description: 'filter by native session title or group substring' },
+        agent: { type: 'string', description: 'filter by harness name' },
+        working: { type: 'boolean', description: 'with a search filter: keep only working sessions' },
       },
       output: outputText,
       timeoutMs: 15000,
@@ -490,6 +505,11 @@ export function apply(ctx) {
         if (cwd) cliArgs.push('--cwd', String(cwd))
         if (args?.all) cliArgs.push('--all')
         if (args?.query) cliArgs.push('--find', String(args.query))
+        if (args?.sid) cliArgs.push('--sid', String(args.sid))
+        if (args?.repo) cliArgs.push('--repo', String(args.repo))
+        if (args?.title) cliArgs.push('--title', String(args.title))
+        if (args?.agent) cliArgs.push('--agent', String(args.agent))
+        if (args?.working) cliArgs.push('--working')
         return cliResultText(await runCli(cliArgs, toolAgent(exec), { timeoutMs: 10000 }))
       },
     }))
@@ -521,12 +541,16 @@ export function apply(ctx) {
           enum: ['chat', 'request', 'reply', 'notice', 'urgent'],
           description: 'message class; default chat',
         },
+        reply_to: { type: 'string', description: 'optional message id this message replies to' },
+        global: { type: 'boolean', description: 'with to="all": broadcast across all repos instead of only yours' },
       },
       output: outputText,
       timeoutMs: 15000,
       execute: async (args, exec) => {
         const cliArgs = ['send']
         if (args.kind) cliArgs.push('--kind', String(args.kind))
+        if (args.reply_to) cliArgs.push('--reply-to', String(args.reply_to))
+        if (args.global) cliArgs.push('--global')
         cliArgs.push(String(args.to), String(args.text))
         return cliResultText(await runCli(cliArgs, toolAgent(exec)))
       },
@@ -546,12 +570,17 @@ export function apply(ctx) {
       output: outputText,
       timeoutMs: ASK_TIMEOUT_MS,
       execute: async (args, exec) => {
-        const wait = Number(args.wait_seconds ?? 60)
+        const envDefault = Number(process.env.AGENTBUS_ASK_WAIT)
+        const defaultWait = Number.isFinite(envDefault) && envDefault >= 0 ? envDefault : 60
+        const hasExplicitWait = args?.wait_seconds !== undefined && args?.wait_seconds !== null
+        const wait = hasExplicitWait ? Number(args.wait_seconds) : defaultWait
         const cliArgs = ['ask']
-        if (Number.isFinite(wait) && wait >= 0) cliArgs.push('--wait', String(Math.min(wait, 170)))
+        if (hasExplicitWait && Number.isFinite(wait) && wait >= 0) {
+          cliArgs.push('--wait', String(Math.min(wait, 170)))
+        }
         cliArgs.push(String(args.to), String(args.text))
         return cliResultText(await runCli(cliArgs, toolAgent(exec), {
-          timeoutMs: (Math.min(Math.max(wait, 1), 170) + 10) * 1000,
+          timeoutMs: (Math.min(Math.max(Number.isFinite(wait) ? wait : defaultWait, 1), 170) + 10) * 1000,
         }))
       },
     }))

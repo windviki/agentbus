@@ -6,7 +6,7 @@
 
 | 概念 | 规则 |
 |---|---|
-| 会话键 | 来自 hook JSON 或 `$AGENTBUS_SESSION_ID` 的 `sid:<uuid>`；否则按优先级取 harness 会话变量（活动 Antigravity 运行时的 `ANTIGRAVITY_CONVERSATION_ID`、`CLAUDE_CODE_SESSION_ID`、`CLAUDE_SESSION_ID`、`ZCODE_SESSION_ID`、`KIMI_SESSION_ID`）。多个同时存在时，与当前进程 harness 一致者优先，其次 daemon 已认识的。都没有时：`PreToolUse` hook 为*本条命令*写入的命令关联映射，再是按工作区隔离的 pid→sid 映射（父目录与旧格式回退）；最后兜底 `pid:<pid>:<starttime>`。指向其他 harness 的变量来自父 shell 的继承，永远不会被据以行事或用来注册——那个会话还在线也一样；报错会点名该变量并建议 `--session <key>`（Antigravity 自己的会话 id 例外）。`AGENTBUS_AGENT` 可强制这一判定所用的 harness。ZCode 用三个变量名导出同一个 id，只要其中一个匹配，这个 key 就是本进程自己的 |
+| 会话键 | 来自 hook JSON 或 `$AGENTBUS_SESSION_ID` 的 `sid:<uuid>`；否则按优先级取 harness 会话变量（活动 Antigravity 运行时的 `ANTIGRAVITY_CONVERSATION_ID`、`CLAUDE_CODE_SESSION_ID`、`CLAUDE_SESSION_ID`、`ZCODE_SESSION_ID`、`KIMI_SESSION_ID`）。多个同时存在时，与当前进程 harness 一致者优先，其次 daemon 已认识的（最后写入者的兄弟 pidmap 不会覆盖显式匹配的变量）。都没有（或仅有外部继承变量）时：`PreToolUse` / `BeforeTool` hook 为*本条命令*写入的命令关联映射，再是按工作区隔离的 pid→sid 映射（父目录与旧格式回退）；最后兜底 `pid:<pid>:<starttime>`。指向其他 harness 的变量来自父 shell 的继承，永远不会被据以行事或用来注册——那个会话还在线也一样；报错会点名该变量并建议 `--session <key>`。`AGENTBUS_AGENT` 可强制这一判定所用的 harness。ZCode 用三个变量名导出同一个 id，只要其中一个匹配，这个 key 就是本进程自己的。显式 `--session <key>` 原样使用（保留 `pid:` 与自定义 key） |
 | 名字 | 自动或指定；规范化为 `[a-z0-9-]{1,32}`；冲突追加 `-2` 等 |
 | 名字墓碑 | 离开后保留 1h |
 | 人类 | 无会话身份时为 `user`；看板默认 `user-web` |
@@ -23,18 +23,21 @@ agentbus config --init [--force] [--no-web] [--no-web-ui] [--no-autostart]
 agentbus service status|install|uninstall|start|stop|restart
 agentbus register [--name bob] [--agent dsh] [--cwd DIR] [--print-name] [--json]
                                         # --agent 同时声明 harness，继承的会话变量按它判定
-agentbus who [--all] [-v|--json]       # 正在工作；--all 含空闲
-agentbus peers [--cwd DIR] [--all] [--json]
+agentbus who [-a|--all] [--find Q|-q Q] [--sid ID] [--repo R] [--title T] [--agent A]
+             [--working] [-v|--json]   # 正在工作；--all 含空闲（最多列最近活跃的 25 个）
+agentbus peers [--cwd DIR] [--session KEY] [-a|--all] [--find Q|...] [--working] [--json]
+                                        # 首行 "you are '<name>'" + 按工作区分组（全组共享 25 条空闲上限）
 agentbus state working|idle
 agentbus announce "<status>"
-agentbus send [--json] [--global] <name|all> "<msg>" [--kind chat|request|reply|notice|urgent]
-                                        # [--reply-to ID]
+agentbus send [--json] [--global] [--kind chat|request|reply|notice|urgent] [--reply-to ID]
+              <name|all> "<msg>"      # 也支持 --to <target>；拒绝定向发给自己
 agentbus receipt <message-id> [--json] # 逐收件人投递回执
 agentbus ask [<name>|--to <name>] "<question>" [--wait 60] # 默认 60（AGENTBUS_ASK_WAIT）；
                                         # 只接受晚于请求的回复；--wait 0 = 入队后立即返回
-agentbus reply "<msg>" [--to <name>]
-agentbus notify [--global] <name|all> "<info>"
-agentbus inbox [--wait 60] [--peek] [--json]
+agentbus reply "<msg>" [--to <name>]   # 无可答时说明发送者是否已离开或指向自己
+agentbus notify [--global] [--to <target>] <name|all> "<info>"
+agentbus inbox [--wait 60] [--peek] [--json]  # 为空时显示最后一条已投递消息
+agentbus <command> --help               # 查看单个子命令的用法、flag 与示例（或 agentbus help <command>）
 agentbus prune [--idle N]               # 清理陈旧空闲会话
 agentbus leave
 agentbus log [-n 20]
@@ -44,7 +47,7 @@ agentbus status | doctor
 agentbus serve [--detach] | stop
 ```
 
-Go flag 放在位置参数之前。`--session <key>` 可覆盖身份。
+flag 可放在位置参数之后（如 `agentbus reply "done" --to bob`）。`--session <key>` 原样覆盖身份。`agentbus <command> --help`（或 `agentbus help <command>`）打印单个命令帮助。
 
 ## 3. Hook 入口
 
@@ -220,9 +223,10 @@ Toolhelp/Win32、其他 Unix 平台 `ps`）；同一 agent 进程的工具调用
 | 变量 | 默认 | 作用 |
 |---|---|---|
 | `AGENTBUS_HOME` | `~/.agentbus` | 状态目录 |
-| `AGENTBUS_AGENT` | 探测 | 强制 agent 标签 |
+| `AGENTBUS_AGENT` | 探测 | 强制 agent 标签——同时作为继承会话变量判定的当前 harness |
 | `AGENTBUS_NAME` | 自动 | hook 注册期望名字 |
 | `AGENTBUS_SESSION_ID` | 探测 | 身份覆盖 |
+| `AGENTBUS_ASK_WAIT` | `60` | `agentbus ask` 默认等待回复的秒数 |
 | `AGENTBUS_PRIMER` | 开 | `0` 不注入会话契约 |
 | `AGENTBUS_WAKE` | `request` | `urgent` 仅 urgent；`all` 任意消息可唤醒 |
 | `AGENTBUS_PUSH` | 开 | `0` 禁用原生推送注册，保留 hooks |

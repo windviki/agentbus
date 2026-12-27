@@ -383,7 +383,7 @@ grep -q '"injectSteps"' <<<"$out"
 grep -q '"systemMessage":{"systemMessage":' <<<"$out"
 grep -q "You are 'agy-e2e'" <<<"$out"
 # ANTIGRAVITY_CONVERSATION_ID matches the hook session key for CLI calls
-agyName="$(ANTIGRAVITY_CONVERSATION_ID=e2e-agy-1 "$BIN" register --print-name)"
+agyName="$(AGENTBUS_AGENT=antigravity ANTIGRAVITY_CONVERSATION_ID=e2e-agy-1 "$BIN" register --print-name)"
 [ "$agyName" = "agy-e2e" ]
 # Idle PreInvocation returns valid empty JSON object
 out="$(agy_hook PreInvocation e2e-agy-1)"
@@ -405,7 +405,7 @@ out="$(agy_hook Stop e2e-agy-1 ',"terminationReason":"USER_CANCELED"')"
 out="$(agy_hook Stop e2e-agy-1 ',"terminationReason":"NO_TOOL_CALL","continuationActive":true')"
 [ "$out" = "{}" ]
 # Active Antigravity runtime beats inherited CLAUDE_SESSION_ID
-agyName="$(ANTIGRAVITY_AGENT=1 ANTIGRAVITY_CONVERSATION_ID=e2e-agy-1 CLAUDE_SESSION_ID=stale-claude "$BIN" register --print-name)"
+agyName="$(AGENTBUS_AGENT=antigravity ANTIGRAVITY_AGENT=1 ANTIGRAVITY_CONVERSATION_ID=e2e-agy-1 CLAUDE_SESSION_ID=stale-claude "$BIN" register --print-name)"
 [ "$agyName" = "agy-e2e" ]
 pass "Antigravity hook protocol (SessionStart, PreInvocation, Stop, continuationActive, env precedence) works"
 
@@ -413,13 +413,13 @@ say "agy session that missed its SessionStart recovers from inside the session"
 # No SessionStart ever ran for these conversations: the plugin was installed
 # mid-session, or a stale agentbus build earlier on PATH answered their hooks.
 # CLI calls register the session themselves, with the worktree they run in.
-out="$(cd "$ROOT" && ANTIGRAVITY_CONVERSATION_ID=e2e-agy-late AGENTBUS_NAME=agy-late "$BIN" announce "late joiner at work")"
+out="$(cd "$ROOT" && AGENTBUS_AGENT=antigravity ANTIGRAVITY_CONVERSATION_ID=e2e-agy-late AGENTBUS_NAME=agy-late "$BIN" announce "late joiner at work")"
 grep -q "status of 'agy-late' set to: late joiner at work" <<<"$out"
 out="$("$BIN" peers --cwd "$ROOT" --all)"
 grep -q "^agy-late .*antigravity" <<<"$out"
 pass "announce registers the unknown session and it shows under its worktree"
 # its sends carry the session's name, not the human's
-ANTIGRAVITY_CONVERSATION_ID=e2e-agy-late "$BIN" send "$nameB" "sent by a session that never did SessionStart" >/dev/null
+AGENTBUS_AGENT=antigravity ANTIGRAVITY_CONVERSATION_ID=e2e-agy-late "$BIN" send "$nameB" "sent by a session that never did SessionStart" >/dev/null
 out="$("$BIN" log -n 3)"
 grep -q "agy-late→$nameB: sent by a session that never did SessionStart" <<<"$out"
 pass "send from the recovered session is attributed to the session"
@@ -565,7 +565,7 @@ EOF
 out="$(printf '{"hookEventName":"SessionStart","conversationId":"%s","workspacePaths":["%s"]}' "$COORD_CID" "$WT_AUTH" \
   | ANTIGRAVITY_APP_DATA_DIR="$AGY_APP" AGENTBUS_AGENT=antigravity "$BIN" hook)"
 grep -q '"injectSteps"' <<<"$out"
-coordName="$(ANTIGRAVITY_APP_DATA_DIR="$AGY_APP" ANTIGRAVITY_CONVERSATION_ID="$COORD_CID" "$BIN" register --cwd "$WT_AUTH" --print-name)"
+coordName="$(AGENTBUS_AGENT=antigravity ANTIGRAVITY_APP_DATA_DIR="$AGY_APP" ANTIGRAVITY_CONVERSATION_ID="$COORD_CID" "$BIN" register --cwd "$WT_AUTH" --print-name)"
 # Search across idle sessions by --sid (both coordinator & delegate native ID), --title, and --repo
 out="$("$BIN" who --sid bb8e1f2c)"
 grep -q "$coordName" <<<"$out"
@@ -585,12 +585,12 @@ grep -q "queued for '$coordName'" <<<"$out"
 out="$("$BIN" send --from user --json "bb8e1f2c/aurora-auditor" "please inspect css")"
 grep -q "\"relayed_via\": \"$coordName\"" <<<"$out"
 grep -q '"relayed_target": "aurora-auditor"' <<<"$out"
-inbox_out="$(ANTIGRAVITY_CONVERSATION_ID="$COORD_CID" "$BIN" inbox)"
+inbox_out="$(AGENTBUS_AGENT=antigravity ANTIGRAVITY_CONVERSATION_ID="$COORD_CID" "$BIN" inbox)"
 grep -q '\[relay → @aurora-auditor (cd3da4e3)\] please inspect css' <<<"$inbox_out"
 # Blocking ask across coordinator relay
 ( sleep 1
-  ANTIGRAVITY_CONVERSATION_ID="$COORD_CID" "$BIN" inbox >/dev/null
-  ANTIGRAVITY_CONVERSATION_ID="$COORD_CID" "$BIN" reply --to "$nameB" "relayed answer from auditor" >/dev/null
+  AGENTBUS_AGENT=antigravity ANTIGRAVITY_CONVERSATION_ID="$COORD_CID" "$BIN" inbox >/dev/null
+  AGENTBUS_AGENT=antigravity ANTIGRAVITY_CONVERSATION_ID="$COORD_CID" "$BIN" reply --to "$nameB" "relayed answer from auditor" >/dev/null
 ) &
 ask_out="$("$BIN" ask --session sid:e2e-b --wait 10 "bb8e1f2c/aurora-auditor" "relay question?")"
 wait

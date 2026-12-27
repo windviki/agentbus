@@ -144,6 +144,28 @@ func TestResolveIdentityPrecedence(t *testing.T) {
 			wantLabel: "custom-harness",
 			wantPid:   0,
 		},
+		{
+			name: "Detected harness variable beats inherited foreign variable",
+			env: map[string]string{
+				"ZCODE_SESSION_ID": "stale-zcode",
+				"KIMI_SESSION_ID":  "live-kimi",
+			},
+			detect:    func() procinfo.Agent { return procinfo.Agent{Pid: 88, Start: "880", Label: "kimi"} },
+			wantKey:   "sid:live-kimi",
+			wantLabel: "kimi",
+			wantPid:   88,
+		},
+		{
+			name: "ZCode detected harness keeps zcode label when CLAUDE_CODE_SESSION_ID is also set",
+			env: map[string]string{
+				"CLAUDE_CODE_SESSION_ID": "same-1",
+				"ZCODE_SESSION_ID":       "same-1",
+			},
+			detect:    func() procinfo.Agent { return procinfo.Agent{Pid: 99, Start: "990", Label: "zcode"} },
+			wantKey:   "sid:same-1",
+			wantLabel: "zcode",
+			wantPid:   99,
+		},
 	}
 
 	for _, tc := range cases {
@@ -862,6 +884,63 @@ func TestMCPWhoSearchFiltersAndSwarmRelay(t *testing.T) {
 	}))
 	if isErr || !strings.Contains(text, "auditor says LGTM") || !strings.Contains(text, "relayed_via=kindle-marten") || !strings.Contains(text, "relayed_target=aurora-auditor") {
 		t.Fatalf("agentbus_ask relay(blocking) = (%q, %v)", text, isErr)
+	}
+}
+
+func TestMCPPeersCapsSameWorkspaceIdleAndInboxAgoWords(t *testing.T) {
+	home, b := startTestBusServer(t)
+	cwd := t.TempDir()
+	for i := 0; i < 35; i++ {
+		id := fmt.Sprintf("sid:idle-%02d", i)
+		s, _, err := b.Register(id, fmt.Sprintf("idle-%02d", i), "kimi", cwd, "main", 0, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = b.SetState(s.ID, bus.StateIdle)
+	}
+	w, _, err := b.Register("sid:work-1", "worker-one", "zcode", cwd, "main", 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = b.SetState(w.ID, bus.StateWorking)
+
+	r := &runner{
+		home:   home,
+		getenv: envLookup(map[string]string{"AGENTBUS_SESSION_ID": "mcp-cap"}),
+		detect: func() procinfo.Agent { return procinfo.Agent{} },
+		getpid: func() int { return 5555 },
+		getwd:  func() (string, error) { return cwd, nil },
+	}
+	// Before registering, agentbus_peers still prints the unregistered header and caps same-worktree idle rows.
+	text, isErr := r.callTool(mustMarshal(t, map[string]any{
+		"name":      "agentbus_peers",
+		"arguments": map[string]any{"all": true},
+	}))
+	if isErr {
+		t.Fatalf("agentbus_peers error: %s", text)
+	}
+	if !strings.Contains(text, "you are not registered") {
+		t.Fatalf("unregistered caller header missing:\n%s", text)
+	}
+	if !strings.Contains(text, "worker-one") {
+		t.Fatalf("working peer must never be dropped:\n%s", text)
+	}
+	if !strings.Contains(text, "+10 older idle session(s) not shown") {
+		t.Fatalf("expected 35-25=10 dropped idle sessions in same worktree:\n%s", text)
+	}
+
+	// Register caller via inbox, deliver a message, then check empty inbox phrasing includes "ago".
+	if _, err := r.sessionID(); err != nil {
+		t.Fatal(err)
+	}
+	mcpName, _ := b.NameOf("sid:mcp-cap")
+	if _, _, _, err := b.Send("worker-one", mcpName, "hello mcp", bus.KindChat, ""); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = r.callTool(mustMarshal(t, map[string]any{"name": "agentbus_inbox", "arguments": map[string]any{}}))
+	emptyText, isErr := r.callTool(mustMarshal(t, map[string]any{"name": "agentbus_inbox", "arguments": map[string]any{}}))
+	if isErr || !strings.Contains(emptyText, "last delivered ") || !strings.Contains(emptyText, "ago: [chat] worker-one→") {
+		t.Fatalf("empty inbox missing readable ago phrasing:\n%s", emptyText)
 	}
 }
 

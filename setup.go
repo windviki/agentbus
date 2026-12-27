@@ -238,8 +238,8 @@ func cmdSetup(args []string) int {
 	fs.BoolVar(&opts.NoSkill, "no-skill", false, "do not install the agentbus skill")
 	fs.BoolVar(&opts.NoAutoStart, "no-autostart", false, "do not register the platform auto-start service")
 	fs.StringVar(&opts.Agents, "agents", "", "comma-separated: claude,zcode,kimi,dsh,codex,antigravity,all,none")
-	if err := fs.Parse(args); err != nil {
-		return fail("bad flags: %v", err)
+	if err := parseFlags(fs, args); err != nil {
+		return failFlags(fs, err)
 	}
 	if fs.NArg() > 0 {
 		return fail("usage: agentbus setup [--yes] [--dry-run] [--no-autostart] [--agents claude,zcode,...] [--uninstall] [--json]")

@@ -76,12 +76,12 @@ var commandHelp = map[string]string{
 agentbus who — sessions on the bus, working ones first
 
 Usage:
-  agentbus who [--all|-a] [--find Q|--q Q] [--sid ID] [--repo R] [--title T] [--agent A]
+  agentbus who [--all|-a] [--find Q|-q Q] [--sid ID] [--repo R] [--title T] [--agent A]
                [--working] [-v] [--json]
 
 Flags:
-  --all, -a     include idle sessions (alive but not inside a turn)
-  --find, --q Q free text across name, title, sid, repo, status, delegates
+  --all, -a     include idle sessions (25 most recently active shown)
+  --find, -q Q  free text across name, title, sid, repo, status, delegates
   --sid ID      session id or prefix      --repo R   repo name or path substring
   --title T     title substring           --agent A  harness name (zcode, kimi, dsh, ...)
   --working     keep only working sessions when searching (search includes idle by default)
@@ -94,12 +94,14 @@ Example:
 agentbus peers — sessions that can conflict with you, grouped by workspace
 
 Usage:
-  agentbus peers [--all|-a] [--cwd DIR] [--find Q|--q Q] [--sid ID] [--repo R]
+  agentbus peers [--all|-a] [--cwd DIR] [--session KEY] [--find Q|-q Q] [--sid ID] [--repo R]
                  [--title T] [--agent A] [--working] [-v] [--json]
 
 Flags:
-  --all, -a  include idle sessions      --cwd DIR  workspace to compare against (default: .)
-  --find, --q, --sid, --repo, --title, --agent, --working, -v, --json  as for agentbus who
+  --all, -a      include idle sessions (25 most recently active across all groups)
+  --cwd DIR      workspace to compare against (default: .)
+  --session KEY  session key override (for the "you are ..." header and self-exclusion)
+  --find, -q, --sid, --repo, --title, --agent, --working, -v, --json  as for agentbus who
 
 Output: a "you are ..." header, then SAME WORKTREE, SAME REPO (other worktree)
 and OTHER SESSIONS. It lists every other working session too, so it replaces
@@ -112,7 +114,7 @@ Example:
 agentbus announce — publish or update what this session is doing
 
 Usage:
-  agentbus announce "<verb> <what> in <where>>" [--session KEY]
+  agentbus announce "<verb> <what> in <where>" [--session KEY]
 
 One line, e.g. "fixing auth flow in wt-auth". Re-announce when your scope
 changes. Every session sees it in agentbus who / agentbus peers.
@@ -278,6 +280,66 @@ agentbus primer — print the session contract for system prompts / AGENTS.md
 
 Usage:
   agentbus primer
+`,
+	"setup": `
+agentbus setup — detect and wire AI agent CLIs, skills, and OS auto-start
+
+Usage:
+  agentbus setup [--yes] [--agents claude,zcode,kimi,dsh,codex,antigravity|all|none]
+                 [--no-skill] [--no-autostart] [--dry-run] [--uninstall] [--json]
+
+Flags:
+  --yes          non-interactive: wire every detected agent
+  --agents LIST  comma-separated agents, "all", or "none"
+  --no-skill     do not install the agentbus skill
+  --no-autostart do not register the platform auto-start service
+  --dry-run      show planned changes without writing files
+  --uninstall    remove hooks, plugins, skills, and service added by setup
+  --json         machine-readable report (implies --yes)
+`,
+	"config": `
+agentbus config — inspect or update config.toml (git-config style)
+
+Usage:
+  agentbus config [--list|-l|list] [--show-origin] [--reveal] [--json] [--path]
+  agentbus config [--get|get] <key>
+  agentbus config [set] <key> <value> [--no-sync]
+  agentbus config [--unset|unset] <key> [--no-sync]
+  agentbus config --init [--force] [--no-web] [--no-web-ui] [--no-autostart]
+`,
+	"service": `
+agentbus service — manage the OS auto-start service and daemon lifecycle
+
+Usage:
+  agentbus service status [--json]
+  agentbus service install [--no-start] [--no-config] [--json]
+  agentbus service uninstall [--stop] [--no-config] [--json]
+  agentbus service start | stop | restart
+`,
+	"serve": `
+agentbus serve — run the local bus daemon (and optional web dashboard / A2A)
+
+Usage:
+  agentbus serve [--detach] [--web|--no-web] [--no-web-ui]
+                 [--web-host HOST] [--web-port PORT]
+`,
+	"stop": `
+agentbus stop — stop the running local bus daemon
+
+Usage:
+  agentbus stop
+`,
+	"mcp": `
+agentbus mcp — run the stdio MCP server (JSON-RPC over stdin/stdout)
+
+Usage:
+  agentbus mcp
+`,
+	"hook": `
+agentbus hook — lifecycle hook entrypoint (reads JSON payload on stdin)
+
+Usage:
+  agentbus hook [--async-watch]
 `,
 }
 

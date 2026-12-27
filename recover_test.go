@@ -97,6 +97,8 @@ func TestHookSessionKeyEnvPrecedence(t *testing.T) {
 
 	t.Run("active Antigravity via ANTIGRAVITY_AGENT beats inherited CLAUDE env", func(t *testing.T) {
 		clearSessionEnvs(t)
+		t.Setenv("AGENTBUS_HOME", t.TempDir())
+		t.Setenv("AGENTBUS_AGENT", "antigravity")
 		t.Setenv("ANTIGRAVITY_AGENT", "1")
 		t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-agy-1")
 		t.Setenv("CLAUDE_SESSION_ID", "stale-claude")
@@ -112,6 +114,8 @@ func TestHookSessionKeyEnvPrecedence(t *testing.T) {
 
 	t.Run("active Antigravity via ANTIGRAVITY_LS_ADDRESS beats inherited CLAUDE env", func(t *testing.T) {
 		clearSessionEnvs(t)
+		t.Setenv("AGENTBUS_HOME", t.TempDir())
+		t.Setenv("AGENTBUS_AGENT", "antigravity")
 		t.Setenv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:42424")
 		t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-agy-2")
 		t.Setenv("CLAUDE_SESSION_ID", "stale-claude")
@@ -165,6 +169,13 @@ func TestResolveAgentLabel(t *testing.T) {
 	}
 	if got := resolveAgentLabel("dsh", false, true); got != "kimi" {
 		t.Fatalf("kimi hook override: got %q, want kimi", got)
+	}
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-only")
+	if got := resolveAgentLabel("kimi", false, false); got != "kimi" {
+		t.Fatalf("inherited ANTIGRAVITY_CONVERSATION_ID must not overwrite detected kimi: got %q", got)
+	}
+	if got := resolveAgentLabel("", false, false); got != "antigravity" {
+		t.Fatalf("standalone ANTIGRAVITY_CONVERSATION_ID with unknown proc: got %q, want antigravity", got)
 	}
 	t.Setenv("ANTIGRAVITY_AGENT", "1")
 	if got := resolveAgentLabel("dsh", false, false); got != "antigravity" {

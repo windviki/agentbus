@@ -7,7 +7,7 @@ For rationale see [design.md](design.md); for installation see
 
 | Concept | Rule |
 |---|---|
-| Session key | `sid:<uuid>` from hook JSON or `$AGENTBUS_SESSION_ID`; otherwise the harness session variables in precedence order (`ANTIGRAVITY_CONVERSATION_ID` in an active Antigravity runtime, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_SESSION_ID`, `ZCODE_SESSION_ID`, `KIMI_SESSION_ID`). When several are set, the one whose harness matches the process wins, then the one the daemon knows. With no variable: the command-correlated map a `PreToolUse` hook wrote for *this* command, then the workspace-scoped pid→sid maps (parent-directory and legacy fallback); final fallback `pid:<pid>:<starttime>`. A variable naming another harness is inherited from a parent shell and is never acted as or registered under — not even when that session is live; the error names the variable and suggests `--session <key>` (Antigravity's own conversation id is the exception). `AGENTBUS_AGENT` forces the harness for this judgment. ZCode exports one id under three variable names; a key is this process's own as soon as one of them matches |
+| Session key | `sid:<uuid>` from hook JSON or `$AGENTBUS_SESSION_ID`; otherwise the harness session variables in precedence order (`ANTIGRAVITY_CONVERSATION_ID` in an active Antigravity runtime, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_SESSION_ID`, `ZCODE_SESSION_ID`, `KIMI_SESSION_ID`). When several are set, the one whose harness matches the process wins, then the one the daemon knows (the last-writer sibling pidmap never overrides an explicit matching variable). With no variable (or when only foreign inherited variables are present): the command-correlated map a `PreToolUse` / `BeforeTool` hook wrote for *this* command, then the workspace-scoped pid→sid maps (parent-directory and legacy fallback); final fallback `pid:<pid>:<starttime>`. A variable naming another harness is inherited from a parent shell and is never acted as or registered under — not even when that session is live; the error names the variable and suggests `--session <key>`. `AGENTBUS_AGENT` forces the harness for this judgment. ZCode exports one id under three variable names; a key is this process's own as soon as one of them matches. Explicit `--session <key>` is used verbatim (preserving `pid:` and custom keys) |
 | Name | generated or requested; normalized to `[a-z0-9-]{1,32}`; collisions get `-2` etc. |
 | Tombstone | a departed name is reserved for 1h |
 | Human | no session identity means `user`; dashboard defaults to `user-web` |
@@ -25,10 +25,10 @@ agentbus service status|install|uninstall|start|stop|restart
 agentbus register [--name bob] [--agent dsh] [--cwd DIR] [--print-name] [--json]
                                         # --agent also asserts the harness an inherited
                                         # session variable is judged against
-agentbus who [-a|--all] [--find Q|--q Q] [--sid ID] [--repo R] [--title T] [--agent A]
+agentbus who [-a|--all] [--find Q|-q Q] [--sid ID] [--repo R] [--title T] [--agent A]
              [--working] [-v|--json]   # working now; --all includes idle (25 most recent)
-agentbus peers [--cwd DIR] [-a|--all] [--find Q|...] [--working] [--json]
-                                        # "you are '<name>'" + sessions grouped by workspace
+agentbus peers [--cwd DIR] [--session KEY] [-a|--all] [--find Q|...] [--working] [--json]
+                                        # "you are '<name>'" + sessions grouped by workspace (25 idle cap across all groups)
 agentbus state working|idle
 agentbus announce "<status>"
 agentbus send [--json] [--global] [--kind chat|request|reply|notice|urgent] [--reply-to ID]
@@ -41,7 +41,7 @@ agentbus ask [<name>|--to <name>] "<question>" [--wait 60] # default 60 (AGENTBU
 agentbus reply "<msg>" [--to <name>]   # "no recent peer message" says whether the sender left
 agentbus notify [--global] [--to <target>] <name|all> "<info>"
 agentbus inbox [--wait 60] [--peek] [--json]  # empty: shows the last delivered message
-agentbus <command> --help               # usage, flags and examples for one command
+agentbus <command> --help               # usage, flags and examples for one command (or: agentbus help <command>)
 agentbus prune [--idle N]               # evict stale idle sessions
 agentbus leave
 agentbus log [-n 20]
@@ -52,8 +52,8 @@ agentbus serve [--detach] | stop
 ```
 
 Flags may follow positional arguments (`agentbus reply "done" --to bob`).
-`--session <key>` overrides identity. `agentbus <command> --help` prints that
-command's usage.
+`--session <key>` overrides identity verbatim. `agentbus <command> --help` (or
+`agentbus help <command>`) prints that command's usage.
 
 ## 3. Hook entry point
 

@@ -340,10 +340,49 @@ func resolveIdentity(getenv func(string) string, detect func() procinfo.Agent, g
 	}
 
 	// Active Antigravity runtime takes precedence over inherited CLAUDE_* env
-	// vars that may leak from a parent shell launching antigravity-webui.
-	if getenv("ANTIGRAVITY_AGENT") == "1" || strings.TrimSpace(getenv("ANTIGRAVITY_LS_ADDRESS")) != "" {
+	// vars that may leak from a parent shell launching antigravity-webui,
+	// unless AGENTBUS_AGENT explicitly asserts a different harness.
+	agyActive := getenv("ANTIGRAVITY_AGENT") == "1" || strings.TrimSpace(getenv("ANTIGRAVITY_LS_ADDRESS")) != ""
+	if agyActive && (agentOverride == "" || agentOverride == "antigravity") {
 		if v := sidKey(getenv("ANTIGRAVITY_CONVERSATION_ID")); v != "" {
 			return finalize(attachProc(identity{key: v, label: "antigravity"}, false))
+		}
+	}
+
+	// When the running harness is known (via AGENTBUS_AGENT or ancestor process),
+	// prefer the session variable belonging to that harness ahead of variables
+	// inherited from another harness's parent shell (usage audit F4).
+	effectiveHarness := agentOverride
+	if effectiveHarness == "" {
+		effectiveHarness = getDetected().Label
+	}
+	envForHarness := func(harness string) (identity, bool) {
+		switch harness {
+		case "antigravity":
+			if v := sidKey(getenv("ANTIGRAVITY_CONVERSATION_ID")); v != "" {
+				return finalize(attachProc(identity{key: v, label: "antigravity"}, false)), true
+			}
+		case "claude-code":
+			if v := sidKey(getenv("CLAUDE_CODE_SESSION_ID")); v != "" {
+				return finalize(attachProc(identity{key: v, label: "claude-code"}, false)), true
+			}
+			if v := sidKey(getenv("CLAUDE_SESSION_ID")); v != "" {
+				return finalize(attachProc(identity{key: v, label: "claude-code"}, false)), true
+			}
+		case "zcode":
+			if v := sidKey(getenv("ZCODE_SESSION_ID")); v != "" {
+				return finalize(attachProc(identity{key: v, label: "zcode"}, false)), true
+			}
+		case "kimi":
+			if v := sidKey(getenv("KIMI_SESSION_ID")); v != "" {
+				return finalize(attachProc(identity{key: v, label: "kimi"}, false)), true
+			}
+		}
+		return identity{}, false
+	}
+	if effectiveHarness != "" {
+		if id, ok := envForHarness(effectiveHarness); ok {
+			return id
 		}
 	}
 
@@ -609,7 +648,16 @@ func (r *runner) callTool(params json.RawMessage) (string, bool) {
 		}
 		hiddenIdle := 0
 		if all {
-			other, hiddenIdle = bus.CapIdleRows(other, bus.IdleRowCap)
+			rem := bus.IdleRowCap
+			var d1, d2, d3 int
+			same, d1 = bus.CapIdleRows(same, rem)
+			_, kept1 := bus.CountWorking(same)
+			rem -= kept1
+			sameRepo, d2 = bus.CapIdleRows(sameRepo, rem)
+			_, kept2 := bus.CountWorking(sameRepo)
+			rem -= kept2
+			other, d3 = bus.CapIdleRows(other, rem)
+			hiddenIdle = d1 + d2 + d3
 		}
 		var b strings.Builder
 		if self != nil {
@@ -618,6 +666,8 @@ func (r *runner) callTool(params json.RawMessage) (string, bool) {
 				line += fmt.Sprintf(" · %q", bus.Trunc(self.Status, 80))
 			}
 			b.WriteString(line + "\n")
+		} else {
+			b.WriteString("you are not registered on the bus yet (your first agentbus_announce joins you)\n")
 		}
 		fmt.Fprintf(&b, "workspace %s", cwd)
 		if repo != "" {
@@ -651,7 +701,11 @@ func (r *runner) callTool(params json.RawMessage) (string, bool) {
 			}
 		}
 		if hidden > 0 && (len(same) > 0 || len(sameRepo) > 0) {
-			fmt.Fprintf(&b, "%d idle session(s) in this workspace hidden; pass all=true to list\n", hidden)
+			if filtering && workingOnly {
+				fmt.Fprintf(&b, "%d matching idle session(s) in this workspace hidden; omit working=true to include idle\n", hidden)
+			} else {
+				fmt.Fprintf(&b, "%d idle session(s) in this workspace hidden; pass all=true to list\n", hidden)
+			}
 		}
 		if hiddenIdle > 0 {
 			fmt.Fprintf(&b, "+%d older idle session(s) not shown — narrow with query / repo / sid / title / agent\n", hiddenIdle)
@@ -865,7 +919,7 @@ func (r *runner) callTool(params json.RawMessage) (string, bool) {
 			text := "no new messages"
 			if mine, err := client.Call(r.home, true, proto.Request{Op: "mine", ID: key}); err == nil && mine.Ok && len(mine.Mine) > 0 {
 				last := mine.Mine[len(mine.Mine)-1]
-				text += fmt.Sprintf(" · last delivered %s: [%s] %s→%s: %s", agoStr(last.Ts), kindTag(last.Kind), last.From, last.To, bus.Trunc(last.Body, 160))
+				text += fmt.Sprintf(" · last delivered %s: [%s] %s→%s: %s", agoWords(time.Since(time.Unix(last.Ts, 0))), kindTag(last.Kind), last.From, last.To, bus.Trunc(last.Body, 160))
 			}
 			return text + "\npeer mail is injected automatically; no need to poll", false
 		}
@@ -1015,6 +1069,20 @@ func kindTag(k string) string {
 		return "chat"
 	}
 	return k
+}
+
+func agoWords(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds ago", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	default:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	}
 }
 
 func agoStr(ts int64) string {

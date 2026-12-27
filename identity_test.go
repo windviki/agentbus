@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/windviki/agentbus/internal/bus"
 	"github.com/windviki/agentbus/internal/client"
@@ -64,17 +65,25 @@ func TestPendingCommandIgnoresExplicitEnvHostsAndForeignTools(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-1")
 	home := t.TempDir()
 	host := procinfo.Agent{Pid: 5, Start: "50"}
-	recordPendingCommand(home, "sid:x", hookInput{ToolInput: json.RawMessage(`{"command":"agentbus who"}`)}, host)
+	// When the explicit env variable names THIS session, pending is unnecessary.
+	recordPendingCommand(home, "sid:conv-1", hookInput{ToolInput: json.RawMessage(`{"command":"agentbus who"}`)}, host)
 	if entries := readPendingEntries(pidMapPendingPath(home, 5, "50")); len(entries) != 0 {
-		t.Fatal("hosts with an explicit session variable do not need the pending log")
+		t.Fatal("hosts whose explicit session variable names this session do not need the pending log")
+	}
+	// When the explicit env variable was inherited from ANOTHER harness/session,
+	// pending MUST still be recorded so this session's Bash calls resolve to itself.
+	recordPendingCommand(home, "sid:kimi-child", hookInput{ToolInput: json.RawMessage(`{"command":"agentbus who"}`)}, host)
+	if entries := readPendingEntries(pidMapPendingPath(home, 5, "50")); len(entries) != 1 || entries[0].key != "sid:kimi-child" {
+		t.Fatalf("inherited foreign session env must not suppress pending log: %+v", entries)
 	}
 	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
-	recordPendingCommand(home, "sid:x", hookInput{ToolInput: json.RawMessage(`{"file_path":"/x","new_string":"agentbus is a bus"}`)}, host)
-	if entries := readPendingEntries(pidMapPendingPath(home, 5, "50")); len(entries) != 0 {
+	home2 := t.TempDir()
+	recordPendingCommand(home2, "sid:x", hookInput{ToolInput: json.RawMessage(`{"file_path":"/x","new_string":"agentbus is a bus"}`)}, host)
+	if entries := readPendingEntries(pidMapPendingPath(home2, 5, "50")); len(entries) != 0 {
 		t.Fatal("edits that merely mention agentbus are not recorded")
 	}
-	recordPendingCommand(home, "sid:x", hookInput{ToolInput: json.RawMessage(`{"command":"agentbus who"}`)}, host)
-	if entries := readPendingEntries(pidMapPendingPath(home, 5, "50")); len(entries) != 1 || entries[0].key != "sid:x" {
+	recordPendingCommand(home2, "sid:x", hookInput{ToolInput: json.RawMessage(`{"command":"agentbus who"}`)}, host)
+	if entries := readPendingEntries(pidMapPendingPath(home2, 5, "50")); len(entries) != 1 || entries[0].key != "sid:x" {
 		t.Fatalf("a command invoking agentbus is recorded once: %+v", entries)
 	}
 }
@@ -117,6 +126,45 @@ func TestNormalizeCommandAndContainsInvocation(t *testing.T) {
 	// the word inside another token is not an invocation
 	if containsInvocation("cat docs/agentbus who.md", "who") {
 		t.Fatal("agentbus must be a command word")
+	}
+	if containsInvocation(`echo see /tmp/agentbus who`, "who") {
+		t.Fatal("a path argument to echo is not an agentbus invocation")
+	}
+	// multiline Bash scripts preserve newline command boundaries
+	multi := normalizeCommand("cd ~/proj\nagentbus peers\ngit status")
+	if !containsInvocation(multi, "peers") {
+		t.Fatalf("multiline script should match peers, got %q", multi)
+	}
+	// line continuations fold into whitespace
+	cont := normalizeCommand("agentbus peers \\\n --all")
+	if !containsInvocation(cont, "peers --all") {
+		t.Fatalf("line continuation should match peers --all, got %q", cont)
+	}
+	// path-qualified and Windows .exe invocations at command position match
+	for _, raw := range []string{
+		`/home/coder/.local/bin/agentbus announce "doing X"`,
+		`cd ~/proj && ~/.local/bin/agentbus announce "doing X"`,
+		`AGENTBUS_NAME=bob /usr/local/bin/agentbus announce "doing X"`,
+		`./agentbus announce "doing X"`,
+		`C:\Users\dev\agentbus.exe announce "doing X"`,
+	} {
+		n := normalizeCommand(raw)
+		if !containsInvocation(n, "announce doing X") {
+			t.Errorf("%q normalized to %q, should match announce doing X", raw, n)
+		}
+	}
+	// long prefix before agentbus + multibyte Chinese text never drops agentbus or splits UTF-8
+	longCmd := strings.Repeat("echo padding && ", 140) + `agentbus announce "在中文工作区修复身份漂移问题"`
+	clipped := clipPendingCommand(normalizeCommand(longCmd))
+	if !utf8.ValidString(clipped) {
+		t.Fatalf("clipped command is not valid UTF-8: %q", clipped)
+	}
+	if !containsInvocation(clipped, normalizeCommand(`announce "在中文工作区修复身份漂移问题"`)) {
+		t.Fatalf("clipped command lost agentbus invocation: %q", clipped)
+	}
+	longUTF8 := clipPendingCommand(normalizeCommand(`agentbus announce "` + strings.Repeat("中", 900) + `"`))
+	if !utf8.ValidString(longUTF8) {
+		t.Fatal("clipPendingCommand split a multi-byte UTF-8 rune")
 	}
 }
 
@@ -161,6 +209,14 @@ func TestResolveSessionKeyPrefersHarnessOfThisProcess(t *testing.T) {
 	info = fakeIdentity(map[string]string{"ZCODE_SESSION_ID": "sess-1"}, "zcode", "", "sid:sess-1", nil).resolve("")
 	if info.key != "sid:sess-1" || !info.trusted {
 		t.Fatalf("got %+v", info)
+	}
+
+	// Shared-PID host (e.g. Antigravity): a late-joining session with its own
+	// matching env var must NOT be hijacked by a live sibling's pidmap entry.
+	info = fakeIdentity(map[string]string{"ANTIGRAVITY_CONVERSATION_ID": "conv-new"}, "antigravity", "", "sid:conv-sibling",
+		map[string]bus.Session{"sid:conv-sibling": {ID: "sid:conv-sibling"}}).resolve("")
+	if info.key != "sid:conv-new" || !info.trusted {
+		t.Fatalf("sibling pidmap must not override matching env var, got %+v", info)
 	}
 
 	// Two plausible variables and no process label: the daemon decides.
@@ -215,18 +271,21 @@ func TestInheritedVariableOfAnotherHarnessIsRefused(t *testing.T) {
 		t.Fatalf("got %+v", info)
 	}
 
-	// Antigravity's own conversation id keeps its env-based recovery.
-	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-1")
-	if (sessionKeyInfo{key: "sid:conv-1", note: "inherited"}).refused() {
-		t.Fatal("an antigravity conversation id is never refused")
+	// Symmetric: a zcode or kimi shell that inherited ANTIGRAVITY_CONVERSATION_ID
+	// (even when that antigravity session is live) must refuse it too — never
+	// hijack Antigravity's mailbox or status.
+	in = fakeIdentity(map[string]string{"ANTIGRAVITY_CONVERSATION_ID": "conv-live"}, "zcode", "", "",
+		map[string]bus.Session{"sid:conv-live": {ID: "sid:conv-live"}})
+	if info = in.resolve(""); !info.refused() || !strings.Contains(info.note, "a live antigravity session") {
+		t.Fatalf("inherited ANTIGRAVITY_CONVERSATION_ID under zcode must be refused, got %+v", info)
 	}
-	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
 	if !(sessionKeyInfo{key: "sid:conv-1", note: "inherited"}).refused() {
-		t.Fatal("any other noted identity is refused")
+		t.Fatal("any untrusted noted identity is refused")
 	}
 
 	// Ambiguous with a live foreign session on the bus: the daemon does not
-	// get to pick that one; the variable matching this harness is used.
+	// get to pick that one; the variable matching this harness is used — even
+	// when the foreign variable is ANTIGRAVITY_CONVERSATION_ID.
 	in = fakeIdentity(map[string]string{"ZCODE_SESSION_ID": "sess-mine", "ANTIGRAVITY_CONVERSATION_ID": "conv-x"}, "zcode", "sid:other", "", nil)
 	in.known = func(string) map[string]bus.Session {
 		return map[string]bus.Session{"sid:conv-x": {ID: "sid:conv-x"}}
@@ -234,10 +293,23 @@ func TestInheritedVariableOfAnotherHarnessIsRefused(t *testing.T) {
 	if info = in.resolve(""); info.key != "sid:sess-mine" || !info.trusted {
 		t.Fatalf("got %+v", info)
 	}
-	// The same, but the foreign session is the running Antigravity's: honored.
-	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-x")
-	if info = in.resolve(""); info.key != "sid:conv-x" || info.refused() {
-		t.Fatalf("got %+v", info)
+	// Under antigravity itself (or a plain shell with no detected harness),
+	// ANTIGRAVITY_CONVERSATION_ID is matching and trusted.
+	for _, label := range []string{"antigravity", ""} {
+		in = fakeIdentity(map[string]string{"ANTIGRAVITY_CONVERSATION_ID": "conv-x"}, label, "", "", nil)
+		if info = in.resolve(""); info.key != "sid:conv-x" || !info.trusted || info.refused() {
+			t.Fatalf("label=%q: got %+v", label, info)
+		}
+	}
+}
+
+func TestResolveCLISessionKeepsExplicitVerbatim(t *testing.T) {
+	clearSessionEnvs(t)
+	for _, raw := range []string{"pid:123:456", "raw-key", "sid:abc-1"} {
+		info := resolveCLISession("", raw)
+		if info.key != raw || !info.trusted || info.refused() {
+			t.Fatalf("resolveCLISession(%q) = %+v, want verbatim trusted key", raw, info)
+		}
 	}
 }
 
@@ -322,13 +394,35 @@ func TestCommandHelpIsAvailablePerCommand(t *testing.T) {
 	if !strings.Contains(buf.String(), "agentbus serve [--detach]") {
 		t.Fatal("commands without dedicated text fall back to the full usage")
 	}
-	for _, name := range []string{"who", "peers", "announce", "send", "notify", "ask", "reply", "inbox", "receipt", "state"} {
+	for _, name := range []string{
+		"who", "peers", "announce", "send", "notify", "ask", "reply", "inbox", "receipt", "state",
+		"setup", "config", "service", "serve", "stop", "mcp", "hook", "primer",
+	} {
 		if _, ok := commandHelp[name]; !ok {
 			t.Errorf("no help text for %s", name)
 		}
 	}
+	if strings.Contains(commandHelp["announce"], "<where>>") {
+		t.Fatal("announce help has stray '>' typo")
+	}
 	if code := failFlags(newFlagSet("who"), errHelp); code != 0 {
 		t.Fatalf("help request must exit 0, got %d", code)
+	}
+	// Management commands must honor --help without executing side effects or blocking on stdin.
+	for _, argv := range [][]string{
+		{"setup", "--help"},
+		{"stop", "--help"},
+		{"primer", "--help"},
+		{"mcp", "--help"},
+		{"hook", "--help"},
+		{"service", "--help"},
+		{"service", "start", "--help"},
+		{"service", "restart", "--help"},
+		{"help", "send"},
+	} {
+		if code := run(argv); code != 0 {
+			t.Fatalf("run(%v) = %d, want 0", argv, code)
+		}
 	}
 }
 
@@ -437,10 +531,18 @@ func TestInboxEmptyNamesLastDeliveredMessage(t *testing.T) {
 		}
 	}
 	for d, want := range map[time.Duration]string{
-		3 * time.Second: "3s ago", 4 * time.Minute: "4m ago", 3 * time.Hour: "3h ago",
+		-2 * time.Second: "0s ago", 3 * time.Second: "3s ago", 4 * time.Minute: "4m ago", 3 * time.Hour: "3h ago",
 	} {
 		if got := agoWords(d); got != want {
 			t.Errorf("agoWords(%v) = %q, want %q", d, got, want)
 		}
+	}
+	// Long Chinese message body must truncate cleanly on a UTF-8 rune boundary.
+	if _, _, _, err := b.Send("bob", "alice", strings.Repeat("中文消息测试内容", 60), bus.KindChat, ""); err != nil {
+		t.Fatal(err)
+	}
+	must(proto.Request{Op: "poll", ID: "sid:a"})
+	if text := inboxEmptyText(home, "sid:a", false); !utf8.ValidString(text) {
+		t.Fatalf("inboxEmptyText produced invalid UTF-8: %q", text)
 	}
 }
