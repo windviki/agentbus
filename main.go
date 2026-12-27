@@ -99,8 +99,13 @@ func run(args []string) int {
 		usage(os.Stdout)
 		return 0
 	default:
-		fmt.Fprintf(os.Stderr, "agentbus: unknown command %q\n\n", cmd)
-		usage(os.Stderr)
+		// One line, not the 76-line usage: recorded sessions hit this 13 times
+		// and lost ~4 KB of context each time (usage audit F5).
+		if strings.HasPrefix(cmd, "-") {
+			fmt.Fprintf(os.Stderr, "agentbus: unknown command %q — flags go after the command: agentbus <command> --session <key> ... (help: agentbus help)\n", cmd)
+			return 2
+		}
+		fmt.Fprintf(os.Stderr, "agentbus: unknown command %q — common: who · peers · announce · send · ask · reply · notify · inbox · status · help (help: agentbus help, or agentbus <command> --help)\n", cmd)
 		return 2
 	}
 }
@@ -113,25 +118,27 @@ Usage:
                                              # stdin, registers/polls/leaves, prints
                                              # hook-output JSON (nothing when idle)
   agentbus register [--name bob] [--agent A] # join manually (name auto-generated if omitted)
-  agentbus who [--all] [--find Q|--sid ID|--repo R|--title T|--agent A] [--working] [-v|--json]
+  agentbus who [-a|--all] [--find Q|--sid ID|--repo R|--title T|--agent A] [--working] [-v|--json]
                                              # sessions working right now (search auto-includes idle)
-  agentbus peers [--cwd DIR] [--all] [--find Q|--sid ID|--repo R|--title T|--agent A] [--working] [--json]
-                                             # working sessions in YOUR worktree / repo
+  agentbus peers [--cwd DIR] [-a|--all] [--find Q|--sid ID|--repo R|--title T|--agent A] [--working] [--json]
+                                             # you are '<name>' + working sessions in YOUR worktree / repo
+                                             #   and everywhere else; enough at task start
   agentbus state working|idle                # report this session's turn state (hooks do
                                              # this automatically at turn boundaries)
   agentbus announce "fixing auth in wt-auth" # publish your status
-  agentbus send <target|all> "message"       # queue a peer / broadcast / swarm-relay message
+  agentbus send [--kind chat|request|reply|notice|urgent] [--global] <target|all|--to T> "message"
+                                             # queue a peer / broadcast / swarm-relay message
                                              #   target: name | sid:<id> | title:<q> | repo:<q> | <parent>/<child>
-                                             #   --kind chat|request|reply|notice|urgent
-                                             #   --global (broadcast across all repos)
   agentbus receipt <message-id> [--json]     # per-recipient delivery acceptance
-  agentbus ask <target> "question" [--wait 120] # send a request and wait for the reply
-                                             #   --wait 0 returns immediately
+  agentbus ask <target|--to T> "question" [--wait 60] # send a request and wait for the reply
+                                             #   a late reply is injected automatically; --wait 0 returns now
   agentbus reply "message" [--to <name>]     # answer the latest peer message
-  agentbus notify <target|all> "information" # one-way notice (--global for all repos)
+  agentbus notify [--global] <target|all|--to T> "information" # one-way notice (--global for all repos)
   agentbus primer                            # print the session contract a harness
                                              # should load (system prompt / AGENTS.md)
-  agentbus inbox [--wait 60] [--peek]        # read your messages
+  agentbus inbox [--wait 60] [--peek]        # read your messages (hooks deliver mail
+                                             #   automatically; this is only to catch up)
+  agentbus <command> --help                  # usage, flags and examples for one command
   agentbus prune [--idle 24h | --all]        # evict stale idle sessions
   agentbus leave                             # leave the bus (automatic on exit anyway)
   agentbus log [-n 20]                       # recent bus traffic (all sessions)
@@ -169,6 +176,7 @@ Env: AGENTBUS_HOME (default ~/.agentbus), AGENTBUS_CONFIG (config.toml path),
      AGENTBUS_AGENT (force agent label),
      AGENTBUS_NAME (preferred name for hook registration),
      AGENTBUS_PRIMER=0 (omit the session contract from the join summary),
+     AGENTBUS_ASK_WAIT (seconds agentbus ask blocks by default; default 60),
      AGENTBUS_WAKE (default request = urgent + direct request; urgent; all),
      AGENTBUS_PUSH=0 (disable native push), AGENTBUS_KIMI_URL / AGENTBUS_KIMI_TOKEN
      (optional loopback Kimi Server API override),
@@ -194,74 +202,325 @@ func busHome() string {
 	return filepath.Join(h, ".agentbus")
 }
 
-// sessionKey resolves the stable identity for session-scoped commands.
+// sessionKey resolves the stable identity for session-scoped commands. An
+// explicit --session is used verbatim.
 func sessionKey(explicit string) string {
 	if explicit != "" {
 		return explicit
 	}
-	if k := hookSessionKey(""); k != "" {
-		return k
-	}
-	return ""
+	return hookSessionKey("")
 }
 
-// hookSessionKey resolves the stable session key. The hook payload's own
-// session_id/conversationId always wins, followed by explicit
-// AGENTBUS_SESSION_ID, then the active harness's session env (so an active
-// Antigravity runtime beats stale inherited CLAUDE_* env vars), then
-// workspace-scoped pidmap and the owning agent process. IDs are normalized to
-// a single "sid:" prefix so callers already speaking the canonical form are
-// not double-prefixed.
+// requireSession resolves the identity a session-scoped command acts as. No
+// identity reports the usual hint; a refused one reports why.
+func requireSession(session string) (sessionKeyInfo, int) {
+	info := resolveSessionKey(session)
+	switch {
+	case info.refused():
+		fail("%s", info.note)
+	case info.key == "":
+		fail("no agent session detected; run inside an agent session or pass --session <key>")
+	default:
+		return info, 0
+	}
+	return info, 1
+}
+
+// hookSessionKey is resolveSessionKey's key alone (hook payload id first). An
+// identity that must not be acted on (see refused) yields "".
 func hookSessionKey(stdinSid string) string {
-	sidKey := func(v string) string {
-		v = strings.TrimSpace(v)
-		if v == "" {
-			return ""
+	info := resolveSessionKey(stdinSid)
+	if info.refused() {
+		return ""
+	}
+	return info.key
+}
+
+func sidKey(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return ""
+	}
+	if strings.HasPrefix(v, "sid:") {
+		return v
+	}
+	return "sid:" + v
+}
+
+// sessionKeyInfo is a resolved identity plus how far to trust it. A trusted
+// key comes from the harness itself (hook payload, explicit override, or a
+// hook that preceded this very command), so a daemon that forgot the session
+// may have it re-registered. An untrusted key is an inherited session
+// variable naming another harness, or the last-writer pidmap; it is reported,
+// never registered.
+type sessionKeyInfo struct {
+	key     string
+	trusted bool
+	note    string // why the key is untrusted
+}
+
+// refused reports an identity this process must not act as: a session variable
+// inherited from another harness. The bus may know that session — it is live —
+// which is exactly why its mailbox, name and state are off limits here.
+// Antigravity's own conversation id is the exception (see agySession).
+func (info sessionKeyInfo) refused() bool {
+	return !info.trusted && info.note != "" && !agySession(info.key)
+}
+
+type envCandidate struct {
+	key    string   // canonical sid:<id>
+	agents []string // harnesses whose variables carry this key ("" when unknown)
+	vars   []string // variable names, for diagnostics
+}
+
+// foreign reports whether every variable naming this key belongs to another
+// harness than label: inherited from a parent shell, not this process's own.
+// ZCode exports one session id under several names (ZCODE_SESSION_ID,
+// CLAUDE_SESSION_ID, CLAUDE_CODE_SESSION_ID), so the key is this process's
+// own as soon as one of them is.
+func (c envCandidate) foreign(label string) bool {
+	if label == "" || len(c.agents) == 0 {
+		return false
+	}
+	for _, a := range c.agents {
+		if a == "" || a == label {
+			return false
 		}
-		if strings.HasPrefix(v, "sid:") {
-			return v
+	}
+	return true
+}
+
+func (c envCandidate) names() string     { return "$" + strings.Join(c.vars, ", $") }
+func (c envCandidate) harnesses() string { return strings.Join(c.agents, "/") }
+
+// identityInputs is what identity resolution consults; production wires the
+// real environment, tests inject fakes.
+type identityInputs struct {
+	getenv  func(string) string
+	detect  func() procinfo.Agent
+	argv    []string
+	home    string
+	known   func(home string) map[string]bus.Session
+	pending func(home string, pid int, start string, argv []string) string
+	pidmap  func(home string, pid int, start string) string
+	harness string // harness the caller asserts it runs as (register --agent)
+}
+
+// sessionEnvCandidates lists the harness session ids present in the
+// environment, most specific first. Several can be set at once when one
+// harness was launched from inside another's shell (usage audit F4).
+func sessionEnvCandidates(getenv func(string) string) []envCandidate {
+	agyActive := getenv("ANTIGRAVITY_AGENT") != "" || getenv("ANTIGRAVITY_LS_ADDRESS") != ""
+	agy := sidKey(getenv("ANTIGRAVITY_CONVERSATION_ID"))
+	var out []envCandidate
+	add := func(key, agent, name string) {
+		if key == "" {
+			return
 		}
-		return "sid:" + v
+		for i := range out {
+			if out[i].key == key {
+				if !containsString(out[i].agents, agent) {
+					out[i].agents = append(out[i].agents, agent)
+				}
+				out[i].vars = append(out[i].vars, name)
+				return
+			}
+		}
+		out = append(out, envCandidate{key: key, agents: []string{agent}, vars: []string{name}})
 	}
-	if k := sidKey(stdinSid); k != "" {
-		return k
-	}
-	if k := sidKey(os.Getenv("AGENTBUS_SESSION_ID")); k != "" {
-		return k
-	}
-	// When running inside an active Antigravity runtime, prefer its
-	// conversation ID ahead of stale inherited CLAUDE_* env vars.
-	if agyConv := sidKey(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); agyConv != "" &&
-		(os.Getenv("ANTIGRAVITY_AGENT") != "" || os.Getenv("ANTIGRAVITY_LS_ADDRESS") != "") {
-		return agyConv
+	if agyActive {
+		// Active Antigravity runtime: its conversation id outranks CLAUDE_*
+		// env vars that leak from a parent shell.
+		add(agy, "antigravity", "ANTIGRAVITY_CONVERSATION_ID")
 	}
 	// Claude Code exports CLAUDE_CODE_SESSION_ID to Bash tool subprocesses
 	// (matching session_id in hooks).
-	if k := sidKey(os.Getenv("CLAUDE_CODE_SESSION_ID")); k != "" {
-		return k
-	}
-	if k := sidKey(os.Getenv("CLAUDE_SESSION_ID")); k != "" {
-		return k
-	}
-	if k := sidKey(os.Getenv("ZCODE_SESSION_ID")); k != "" {
-		return k
-	}
-	if k := sidKey(os.Getenv("KIMI_SESSION_ID")); k != "" {
-		return k
-	}
+	add(sidKey(getenv("CLAUDE_CODE_SESSION_ID")), "claude-code", "CLAUDE_CODE_SESSION_ID")
+	add(sidKey(getenv("CLAUDE_SESSION_ID")), "claude-code", "CLAUDE_SESSION_ID")
+	add(sidKey(getenv("ZCODE_SESSION_ID")), "zcode", "ZCODE_SESSION_ID")
+	add(sidKey(getenv("KIMI_SESSION_ID")), "kimi", "KIMI_SESSION_ID")
 	// Fallback when ANTIGRAVITY_CONVERSATION_ID is set standalone (e.g. scripts/tests).
-	if k := sidKey(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); k != "" {
-		return k
-	}
-	if a := procinfo.Detect(); a.Pid > 0 {
-		// The agent process may be known to the hooks (sid) even when this CLI
-		// invocation is a plain Bash subprocess with no session env (ZCode/Kimi).
-		if sid := lookupPidMap(busHome(), a.Pid, a.Start); sid != "" {
-			return sid
+	add(agy, "antigravity", "ANTIGRAVITY_CONVERSATION_ID")
+	return out
+}
+
+func containsString(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
 		}
-		return fmt.Sprintf("pid:%d:%s", a.Pid, a.Start)
 	}
-	return ""
+	return false
+}
+
+func resolveSessionKey(stdinSid string) sessionKeyInfo {
+	return resolveSessionKeyAs("", stdinSid)
+}
+
+// resolveSessionKeyAs resolves identity for a caller that asserts its harness
+// (register --agent X): the inherited-variable check judges against X.
+func resolveSessionKeyAs(harness, stdinSid string) sessionKeyInfo {
+	return (identityInputs{
+		getenv:  os.Getenv,
+		detect:  procinfo.Detect,
+		argv:    os.Args[1:],
+		home:    busHome(),
+		known:   daemonKnownSessions,
+		pending: lookupPendingCommand,
+		pidmap:  lookupPidMap,
+		harness: harness,
+	}).resolve(stdinSid)
+}
+
+// resolve picks the identity a CLI call acts as.
+//
+// Precedence: the hook payload's own session_id, an explicit
+// AGENTBUS_SESSION_ID, then the harness session variables in the order
+// sessionEnvCandidates lists them. Two refinements keep a shared-PID host
+// (kimi / dsh / antigravity run every session in one process) honest:
+//
+//   - A tool hook records the exact command it precedes together with the
+//     session it belongs to; a CLI whose own arguments match that command is
+//     that session, whatever sibling hooked last.
+//   - When several session variables disagree, the one whose harness matches
+//     the process we run under wins, and otherwise the one the daemon actually
+//     knows. An inherited variable from another harness is never registered.
+//
+// With no session variable at all the hook-correlated key is used, then the
+// cwd-scoped pidmap (last sibling that hooked), then a pid identity.
+func (in identityInputs) resolve(stdinSid string) sessionKeyInfo {
+	if k := sidKey(stdinSid); k != "" {
+		return sessionKeyInfo{key: k, trusted: true}
+	}
+	if k := sidKey(in.getenv("AGENTBUS_SESSION_ID")); k != "" {
+		return sessionKeyInfo{key: k, trusted: true}
+	}
+	env := sessionEnvCandidates(in.getenv)
+	a := in.detect()
+	if forced := firstNonEmptyStr(in.harness, strings.TrimSpace(in.getenv("AGENTBUS_AGENT"))); forced != "" {
+		// An asserted harness (register --agent) or AGENTBUS_AGENT already
+		// forces the label everywhere else; identity resolution is no
+		// exception. It is also how a probe imitates the shell of a harness.
+		a.Label = forced
+	}
+	var pending, pidmap string
+	if a.Pid > 0 {
+		pending = in.pending(in.home, a.Pid, a.Start, in.argv)
+		pidmap = in.pidmap(in.home, a.Pid, a.Start)
+	}
+	trusted := pending
+	if trusted == "" {
+		trusted = pidmap
+	}
+	if len(env) == 0 {
+		if trusted != "" {
+			// A hook-correlated key is the session beyond doubt; the cwd-scoped
+			// pidmap is only the last sibling that hooked, so it is not
+			// re-registered when the daemon does not know it.
+			return sessionKeyInfo{key: trusted, trusted: pending != ""}
+		}
+		if a.Pid > 0 {
+			// The agent process may be known to the hooks (sid) even when this CLI
+			// invocation is a plain Bash subprocess with no session env (ZCode/Kimi).
+			return sessionKeyInfo{key: fmt.Sprintf("pid:%d:%s", a.Pid, a.Start), trusted: true}
+		}
+		return sessionKeyInfo{}
+	}
+	mismatch := func(c envCandidate) bool { return c.foreign(a.Label) }
+	var matching, mismatched []envCandidate
+	for _, c := range env {
+		if mismatch(c) {
+			mismatched = append(mismatched, c)
+		} else {
+			matching = append(matching, c)
+		}
+	}
+	if len(matching) == 1 && (trusted == "" || trusted == matching[0].key) {
+		return sessionKeyInfo{key: matching[0].key, trusted: true}
+	}
+	if len(matching) == 0 && pending != "" {
+		// Every session variable names another harness while a hook preceded
+		// this very command for a session of this process: that hook wins.
+		// The cwd-scoped pidmap alone does not: it only names the last sibling
+		// that hooked, which is exactly the collision being fixed.
+		return sessionKeyInfo{key: pending, trusted: true}
+	}
+	if len(matching) == 0 {
+		// Inherited variables only and nothing better: they are explained,
+		// never acted on — not even when the bus knows that session, because
+		// then it is another harness's live session (Antigravity's own id
+		// excepted).
+		c := mismatched[0]
+		for _, m := range mismatched {
+			if agySession(m.key) {
+				c = m
+			}
+		}
+		return sessionKeyInfo{key: c.key, note: foreignNote(mismatched, a.Label, in.known(in.home))}
+	}
+	// Genuinely ambiguous (two plausible variables, or a hook mapping that
+	// disagrees with the variable): let the daemon decide. A variable of
+	// another harness does not count even when the daemon knows it.
+	known := in.known(in.home)
+	order := append([]envCandidate{}, matching...)
+	for _, k := range []string{pending, pidmap} {
+		if k != "" {
+			order = append(order, envCandidate{key: k, agents: []string{a.Label}, vars: []string{"pidmap"}})
+		}
+	}
+	for _, c := range order {
+		if _, ok := known[c.key]; ok {
+			return sessionKeyInfo{key: c.key, trusted: true}
+		}
+	}
+	for _, c := range mismatched {
+		if _, ok := known[c.key]; ok && agySession(c.key) {
+			return sessionKeyInfo{key: c.key, note: foreignNote([]envCandidate{c}, a.Label, known)}
+		}
+	}
+	return sessionKeyInfo{key: matching[0].key, trusted: true}
+}
+
+// foreignNote explains variables that belong to other harnesses. They are
+// inherited from a parent shell (a zcode terminal that launched antigravity,
+// say), so they name either sessions that are gone or other harnesses' live
+// ones — never this process's own.
+func foreignNote(foreign []envCandidate, label string, known map[string]bus.Session) string {
+	verb := func(c envCandidate) string {
+		if len(c.vars) > 1 {
+			return "name"
+		}
+		return "names"
+	}
+	for _, c := range foreign {
+		if _, ok := known[c.key]; ok {
+			return fmt.Sprintf("%s %s session %s, a live %s session, but this shell runs under a %s process: the variable is inherited from a parent shell, so this shell will not act as that session; pass --session <key> from your SessionStart summary", c.names(), verb(c), c.key, c.harnesses(), label)
+		}
+	}
+	if len(foreign) == 1 {
+		c := foreign[0]
+		return fmt.Sprintf("%s %s session %s (harness %s) but this shell runs under a %s process and the bus does not know that session; pass --session <key> from your SessionStart summary", c.names(), verb(c), c.key, c.harnesses(), label)
+	}
+	var names, harnesses []string
+	for _, c := range foreign {
+		names = append(names, c.names())
+		harnesses = append(harnesses, c.harnesses())
+	}
+	return fmt.Sprintf("%s name sessions of other harnesses (%s) but this shell runs under a %s process and the bus knows none of them; pass --session <key> from your SessionStart summary", strings.Join(names, ", "), strings.Join(harnesses, ", "), label)
+}
+
+// daemonKnownSessions returns the live sessions by id, or nil when the daemon
+// cannot be reached (the caller then keeps the plain precedence).
+func daemonKnownSessions(home string) map[string]bus.Session {
+	resp, err := client.Call(home, false, proto.Request{Op: "who"})
+	if err != nil || !resp.Ok {
+		return nil
+	}
+	out := make(map[string]bus.Session, len(resp.Sessions))
+	for _, s := range resp.Sessions {
+		out[s.ID] = s
+	}
+	return out
 }
 
 // hasExplicitSessionEnv reports whether the current process already carries a
@@ -283,14 +542,16 @@ func pidMapPath(home string, pid int, start string) string {
 // recordPidMap lets a later CLI call made from inside the agent (a Bash tool
 // subprocess with no session env) recover the sid identity by walking back to
 // the agent process. ZCode/Kimi expose no session variable to their Bash tool.
-func recordPidMap(home, key string) {
-	if !strings.HasPrefix(key, "sid:") || hasExplicitSessionEnv() {
-		return
-	}
+// It returns the detected agent process so callers can reuse it.
+func recordPidMap(home, key string) procinfo.Agent {
 	a := procinfo.Detect()
+	if !strings.HasPrefix(key, "sid:") || hasExplicitSessionEnv() {
+		return a
+	}
 	cwd, _ := os.Getwd()
 	recordPidMapFor(home, key, a.Pid, a.Start, cwd)
 	maybePrunePidMap(home)
+	return a
 }
 
 func pidMapScopedPath(home string, pid int, start, cwd string) string {
@@ -435,6 +696,228 @@ func readPidMap(path string) string {
 	return ""
 }
 
+// --- command-correlated identity -----------------------------------------
+//
+// On a shared-PID host (one kimi / dsh / antigravity process for every
+// session) the cwd-scoped pidmap cannot tell two sessions in the same
+// workspace apart: the last hook to run wins, and a Bash call resolves to
+// whichever sibling hooked most recently (usage audit F4: sessions announcing
+// under each other's names, requests delivered to their own sender). Every
+// tool hook therefore also records the command it is about to precede, and a
+// CLI whose own arguments appear in that command is that session.
+
+const (
+	pendingTTL      = 10 * time.Minute
+	pendingMaxBytes = 32 * 1024
+	pendingKeep     = 24
+	pendingCmdMax   = 512
+	pendingMaxAge   = 5 * time.Second // two sessions running one line within this window: ambiguous
+)
+
+// pidMapPendingPath is the per-host-process log of (time, session, command)
+// entries written by tool hooks, in append order.
+func pidMapPendingPath(home string, pid int, start string) string {
+	return filepath.Join(home, "pidmap", fmt.Sprintf("%d-%s.pending", pid, start))
+}
+
+type pendingEntry struct {
+	ts  int64
+	key string
+	cmd string
+}
+
+// hookToolCommand extracts the shell command a tool hook precedes. Harnesses
+// name it differently; Antigravity's run_command takes a JSON blob whose
+// CommandLine is the real command line.
+func hookToolCommand(h hookInput) string {
+	raw := h.ToolInput
+	if len(raw) == 0 {
+		raw = h.ToolInputCC
+	}
+	if len(raw) == 0 {
+		return ""
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return ""
+	}
+	for _, k := range []string{"command", "CommandLine", "cmd", "script"} {
+		v, ok := m[k].(string)
+		if !ok {
+			continue
+		}
+		s := strings.TrimSpace(v)
+		if strings.HasPrefix(s, "{") {
+			var inner map[string]any
+			if json.Unmarshal([]byte(s), &inner) == nil {
+				if c, ok := inner["CommandLine"].(string); ok {
+					return c
+				}
+			}
+		}
+		return v
+	}
+	return ""
+}
+
+// normalizeCommand strips quoting so a hook-recorded shell line and the argv
+// the CLI receives compare equal.
+func normalizeCommand(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	space := false
+	for _, r := range s {
+		switch r {
+		case '"', '\'', '`', '\\':
+			continue
+		case ' ', '\t', '\n', '\r':
+			space = true
+			continue
+		}
+		if space && b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		space = false
+		b.WriteRune(r)
+	}
+	if b.Len() > pendingCmdMax {
+		return b.String()[:pendingCmdMax]
+	}
+	return b.String()
+}
+
+// recordPendingCommand remembers that session key's tool hook precedes a
+// command invoking agentbus. Cheap enough for every tool call: one append,
+// only when the command mentions agentbus and the host has no explicit
+// session variable (where the env already identifies the session).
+func recordPendingCommand(home, key string, h hookInput, host procinfo.Agent) {
+	if host.Pid <= 0 || host.Start == "" || !strings.HasPrefix(key, "sid:") || hasExplicitSessionEnv() {
+		return
+	}
+	cmd := hookToolCommand(h)
+	if !strings.Contains(cmd, "agentbus") {
+		return
+	}
+	path := pidMapPendingPath(home, host.Pid, host.Start)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return
+	}
+	if st, err := os.Stat(path); err == nil && st.Size() > pendingMaxBytes {
+		compactPending(path)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "%d\t%s\t%s\n", time.Now().Unix(), key, normalizeCommand(cmd))
+}
+
+func readPendingEntries(path string) []pendingEntry {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var out []pendingEntry
+	for _, line := range strings.Split(string(b), "\n") {
+		parts := strings.SplitN(line, "\t", 3)
+		if len(parts) != 3 {
+			continue
+		}
+		ts, err := strconv.ParseInt(parts[0], 10, 64)
+		if err != nil || !strings.HasPrefix(parts[1], "sid:") {
+			continue
+		}
+		out = append(out, pendingEntry{ts: ts, key: parts[1], cmd: parts[2]})
+	}
+	return out
+}
+
+// compactPending keeps the newest entries once the log grows.
+func compactPending(path string) {
+	entries := readPendingEntries(path)
+	if len(entries) <= pendingKeep {
+		return
+	}
+	entries = entries[len(entries)-pendingKeep:]
+	var b strings.Builder
+	for _, e := range entries {
+		fmt.Fprintf(&b, "%d\t%s\t%s\n", e.ts, e.key, e.cmd)
+	}
+	_ = writeFileAtomic(path, []byte(b.String()), 0o600)
+}
+
+// commandBoundary reports whether s[i:] ends the agentbus invocation: the
+// end of the line, a shell operator, or a redirection (`2>/dev/null`).
+func commandBoundary(s string, i int) bool {
+	for i < len(s) && s[i] == ' ' {
+		i++
+	}
+	if i >= len(s) {
+		return true
+	}
+	switch s[i] {
+	case ';', '&', '|', '<', '>', '#', ')':
+		return true
+	}
+	// fd redirection such as 2>&1 or 2>/dev/null
+	if s[i] >= '0' && s[i] <= '9' && i+1 < len(s) && s[i+1] == '>' {
+		return true
+	}
+	return false
+}
+
+// containsInvocation reports whether the recorded command runs
+// `agentbus <argv>` as written.
+func containsInvocation(cmd, argv string) bool {
+	const word = "agentbus "
+	for i := 0; ; {
+		j := strings.Index(cmd[i:], word)
+		if j < 0 {
+			return false
+		}
+		start := i + j
+		if start == 0 || strings.ContainsRune(" \t;&|(`", rune(cmd[start-1])) {
+			rest := cmd[start+len(word):]
+			if strings.HasPrefix(rest, argv) && commandBoundary(rest, len(argv)) {
+				return true
+			}
+		}
+		i = start + len(word)
+	}
+}
+
+// lookupPendingCommand returns the session whose tool hook most recently
+// preceded a command containing the agentbus invocation argv (the CLI's own
+// arguments). Empty when nothing matches within pendingTTL, or when two
+// sessions ran the same line within pendingMaxAge — then the caller falls
+// back to the cwd-scoped pidmap, as before.
+func lookupPendingCommand(home string, pid int, start string, argv []string) string {
+	needle := normalizeCommand(strings.Join(argv, " "))
+	if needle == "" {
+		return ""
+	}
+	entries := readPendingEntries(pidMapPendingPath(home, pid, start))
+	now := time.Now().Unix()
+	var hits []pendingEntry
+	for _, e := range entries {
+		if now-e.ts > int64(pendingTTL.Seconds()) || !containsInvocation(e.cmd, needle) {
+			continue
+		}
+		hits = append(hits, e)
+	}
+	if len(hits) == 0 {
+		return ""
+	}
+	newest := hits[len(hits)-1]
+	for _, e := range hits[:len(hits)-1] {
+		if e.key != newest.key && newest.ts-e.ts <= int64(pendingMaxAge.Seconds()) {
+			return ""
+		}
+	}
+	return newest.key
+}
+
 func detectAgent() (pid int, pidStart, label string) {
 	a := procinfo.Detect()
 	if a.Label == "" {
@@ -529,12 +1012,6 @@ func classifyPeers(cwd, repo string, sessions []bus.Session) (same, sameRepo, ot
 	return
 }
 
-func newFlagSet(name string) *flag.FlagSet {
-	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	return fs
-}
-
 type isBoolFlag interface {
 	IsBoolFlag() bool
 }
@@ -624,8 +1101,8 @@ func cmdServe(args []string) int {
 	noWebUI := fs.Bool("no-web-ui", false, "disable hosting the dashboard HTML page at / (keeps /api and /a2a)")
 	webHost := fs.String("web-host", "", "bind host for the local HTTP server (default 127.0.0.1)")
 	webPort := fs.Int("web-port", 0, "bind port for the local HTTP server (default 8787)")
-	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
-		return fail("bad flags: %v", err)
+	if err := parseFlags(fs, args); err != nil {
+		return failFlags(fs, err)
 	}
 	if *enableWeb && *noWeb {
 		return fail("cannot specify both --web and --no-web")
@@ -769,8 +1246,8 @@ func cmdConfig(args []string) int {
 	webHost := fs.String("web-host", config.DefaultWebHost, "with --init: bind host under [web]")
 	webPort := fs.Int("web-port", config.DefaultWebPort, "with --init: bind port under [web]")
 	asJSON := fs.Bool("json", false, "output as JSON")
-	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
-		return fail("bad flags: %v", err)
+	if err := parseFlags(fs, args); err != nil {
+		return failFlags(fs, err)
 	}
 
 	wantList := *listFlag || *listShort
@@ -1140,8 +1617,8 @@ func cmdService(args []string) int {
 	case "status":
 		fs := newFlagSet("service status")
 		asJSON := fs.Bool("json", false, "output as JSON")
-		if err := fs.Parse(reorderFlags(fs, rest)); err != nil {
-			return fail("bad flags: %v", err)
+		if err := parseFlags(fs, rest); err != nil {
+			return failFlags(fs, err)
 		}
 		cfg, err := config.Load(home)
 		if err != nil {
@@ -1181,8 +1658,8 @@ func cmdService(args []string) int {
 		noStart := fs.Bool("no-start", false, "register auto-start without starting the daemon now")
 		noConfig := fs.Bool("no-config", false, "do not update service.autostart in config.toml")
 		asJSON := fs.Bool("json", false, "output as JSON")
-		if err := fs.Parse(reorderFlags(fs, rest)); err != nil {
-			return fail("bad flags: %v", err)
+		if err := parseFlags(fs, rest); err != nil {
+			return failFlags(fs, err)
 		}
 		if !*noConfig {
 			cfg, err := config.Load(home)
@@ -1214,8 +1691,8 @@ func cmdService(args []string) int {
 		stopNow := fs.Bool("stop", false, "also stop the currently running daemon")
 		noConfig := fs.Bool("no-config", false, "do not set service.autostart = false in config.toml")
 		asJSON := fs.Bool("json", false, "output as JSON")
-		if err := fs.Parse(reorderFlags(fs, rest)); err != nil {
-			return fail("bad flags: %v", err)
+		if err := parseFlags(fs, rest); err != nil {
+			return failFlags(fs, err)
 		}
 		if !*noConfig {
 			if _, _, err := config.SetKey(home, "", "service.autostart", "false"); err != nil {
@@ -1313,8 +1790,8 @@ func cmdStop(args []string) int {
 func cmdStatus(args []string) int {
 	fs := newFlagSet("status")
 	asJSON := fs.Bool("json", false, "")
-	if err := fs.Parse(args); err != nil {
-		return fail("bad flags: %v", err)
+	if err := parseFlags(fs, args); err != nil {
+		return failFlags(fs, err)
 	}
 	home := busHome()
 	resp, err := client.Call(home, false, proto.Request{Op: "status"})
@@ -1585,7 +2062,7 @@ func cmdHook(args []string) int {
 	if key == "" {
 		return agyEmpty() // not called from inside an agent session
 	}
-	recordPidMap(home, key)
+	host := recordPidMap(home, key)
 	// Kimi's hook contract differs from Claude Code / ZCode: plain stdout is
 	// appended to the model context, and Stop blocks by exiting 2 with the
 	// reason on stderr (no JSON envelope).
@@ -1719,6 +2196,9 @@ func cmdHook(args []string) int {
 	case "PreToolUse", "PostToolUse", "PostToolUseFailure", "PostToolBatch", "BeforeTool":
 		// Keep tool hooks fast without disk metadata scans; only attach hook
 		// payload for lazy recovery if the session was forgotten.
+		if eventName == "PreToolUse" || eventName == "BeforeTool" {
+			recordPendingCommand(home, key, h, host)
+		}
 		if kimi {
 			peek := false
 			_, _ = client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &peek, State: bus.StateWorking, Delivery: native})
@@ -2142,34 +2622,44 @@ func agySession(key string) bool {
 	return key != "" && key == "sid:"+os.Getenv("ANTIGRAVITY_CONVERSATION_ID")
 }
 
-// callAs sends a session-scoped request. When the bus does not know an
-// Antigravity session yet, it is registered and the request sent again, so
-// announce / reply / inbox work before the session's next hook runs.
-func callAs(key string, req proto.Request) (proto.Response, error) {
+// unknownSelf reports the daemon's "unknown session" for exactly our own key
+// (a bad recipient is reported differently and must not trigger a re-register).
+func unknownSelf(resp proto.Response, key string) bool {
+	return !resp.Ok && resp.Error == bus.ErrUnknownSession.Error()+": "+key
+}
+
+// unknownSelfError explains an identity the bus does not know, with the next
+// step, instead of the raw key.
+func unknownSelfError(info sessionKeyInfo) proto.Response {
+	msg := info.note
+	if msg == "" {
+		msg = fmt.Sprintf("the bus does not know this shell's session (%s); it re-registers at your next prompt, or run: agentbus register", info.key)
+	}
+	return proto.Response{Error: msg}
+}
+
+// callAs sends a session-scoped request. When the bus does not know a
+// harness-trusted session yet (SessionStart hook missed, state wiped, a shell
+// whose hook-correlated key was never registered), it is registered and the
+// request sent again, so announce / reply / inbox work before the session's
+// next hook runs. An untrusted identity is explained, never registered; a
+// refused one is not even sent as.
+func callAs(info sessionKeyInfo, req proto.Request) (proto.Response, error) {
 	home := busHome()
+	if info.refused() {
+		return unknownSelfError(info), nil
+	}
 	resp, err := client.Call(home, true, req)
-	if err != nil || resp.Ok || !agySession(key) || !strings.Contains(resp.Error, "unknown session") {
+	if err != nil || resp.Ok || !unknownSelf(resp, info.key) {
 		return resp, err
 	}
-	if reg, _, _ := registerForgotten(home, key, "", "", "antigravity", nil, nil, nil); reg == nil {
+	if !info.trusted && !agySession(info.key) {
+		return unknownSelfError(info), nil
+	}
+	if reg, _, _ := registerForgotten(home, info.key, "", "", "", nil, nil, nil); reg == nil {
 		return resp, err
 	}
 	return client.Call(home, true, req)
-}
-
-// ensureAgy registers an unknown Antigravity session ahead of a request that
-// would not fail without it: a send from an unregistered id goes out under
-// the human's name instead of the session's.
-func ensureAgy(key string) {
-	if !agySession(key) {
-		return
-	}
-	home := busHome()
-	peek := false
-	resp, err := client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &peek})
-	if err == nil && !resp.Ok && strings.Contains(resp.Error, "unknown session") {
-		_, _, _ = registerForgotten(home, key, "", "", "antigravity", nil, nil, nil)
-	}
 }
 
 func hookFail(home string, err error, resp proto.Response) {
@@ -2201,10 +2691,15 @@ func cmdRegister(args []string) int {
 	pidStart := fs.String("pid-start", "", "override agent pid starttime (testing)")
 	printName := fs.Bool("print-name", false, "print only the resolved name (for scripts)")
 	asJSON := fs.Bool("json", false, "")
-	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
-		return fail("bad flags: %v", err)
+	if err := parseFlags(fs, args); err != nil {
+		return failFlags(fs, err)
 	}
-	key := sessionKey(*session)
+	// --agent asserts the harness, so an inherited variable is judged against it.
+	info := resolveSessionKeyAs(*agent, *session)
+	if info.refused() {
+		return fail("%s", info.note)
+	}
+	key := info.key
 	if key == "" {
 		return fail("no agent session detected; run inside an agent session or pass --session <key>")
 	}
@@ -2251,10 +2746,11 @@ func cmdRegister(args []string) int {
 
 func cmdWho(args []string) int {
 	fs := newFlagSet("who")
-	verbose := fs.Bool("v", false, "")
-	verbose2 := fs.Bool("verbose", false, "")
-	asJSON := fs.Bool("json", false, "")
+	verbose := fs.Bool("v", false, "verbose: pid, branch, full cwd")
+	verbose2 := fs.Bool("verbose", false, "alias for -v")
+	asJSON := fs.Bool("json", false, "machine-readable output")
 	all := fs.Bool("all", false, "include idle sessions (alive but not inside a turn)")
+	allShort := fs.Bool("a", false, "alias for --all")
 	workingOnly := fs.Bool("working", false, "show only working sessions (even when search filters are set)")
 	findQ := fs.String("find", "", "free-text search across name, title, sid, repo, status, and delegates")
 	shortQ := fs.String("q", "", "alias for --find")
@@ -2262,9 +2758,10 @@ func cmdWho(args []string) int {
 	repoF := fs.String("repo", "", "filter by repo name or path substring")
 	titleF := fs.String("title", "", "filter by session title or group substring")
 	agentF := fs.String("agent", "", "filter by agent harness name")
-	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
-		return fail("bad flags: %v", err)
+	if err := parseFlags(fs, args); err != nil {
+		return failFlags(fs, err)
 	}
+	*all = *all || *allShort
 	resp, err := client.Call(busHome(), true, proto.Request{Op: "who"})
 	if err != nil {
 		return fail("%v", err)
@@ -2320,12 +2817,22 @@ func cmdWho(args []string) int {
 		sessions = ordered
 	}
 	verb := *verbose || *verbose2
+	// A shared-PID host keeps idle sessions as long as it lives; one workspace
+	// was seen holding 150 of them, and `--all` then overflowed the harness
+	// output limit (usage audit F6). Show the freshest idle rows and a hint.
+	var hiddenIdle int
+	if *all && !*asJSON {
+		sessions, hiddenIdle = bus.CapIdleRows(sessions, bus.IdleRowCap)
+	}
 	if len(sessions) > 0 {
 		printRosterOpts(sessions, rosterOptions{
 			Verbose:       verb,
 			ShowDelegates: *all || verb,
 			Query:         query,
 		})
+	}
+	if hiddenIdle > 0 {
+		fmt.Printf("[agentbus] +%d older idle session(s) not shown — narrow with --find Q / --repo R / --sid ID / --title T / --agent A\n", hiddenIdle)
 	}
 	switch {
 	case filtering && len(sessions) == 0:
@@ -2355,10 +2862,11 @@ func cmdWho(args []string) int {
 func cmdPeers(args []string) int {
 	fs := newFlagSet("peers")
 	cwdF := fs.String("cwd", "", "workspace directory (default: $PWD)")
-	verbose := fs.Bool("v", false, "")
-	verbose2 := fs.Bool("verbose", false, "")
-	asJSON := fs.Bool("json", false, "")
+	verbose := fs.Bool("v", false, "verbose: pid, branch, full cwd")
+	verbose2 := fs.Bool("verbose", false, "alias for -v")
+	asJSON := fs.Bool("json", false, "machine-readable output")
 	all := fs.Bool("all", false, "include idle sessions (alive but not inside a turn)")
+	allShort := fs.Bool("a", false, "alias for --all")
 	workingOnly := fs.Bool("working", false, "show only working sessions (even when search filters are set)")
 	findQ := fs.String("find", "", "free-text search across name, title, sid, repo, status, and delegates")
 	shortQ := fs.String("q", "", "alias for --find")
@@ -2366,9 +2874,10 @@ func cmdPeers(args []string) int {
 	repoF := fs.String("repo", "", "filter by repo name or path substring")
 	titleF := fs.String("title", "", "filter by session title or group substring")
 	agentF := fs.String("agent", "", "filter by agent harness name")
-	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
-		return fail("bad flags: %v", err)
+	if err := parseFlags(fs, args); err != nil {
+		return failFlags(fs, err)
 	}
+	*all = *all || *allShort
 	cwd := *cwdF
 	if cwd == "" {
 		cwd, _ = os.Getwd()
@@ -2380,10 +2889,17 @@ func cmdPeers(args []string) int {
 	if !resp.Ok {
 		return fail("%s", resp.Error)
 	}
-	key := sessionKey("")
+	selfInfo := resolveSessionKey("")
+	key := selfInfo.key
+	if selfInfo.refused() {
+		key = ""
+	}
+	var self *bus.Session
 	var sessions []bus.Session
 	for _, s := range resp.Sessions {
 		if key != "" && s.ID == key {
+			sCopy := s
+			self = &sCopy
 			continue
 		}
 		sessions = append(sessions, s)
@@ -2437,12 +2953,23 @@ func cmdPeers(args []string) int {
 		ShowDelegates: *all || verb,
 		Query:         query,
 	}
+	// Name the caller first: without it agents call `who` as well just to
+	// learn who they are on the bus (usage audit F1).
+	if selfInfo.refused() {
+		fmt.Printf("[agentbus] no identity of your own: %s\n", selfInfo.note)
+	} else {
+		fmt.Print(selfHeader(self))
+	}
 	fmt.Printf("[agentbus] workspace %s%s\n", tilde(cwd), func() string {
 		if repo != "" {
 			return " · repo " + tilde(repo)
 		}
 		return ""
 	}())
+	var hiddenIdle int
+	if *all {
+		other, hiddenIdle = bus.CapIdleRows(other, bus.IdleRowCap)
+	}
 	if len(same) == 0 && len(sameRepo) == 0 {
 		if filtering && len(other) == 0 {
 			fmt.Println("[agentbus] no matching peer sessions")
@@ -2472,6 +2999,9 @@ func cmdPeers(args []string) int {
 	if hidden > 0 {
 		fmt.Printf("[agentbus] %d idle session(s) in this workspace hidden (finished or waiting) — agentbus peers --all\n", hidden)
 	}
+	if hiddenIdle > 0 {
+		fmt.Printf("[agentbus] +%d older idle session(s) not shown — narrow with --find Q / --repo R / --sid ID / --title T / --agent A\n", hiddenIdle)
+	}
 	return 0
 }
 
@@ -2481,18 +3011,18 @@ func cmdPeers(args []string) int {
 func cmdState(args []string) int {
 	fs := newFlagSet("state")
 	session := fs.String("session", "", "session key override")
-	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
-		return fail("bad flags: %v", err)
+	if err := parseFlags(fs, args); err != nil {
+		return failFlags(fs, err)
 	}
 	if fs.NArg() < 1 {
 		return fail("usage: agentbus state working|idle")
 	}
-	key := sessionKey(*session)
-	if key == "" {
-		return fail("no agent session detected; run inside an agent session or pass --session <key>")
+	info, code := requireSession(*session)
+	if code != 0 {
+		return code
 	}
 	state := strings.ToLower(strings.TrimSpace(fs.Arg(0)))
-	resp, err := callAs(key, proto.Request{Op: "state", ID: key, State: state})
+	resp, err := callAs(info, proto.Request{Op: "state", ID: info.key, State: state})
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -2506,18 +3036,18 @@ func cmdState(args []string) int {
 func cmdAnnounce(args []string) int {
 	fs := newFlagSet("announce")
 	session := fs.String("session", "", "session key override")
-	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
-		return fail("bad flags: %v", err)
+	if err := parseFlags(fs, args); err != nil {
+		return failFlags(fs, err)
 	}
 	if fs.NArg() < 1 {
-		return fail("usage: agentbus announce \"<what you're doing>\"")
+		return fail("usage: agentbus announce \"<what you're doing>\" (help: agentbus announce --help)")
 	}
-	key := sessionKey(*session)
-	if key == "" {
-		return fail("no agent session detected; run inside an agent session or pass --session <key>")
+	info, code := requireSession(*session)
+	if code != 0 {
+		return code
 	}
 	status := strings.Join(fs.Args(), " ")
-	resp, err := callAs(key, proto.Request{Op: "announce", ID: key, Status: status})
+	resp, err := callAs(info, proto.Request{Op: "announce", ID: info.key, Status: status})
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -2538,6 +3068,22 @@ func guardBody(body string) error {
 	return nil
 }
 
+// targetAndBody accepts `<target> "message"` or `--to <target> "message"`.
+// The flag form is what agents reach for first: reply and the MCP tools name
+// the recipient `to` (usage audit F5).
+func targetAndBody(args []string, toFlag string) (target, body string, ok bool) {
+	if to := strings.TrimSpace(toFlag); to != "" {
+		if len(args) >= 2 {
+			return "", "", false // target given twice
+		}
+		return to, strings.Join(args, " "), len(args) >= 1
+	}
+	if len(args) < 2 {
+		return "", "", false
+	}
+	return args[0], strings.Join(args[1:], " "), true
+}
+
 func cmdSend(args []string) int {
 	fs := newFlagSet("send")
 	session := fs.String("session", "", "session key override")
@@ -2546,34 +3092,35 @@ func cmdSend(args []string) int {
 	kindAlias := fs.String("type", "", "alias for --kind")
 	replyTo := fs.String("reply-to", "", "messageId this replies to")
 	global := fs.Bool("global", false, "broadcast across all repos (default for 'all' is same repo)")
+	toFlag := fs.String("to", "", "target (same as the positional <target>)")
 	asJSON := fs.Bool("json", false, "")
-	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
-		return fail("bad flags: %v", err)
-	}
-	if fs.NArg() < 2 {
-		return fail("usage: agentbus send <name|all> \"message\"")
+	if err := parseFlags(fs, args); err != nil {
+		return failFlags(fs, err)
 	}
 	if *kindAlias != "" {
 		*kind = *kindAlias
 	}
-	to, body := fs.Arg(0), strings.Join(fs.Args()[1:], " ")
+	to, body, ok := targetAndBody(fs.Args(), *toFlag)
+	if !ok {
+		return fail("usage: agentbus send <target|all> \"message\" (help: agentbus send --help)")
+	}
 	if err := guardBody(body); err != nil {
 		return fail("%v", err)
 	}
 	req := proto.Request{Op: "send", To: to, Body: body, Kind: *kind, ReplyTo: *replyTo, Global: *global}
 	isBroadcast := strings.EqualFold(to, "all") || strings.EqualFold(to, "#all")
+	var info sessionKeyInfo
 	if *from != "" && *session == "" {
 		req.From = *from
-	} else if key := sessionKey(*session); key != "" {
-		ensureAgy(key)
-		req.ID = key
+	} else if info = resolveSessionKey(*session); info.key != "" {
+		req.ID = info.key
 	}
 	if isBroadcast && !*global && req.ID == "" {
 		if cwd, err := os.Getwd(); err == nil {
 			req.Repo = gitRepo(cwd)
 		}
 	}
-	resp, err := client.Call(busHome(), true, req)
+	resp, err := callAs(info, req)
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -2618,8 +3165,8 @@ func cmdSend(args []string) int {
 func cmdReceipt(args []string) int {
 	fs := newFlagSet("receipt")
 	asJSON := fs.Bool("json", false, "")
-	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
-		return fail("bad flags: %v", err)
+	if err := parseFlags(fs, args); err != nil {
+		return failFlags(fs, err)
 	}
 	if fs.NArg() != 1 {
 		return fail("usage: agentbus receipt <message-id> [--json]")
@@ -2662,27 +3209,28 @@ func cmdReceipt(args []string) int {
 func cmdAsk(args []string) int {
 	fs := newFlagSet("ask")
 	session := fs.String("session", "", "session key override")
-	waitS := fs.Int("wait", 120, "seconds to wait for the reply")
+	waitS := fs.Int("wait", bus.DefaultAskWaitSeconds(), "seconds to wait for the reply (0 = queue and return now)")
+	toFlag := fs.String("to", "", "target (same as the positional <target>)")
 	asJSON := fs.Bool("json", false, "")
-	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
-		return fail("bad flags: %v", err)
-	}
-	if fs.NArg() < 2 {
-		return fail("usage: agentbus ask <target> \"question\"")
+	if err := parseFlags(fs, args); err != nil {
+		return failFlags(fs, err)
 	}
 	if *waitS < 0 {
 		return fail("--wait must be >= 0")
 	}
-	key := sessionKey(*session)
-	if key == "" {
-		return fail("no agent session detected; run inside an agent session or pass --session <key>")
+	to, body, ok := targetAndBody(fs.Args(), *toFlag)
+	if !ok {
+		return fail("usage: agentbus ask <target> \"question\" (help: agentbus ask --help)")
 	}
-	to, body := fs.Arg(0), strings.Join(fs.Args()[1:], " ")
+	info, code := requireSession(*session)
+	if code != 0 {
+		return code
+	}
 	if err := guardBody(body); err != nil {
 		return fail("%v", err)
 	}
-	resp, err := callAs(key, proto.Request{
-		Op: "ask", ID: key, To: to, Body: body, WaitMs: *waitS * 1000,
+	resp, err := callAs(info, proto.Request{
+		Op: "ask", ID: info.key, To: to, Body: body, WaitMs: *waitS * 1000,
 	})
 	if err != nil {
 		return fail("%v", err)
@@ -2704,18 +3252,18 @@ func cmdAsk(args []string) int {
 	if len(resp.Messages) == 0 {
 		if *waitS == 0 {
 			if resp.RelayedVia != "" {
-				fmt.Printf("[agentbus] relayed to @%s via %s (%s); the reply will arrive asynchronously (agentbus inbox --peek, or receipt %s)\n", resp.RelayedTarget, resp.RelayedVia, resp.MsgID, resp.MsgID)
+				fmt.Printf("[agentbus] request %s relayed to @%s via %s; the reply will arrive in your context automatically (receipt %s)\n", resp.MsgID, resp.RelayedTarget, resp.RelayedVia, resp.MsgID)
 				return 0
 			}
-			fmt.Printf("[agentbus] request %s queued for '%s'; the reply will arrive asynchronously (agentbus inbox --peek, or receipt %s)\n", resp.MsgID, peer, resp.MsgID)
+			fmt.Printf("[agentbus] request %s queued for '%s'; the reply will arrive in your context automatically — no need to poll\n", resp.MsgID, peer)
 			return 0
 		}
 		if resp.RelayedVia != "" {
-			fmt.Printf("[agentbus] no reply from @%s via %s within %ds — the request stays queued; check `agentbus who`, then carry on and read any late answer with `agentbus inbox --peek`.\n",
+			fmt.Printf("[agentbus] no reply from @%s via %s within %ds — the request stays queued and a late reply will arrive in your context automatically; carry on\n",
 				resp.RelayedTarget, resp.RelayedVia, *waitS)
 			return 1
 		}
-		fmt.Printf("[agentbus] no reply from '%s' within %ds — the request stays queued; a directed request wakes an idle peer when its harness supports push, so it may be busy or not running hooks. Check `agentbus who`, then carry on and read any late answer with `agentbus inbox --peek`.\n",
+		fmt.Printf("[agentbus] no reply from '%s' within %ds — the request stays queued and a late reply will arrive in your context automatically, so carry on (the peer may be mid-task, or idle on a harness without native push; roster: agentbus who)\n",
 			peer, *waitS)
 		return 1
 	}
@@ -2734,21 +3282,21 @@ func cmdReply(args []string) int {
 	fs := newFlagSet("reply")
 	session := fs.String("session", "", "session key override")
 	to := fs.String("to", "", "reply to this peer (default: the most recent peer message)")
-	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
-		return fail("bad flags: %v", err)
+	if err := parseFlags(fs, args); err != nil {
+		return failFlags(fs, err)
 	}
 	if fs.NArg() < 1 {
-		return fail("usage: agentbus reply \"message\" [--to <name>]")
+		return fail("usage: agentbus reply \"message\" [--to <name>] (help: agentbus reply --help)")
 	}
-	key := sessionKey(*session)
-	if key == "" {
-		return fail("no agent session detected; run inside an agent session or pass --session <key>")
+	info, code := requireSession(*session)
+	if code != 0 {
+		return code
 	}
 	body := strings.Join(fs.Args(), " ")
 	if err := guardBody(body); err != nil {
 		return fail("%v", err)
 	}
-	resp, err := callAs(key, proto.Request{Op: "reply", ID: key, To: *to, Body: body})
+	resp, err := callAs(info, proto.Request{Op: "reply", ID: info.key, To: *to, Body: body})
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -2773,31 +3321,33 @@ func cmdNotify(args []string) int {
 	session := fs.String("session", "", "session key override")
 	from := fs.String("from", "", "sender name override")
 	global := fs.Bool("global", false, "broadcast across all repos (default for 'all' is same repo)")
+	toFlag := fs.String("to", "", "target (same as the positional <target>)")
 	asJSON := fs.Bool("json", false, "")
-	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
-		return fail("bad flags: %v", err)
+	if err := parseFlags(fs, args); err != nil {
+		return failFlags(fs, err)
 	}
-	if fs.NArg() < 2 {
-		return fail("usage: agentbus notify <target|all> \"information\"")
+	to, body, ok := targetAndBody(fs.Args(), *toFlag)
+	if !ok {
+		// The common miss is `notify "status"` — publishing one's own status is announce.
+		return fail("usage: agentbus notify <target|all> \"information\" — to publish your own status use: agentbus announce \"...\" (help: agentbus notify --help)")
 	}
-	to, body := fs.Arg(0), strings.Join(fs.Args()[1:], " ")
 	if err := guardBody(body); err != nil {
 		return fail("%v", err)
 	}
 	req := proto.Request{Op: "send", To: to, Body: body, Kind: "notice", Global: *global}
 	isBroadcast := strings.EqualFold(to, "all") || strings.EqualFold(to, "#all")
+	var info sessionKeyInfo
 	if *from != "" && *session == "" {
 		req.From = *from
-	} else if key := sessionKey(*session); key != "" {
-		ensureAgy(key)
-		req.ID = key
+	} else if info = resolveSessionKey(*session); info.key != "" {
+		req.ID = info.key
 	}
 	if isBroadcast && !*global && req.ID == "" {
 		if cwd, err := os.Getwd(); err == nil {
 			req.Repo = gitRepo(cwd)
 		}
 	}
-	resp, err := client.Call(busHome(), true, req)
+	resp, err := callAs(info, req)
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -2829,22 +3379,58 @@ func cmdMcp(args []string) int {
 	return 0
 }
 
+// inboxEmptyText is the empty-inbox reply plus the newest message already
+// delivered to this session, when there is one.
+func inboxEmptyText(home, key string, waited bool) string {
+	text := "[agentbus] no new messages"
+	if waited {
+		text += " (waited)"
+	}
+	if m, ok := lastDelivered(home, key); ok {
+		text += fmt.Sprintf(" · last delivered %s: %s", agoWords(time.Since(time.Unix(m.Ts, 0))), msgCompact(m))
+	}
+	if len(text) > 400 {
+		text = text[:400]
+	}
+	return text + "\n[agentbus] peer mail is injected automatically at your next tool call; no need to poll\n"
+}
+
+// lastDelivered returns the newest message in the session's delivered history.
+func lastDelivered(home, key string) (bus.Msg, bool) {
+	resp, err := client.Call(home, true, proto.Request{Op: "mine", ID: key})
+	if err != nil || !resp.Ok || len(resp.Mine) == 0 {
+		return bus.Msg{}, false
+	}
+	return resp.Mine[len(resp.Mine)-1], true
+}
+
+func agoWords(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds ago", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	default:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	}
+}
+
 func cmdInbox(args []string) int {
 	fs := newFlagSet("inbox")
 	session := fs.String("session", "", "session key override")
 	waitS := fs.Int("wait", 0, "long-poll up to N seconds")
 	peek := fs.Bool("peek", false, "read without marking delivered")
 	asJSON := fs.Bool("json", false, "")
-	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
-		return fail("bad flags: %v", err)
+	if err := parseFlags(fs, args); err != nil {
+		return failFlags(fs, err)
 	}
-	key := sessionKey(*session)
-	if key == "" {
-		return fail("no agent session detected; run inside an agent session or pass --session <key>")
+	info, code := requireSession(*session)
+	if code != 0 {
+		return code
 	}
 	ack := !*peek
-	resp, err := callAs(key, proto.Request{
-		Op: "poll", ID: key, Ack: &ack, WaitMs: *waitS * 1000,
+	resp, err := callAs(info, proto.Request{
+		Op: "poll", ID: info.key, Ack: &ack, WaitMs: *waitS * 1000,
 	})
 	if err != nil {
 		return fail("%v", err)
@@ -2857,11 +3443,10 @@ func cmdInbox(args []string) int {
 		return 0
 	}
 	if len(resp.Messages) == 0 {
-		if *waitS > 0 {
-			fmt.Println("[agentbus] no messages yet (waited)")
-		} else {
-			fmt.Println("[agentbus] no new messages")
-		}
+		// Three out of four inbox checks in the recorded usage found nothing.
+		// Show the newest delivered message so one check settles "did I miss
+		// it?" without another round of peeking (usage audit F3).
+		fmt.Print(inboxEmptyText(busHome(), info.key, *waitS > 0))
 		return 0
 	}
 	fmt.Print(incomingText(resp.Messages))
@@ -2894,8 +3479,8 @@ func cmdPrune(args []string) int {
 	idle := fs.String("idle", "24h", "evict idle sessions older than this duration (e.g. 24h, 30m, or seconds)")
 	all := fs.Bool("all", false, "evict all currently idle sessions")
 	asJSON := fs.Bool("json", false, "")
-	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
-		return fail("bad flags: %v", err)
+	if err := parseFlags(fs, args); err != nil {
+		return failFlags(fs, err)
 	}
 	var maxIdleSec int64
 	if !*all {
@@ -2923,13 +3508,14 @@ func cmdPrune(args []string) int {
 func cmdLeave(args []string) int {
 	fs := newFlagSet("leave")
 	session := fs.String("session", "", "session key override")
-	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
-		return fail("bad flags: %v", err)
+	if err := parseFlags(fs, args); err != nil {
+		return failFlags(fs, err)
 	}
-	key := sessionKey(*session)
-	if key == "" {
-		return fail("no agent session detected; run inside an agent session or pass --session <key>")
+	info, code := requireSession(*session)
+	if code != 0 {
+		return code
 	}
+	key := info.key
 	home := busHome()
 	if !client.Alive(home) {
 		fmt.Println("[agentbus] daemon not running (already offline)")
@@ -2953,8 +3539,8 @@ func formatLogTime(ts int64) string {
 func cmdLog(args []string) int {
 	fs := newFlagSet("log")
 	n := fs.Int("n", 20, "number of messages")
-	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
-		return fail("bad flags: %v", err)
+	if err := parseFlags(fs, args); err != nil {
+		return failFlags(fs, err)
 	}
 	resp, err := client.Call(busHome(), true, proto.Request{Op: "log", N: *n})
 	if err != nil {
@@ -2976,8 +3562,8 @@ func cmdLog(args []string) int {
 func cmdDoctor(args []string) int {
 	fs := newFlagSet("doctor")
 	probe := fs.Bool("probe", false, "run live identity, hook-env, and daemon latency probe")
-	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
-		return fail("bad flags: %v", err)
+	if err := parseFlags(fs, args); err != nil {
+		return failFlags(fs, err)
 	}
 	home := busHome()
 	ok := true
@@ -3033,9 +3619,14 @@ func cmdDoctor(args []string) int {
 
 	procPid, _, procLabel := detectAgent()
 	resolvedLabel := resolveAgentLabel(procLabel, false, false)
-	resolvedKey := hookSessionKey("")
-	sessDisplay := resolvedKey
-	if sessDisplay == "" {
+	idInfo := resolveSessionKey("")
+	resolvedKey, sessDisplay := idInfo.key, idInfo.key
+	switch {
+	case idInfo.refused():
+		// An inherited variable: shown, but never peeked or acted as.
+		resolvedKey = ""
+		sessDisplay = "refused: " + idInfo.note
+	case resolvedKey == "":
 		sessDisplay = "none (human)"
 	}
 	pingDisplay := "unreachable"

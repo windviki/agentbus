@@ -1,0 +1,292 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+)
+
+// errHelp is returned by parseFlags when the command was invoked with -h or
+// --help: not an error for the user, so failFlags prints the command's help
+// and exits 0. Recorded sessions show agents reaching for `<cmd> --help`
+// first whenever a flag is in doubt (usage audit F5).
+var errHelp = errors.New("help requested")
+
+// sharedBool lets -h and --help set one value.
+type sharedBool struct{ p *bool }
+
+func (b sharedBool) String() string { return "" }
+
+func (b sharedBool) Set(string) error {
+	*b.p = true
+	return nil
+}
+
+func (b sharedBool) IsBoolFlag() bool { return true }
+
+// cmdFlags is a per-command FlagSet that knows its command name and always
+// accepts -h / --help.
+type cmdFlags struct {
+	*flag.FlagSet
+	name string
+	help *bool
+}
+
+func newFlagSet(name string) *cmdFlags {
+	fs := &cmdFlags{FlagSet: flag.NewFlagSet(name, flag.ContinueOnError), name: name}
+	fs.SetOutput(io.Discard)
+	fs.help = new(bool)
+	fs.Var(sharedBool{fs.help}, "help", "show this help")
+	fs.Var(sharedBool{fs.help}, "h", "alias for --help")
+	return fs
+}
+
+// parseFlags parses args with flags allowed after positionals; -h/--help
+// yields errHelp.
+func parseFlags(fs *cmdFlags, args []string) error {
+	if err := fs.Parse(reorderFlags(fs.FlagSet, args)); err != nil {
+		return err
+	}
+	if *fs.help {
+		return errHelp
+	}
+	return nil
+}
+
+// failFlags turns a parse failure into an exit code: help on request, a
+// one-line error with a pointer to the command's help otherwise.
+func failFlags(fs *cmdFlags, err error) int {
+	if errors.Is(err, errHelp) {
+		printCommandHelp(os.Stdout, fs.name)
+		return 0
+	}
+	return fail("bad flags: %v (help: agentbus %s --help)", err, fs.name)
+}
+
+const targetHelp = `Target: a bus name (bob), a session id or ≥4-char prefix (sid:<id> or 7f3a9c21),
+        title:<text>, repo:<name-or-path>, <parent>/<child> (swarm worker), or "all".`
+
+// commandHelp is what `agentbus <cmd> --help` prints. Commands without an
+// entry fall back to the full usage.
+var commandHelp = map[string]string{
+	"who": `
+agentbus who — sessions on the bus, working ones first
+
+Usage:
+  agentbus who [--all|-a] [--find Q|--q Q] [--sid ID] [--repo R] [--title T] [--agent A]
+               [--working] [-v] [--json]
+
+Flags:
+  --all, -a     include idle sessions (alive but not inside a turn)
+  --find, --q Q free text across name, title, sid, repo, status, delegates
+  --sid ID      session id or prefix      --repo R   repo name or path substring
+  --title T     title substring           --agent A  harness name (zcode, kimi, dsh, ...)
+  --working     keep only working sessions when searching (search includes idle by default)
+  -v            verbose: pid, branch, full cwd      --json  machine-readable
+
+Example:
+  agentbus who --find auth
+`,
+	"peers": `
+agentbus peers — sessions that can conflict with you, grouped by workspace
+
+Usage:
+  agentbus peers [--all|-a] [--cwd DIR] [--find Q|--q Q] [--sid ID] [--repo R]
+                 [--title T] [--agent A] [--working] [-v] [--json]
+
+Flags:
+  --all, -a  include idle sessions      --cwd DIR  workspace to compare against (default: .)
+  --find, --q, --sid, --repo, --title, --agent, --working, -v, --json  as for agentbus who
+
+Output: a "you are ..." header, then SAME WORKTREE, SAME REPO (other worktree)
+and OTHER SESSIONS. It lists every other working session too, so it replaces
+agentbus who at task start.
+
+Example:
+  agentbus peers
+`,
+	"announce": `
+agentbus announce — publish or update what this session is doing
+
+Usage:
+  agentbus announce "<verb> <what> in <where>>" [--session KEY]
+
+One line, e.g. "fixing auth flow in wt-auth". Re-announce when your scope
+changes. Every session sees it in agentbus who / agentbus peers.
+
+Example:
+  agentbus announce "refactoring tag filter in ~/proj-wt-auth"
+`,
+	"send": `
+agentbus send — message another session, or broadcast
+
+Usage:
+  agentbus send [--kind chat|request|reply|notice|urgent] [--to TARGET] [--reply-to ID]
+                [--global] [--from NAME] [--session KEY] [--json] <target|all> "message"
+
+Flags:
+  --kind     chat (default) | request (a reply is expected) | reply | notice (no reply
+             needed) | urgent (real interruption; wakes idle sessions)
+  --to       target instead of the positional one
+  --reply-to message id this answers (agentbus reply sets it for you)
+  --global   with target all: every repo instead of only yours
+  --from     send as another name (humans default to "user")
+
+` + targetHelp + `
+
+Notes:
+  * A directed request wakes an idle peer when its harness supports push;
+    chat and notice wait for its next natural boundary.
+  * Need an answer without blocking: ask --wait 0. Need to block: ask.
+  * You cannot message yourself; "all" never includes the sender.
+
+Example:
+  agentbus send --kind notice bob "tag importer tests moved to tests/tag-import.spec.ts"
+`,
+	"notify": `
+agentbus notify — one-way FYI, no reply expected, never wakes an idle session
+
+Usage:
+  agentbus notify [--global] [--to TARGET] [--from NAME] [--session KEY] [--json] <target|all> "information"
+
+` + targetHelp + `
+  --global   with target all: every repo instead of only yours
+  --to       target instead of the positional one
+
+Use it to warn peers before heavy builds, installs, DB resets or shared-ref
+surgery. To publish your own status, use agentbus announce.
+
+Example:
+  agentbus notify all "running the full build, ~5m"
+`,
+	"ask": `
+agentbus ask — send a request and wait for the reply
+
+Usage:
+  agentbus ask [--wait N] [--to TARGET] [--session KEY] [--json] <target> "question"
+
+Flags:
+  --wait N  seconds to wait (default 60, env AGENTBUS_ASK_WAIT); 0 = queue and return now
+  --to      target instead of the positional one
+
+` + targetHelp + `
+
+Notes:
+  * A working peer answers at its next tool boundary. The request wakes an
+    idle peer where the harness supports push.
+  * On timeout the request stays queued: a late reply is injected into your
+    context automatically, so do not poll for it.
+  * --wait 0 turns ask into a non-blocking request (same as send --kind request).
+
+Example:
+  agentbus ask bob "starting tag-import refactor — does it overlap your filter UI work?"
+`,
+	"reply": `
+agentbus reply — answer the newest message addressed to this session
+
+Usage:
+  agentbus reply [--to NAME] [--session KEY] "message"
+
+Sets kind=reply and the message id being answered. --to names a peer when
+several are waiting, or "user-web" for the dashboard. Replying to a peer is
+pre-authorized coordination; keep it to one line.
+
+Example:
+  agentbus reply --to bob "you take the importer, I keep the filter UI"
+`,
+	"inbox": `
+agentbus inbox — read messages addressed to this session
+
+Usage:
+  agentbus inbox [--wait N] [--peek] [--session KEY] [--json]
+
+Flags:
+  --wait N  long-poll up to N seconds for new mail
+  --peek    read without marking delivered (hooks will deliver it again)
+
+Hooks deliver peer mail automatically at your next tool boundary, so you
+rarely need this; use it after a daemon restart or when a hook could not run.
+When the inbox is empty the last delivered message is shown for context.
+
+Example:
+  agentbus inbox --wait 30
+`,
+	"receipt": `
+agentbus receipt — per-recipient delivery state of one message
+
+Usage:
+  agentbus receipt <message-id> [--json]
+
+States: queued → pushing → accepted. Accepted means the harness took the
+transport, not that the model processed it; a reply is the only proof of that.
+
+Example:
+  agentbus receipt m18ef2bb748047491-14
+`,
+	"state": `
+agentbus state — report this session's turn state (hooks do it automatically)
+
+Usage:
+  agentbus state working|idle [--session KEY]
+
+Only needed on harnesses without lifecycle hooks.
+`,
+	"log": `
+agentbus log — recent bus traffic across all sessions
+
+Usage:
+  agentbus log [-n N]      (default 20 lines, newest first)
+`,
+	"status": `
+agentbus status — daemon version, uptime, working/idle counts, dashboard URL
+
+Usage:
+  agentbus status [--json]
+`,
+	"register": `
+agentbus register — join the bus by hand (hooks do this automatically)
+
+Usage:
+  agentbus register [--name NAME] [--agent LABEL] [--cwd DIR] [--session KEY]
+                    [--print-name] [--json]
+
+--print-name prints only the resolved name, for scripts.
+`,
+	"prune": `
+agentbus prune — evict stale idle sessions
+
+Usage:
+  agentbus prune [--idle 24h|30m|<seconds>|--all] [--json]
+`,
+	"leave": `
+agentbus leave — leave the bus (automatic on session end)
+
+Usage:
+  agentbus leave [--session KEY]
+`,
+	"doctor": `
+agentbus doctor — installation and daemon checks
+
+Usage:
+  agentbus doctor [--probe]      --probe: live identity, hook env and latency
+`,
+	"primer": `
+agentbus primer — print the session contract for system prompts / AGENTS.md
+
+Usage:
+  agentbus primer
+`,
+}
+
+// printCommandHelp prints a command's help; commands without dedicated text
+// get the full usage.
+func printCommandHelp(w io.Writer, name string) {
+	if text, ok := commandHelp[name]; ok {
+		fmt.Fprint(w, strings.TrimPrefix(text, "\n"))
+		return
+	}
+	usage(w)
+}

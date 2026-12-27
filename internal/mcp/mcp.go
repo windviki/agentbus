@@ -38,30 +38,39 @@ type toolDef struct {
 var tools = []toolDef{
 	{
 		Name: "agentbus_who",
-		Description: "List AI agent sessions that are working right now (name, short SID, agent CLI, title/status, worktree, how long). " +
-			"Run this before starting non-trivial work to spot overlapping parallel sessions. " +
-			"Finished/idle sessions are hidden by default; pass all=true or any search filter (query, sid, repo, title) to search across working and idle sessions.",
+		Description: "List AI agent sessions on the bus, working ones first (name, short SID, agent CLI, title/status, worktree, how long). " +
+			"Run agentbus_peers instead at task start unless you need to search. " +
+			"Finished/idle sessions are hidden by default; pass all=true or any search filter (query, sid, repo, title, agent) to search across working and idle sessions.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"all":   map[string]any{"type": "boolean", "description": "include idle sessions (alive but not inside a turn) and unregistered swarm delegates"},
-				"query": map[string]any{"type": "string", "description": "free-text search across name, title, native_name, sid, repo, status, and delegates"},
-				"sid":   map[string]any{"type": "string", "description": "filter by session ID or prefix (including swarm delegate native ID)"},
-				"repo":  map[string]any{"type": "string", "description": "filter by repo name or workspace path substring"},
-				"title": map[string]any{"type": "string", "description": "filter by native session title or group substring"},
+				"all":     map[string]any{"type": "boolean", "description": "include idle sessions (alive but not inside a turn); the 25 most recently active are shown"},
+				"query":   map[string]any{"type": "string", "description": "free-text search across name, title, native_name, sid, repo, status, and delegates"},
+				"sid":     map[string]any{"type": "string", "description": "filter by session ID or prefix (including swarm delegate native ID)"},
+				"repo":    map[string]any{"type": "string", "description": "filter by repo name or workspace path substring"},
+				"title":   map[string]any{"type": "string", "description": "filter by native session title or group substring"},
+				"agent":   map[string]any{"type": "string", "description": "filter by harness name (zcode, kimi, dsh, antigravity, claude-code, ...)"},
+				"working": map[string]any{"type": "boolean", "description": "with a search filter: keep only working sessions (search includes idle by default)"},
 			},
 			"additionalProperties": false,
 		},
 	},
 	{
 		Name: "agentbus_peers",
-		Description: "List peer agent sessions grouped by workspace relevance: same worktree, same repo (other worktrees), and other workspaces. " +
-			"Excludes this session and hides idle sessions by default; pass all=true to include idle sessions.",
+		Description: "List the sessions that can conflict with you, grouped by workspace relevance: same worktree, same repo (other worktrees), other workspaces — " +
+			"and start with who you are on the bus. Excludes this session and hides idle sessions by default; pass all=true to include idle sessions. " +
+			"It also lists every other working session, so it replaces agentbus_who at task start.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"all": map[string]any{"type": "boolean", "description": "include idle sessions (alive but not inside a turn)"},
-				"cwd": map[string]any{"type": "string", "description": "workspace directory to compare against (defaults to current working directory)"},
+				"all":     map[string]any{"type": "boolean", "description": "include idle sessions (alive but not inside a turn)"},
+				"cwd":     map[string]any{"type": "string", "description": "workspace directory to compare against (defaults to current working directory)"},
+				"query":   map[string]any{"type": "string", "description": "free-text search across name, title, sid, repo, status, and delegates"},
+				"sid":     map[string]any{"type": "string", "description": "filter by session ID or prefix (including swarm delegate native ID)"},
+				"repo":    map[string]any{"type": "string", "description": "filter by repo name or workspace path substring"},
+				"title":   map[string]any{"type": "string", "description": "filter by native session title or group substring"},
+				"agent":   map[string]any{"type": "string", "description": "filter by harness name"},
+				"working": map[string]any{"type": "boolean", "description": "with a search filter: keep only working sessions"},
 			},
 			"additionalProperties": false,
 		},
@@ -79,13 +88,13 @@ var tools = []toolDef{
 	},
 	{
 		Name: "agentbus_send",
-		Description: "Send a message to another agent session by name, sid:<id>, title:<q>, repo:<q>, <parent>/<child> (including swarm worker relay), or broadcast with to=\"all\". " +
-			"kind: chat (default) | request (direct request wakes an idle peer and expects a reply) | reply | notice (no reply needed) | urgent (real interruption; also wakes).",
+		Description: "Send a message to another agent session by name, sid:<id>, title:<q>, repo:<q>, <parent>/<child> (including swarm worker relay), or broadcast with to=\"all\" (same repo unless global=true). " +
+			"kind: chat (default) | notice (no reply needed, never wakes an idle peer; the FYI for heavy builds) | request (a reply is expected; use agentbus_ask to wait for it) | reply | urgent (real interruption; also wakes). You cannot message yourself.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"to":       map[string]any{"type": "string", "description": "session name, sid:<id>, title:<q>, repo:<q>, <parent>/<child>, or \"all\""},
-				"body":     map[string]any{"type": "string"},
+				"body":     map[string]any{"type": "string", "description": "one line"},
 				"kind":     map[string]any{"type": "string", "enum": []string{"chat", "request", "reply", "notice", "urgent"}},
 				"reply_to": map[string]any{"type": "string", "description": "optional messageId this message replies to"},
 				"global":   map[string]any{"type": "boolean", "description": "broadcast across all repos (default for to=\"all\" is same repo)"},
@@ -96,13 +105,14 @@ var tools = []toolDef{
 	{
 		Name: "agentbus_ask",
 		Description: "Ask another agent session a question and wait for its reply (request-reply). Supports multi-key targets (<name>, sid:<id>, title:<q>, repo:<q>, <parent>/<child>). " +
-			"The directed request wakes an idle peer, so use it for a decision that blocks you; the reply is returned directly.",
+			"The directed request wakes an idle peer, so use it for a decision that blocks you; the reply is returned directly. " +
+			"wait_seconds=0 queues the request and returns now (the reply is injected into your context later; do not poll for it).",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"to":           map[string]any{"type": "string", "description": "session name, sid:<id>, title:<q>, repo:<q>, or <parent>/<child>"},
-				"body":         map[string]any{"type": "string"},
-				"wait_seconds": map[string]any{"type": "number", "description": "max seconds to wait (default 120)"},
+				"body":         map[string]any{"type": "string", "description": "the question, one line"},
+				"wait_seconds": map[string]any{"type": "number", "description": fmt.Sprintf("max seconds to wait (default %d; 0 = queue and return now)", bus.DefaultAskWait)},
 			},
 			"required": []string{"to", "body"},
 		},
@@ -123,7 +133,7 @@ var tools = []toolDef{
 	},
 	{
 		Name:        "agentbus_inbox",
-		Description: "Read messages addressed to this session. Pass wait_seconds to long-poll for new ones.",
+		Description: "Read messages addressed to this session. Peer mail is injected into your context automatically by hooks, so this is only for catching up after a restart or a missed hook; when empty it shows the last delivered message.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -478,13 +488,8 @@ func (r *runner) callTool(params json.RawMessage) (string, bool) {
 			return resp.Error, true
 		}
 		all, _ := args["all"].(bool)
-		q := bus.SearchQuery{
-			Query: strings.TrimSpace(str("query")),
-			SID:   strings.TrimSpace(str("sid")),
-			Repo:  strings.TrimSpace(str("repo")),
-			Title: strings.TrimSpace(str("title")),
-		}
-		filtering := q.Query != "" || q.SID != "" || q.Repo != "" || q.Title != ""
+		q := searchQuery(args, str)
+		filtering := q != (bus.SearchQuery{})
 		if len(resp.Sessions) == 0 {
 			return "no other live agent sessions", false
 		}
@@ -493,10 +498,15 @@ func (r *runner) callTool(params json.RawMessage) (string, bool) {
 			matched = bus.MatchSessions(resp.Sessions, q)
 		}
 		_, idle := bus.CountWorking(matched)
-		includeIdle := all || filtering
+		workingOnly, _ := args["working"].(bool)
+		includeIdle := (all || filtering) && !workingOnly
 		shown := matched
 		if !includeIdle {
 			shown = bus.WorkingOnly(matched)
+		}
+		hiddenIdle := 0
+		if all {
+			shown, hiddenIdle = bus.CapIdleRows(shown, bus.IdleRowCap)
 		}
 		var b strings.Builder
 		if len(shown) == 0 {
@@ -547,6 +557,9 @@ func (r *runner) callTool(params json.RawMessage) (string, bool) {
 		if !includeIdle && idle > 0 {
 			fmt.Fprintf(&b, "%d idle session(s) hidden (finished or waiting); pass all=true to list — a directed request wakes sessions with native push\n", idle)
 		}
+		if hiddenIdle > 0 {
+			fmt.Fprintf(&b, "+%d older idle session(s) not shown — narrow with query / repo / sid / title / agent\n", hiddenIdle)
+		}
 		b.WriteString("message: agentbus_send(to=<target>, body=...) or agentbus_ask(to=<target>, body=...)")
 		return b.String(), false
 
@@ -570,22 +583,42 @@ func (r *runner) callTool(params json.RawMessage) (string, bool) {
 		if selfKey == "" {
 			selfKey = resolveIdentity(r.getenv, r.detect, r.getpid).key
 		}
+		q := searchQuery(args, str)
+		filtering := q != (bus.SearchQuery{})
+		workingOnly, _ := args["working"].(bool)
+		var self *bus.Session
 		var peers []bus.Session
 		for _, s := range resp.Sessions {
 			if selfKey != "" && s.ID == selfKey {
+				sc := s
+				self = &sc
 				continue
 			}
 			peers = append(peers, s)
 		}
+		if filtering {
+			peers = bus.MatchSessions(peers, q)
+		}
 		same, sameRepo, other := classifyPeers(cwd, repo, peers)
 		hidden := 0
-		if !all {
+		if !all && !(filtering && !workingOnly) {
 			hidden = (len(same) - len(bus.WorkingOnly(same))) + (len(sameRepo) - len(bus.WorkingOnly(sameRepo)))
 			same = bus.WorkingOnly(same)
 			sameRepo = bus.WorkingOnly(sameRepo)
 			other = bus.WorkingOnly(other)
 		}
+		hiddenIdle := 0
+		if all {
+			other, hiddenIdle = bus.CapIdleRows(other, bus.IdleRowCap)
+		}
 		var b strings.Builder
+		if self != nil {
+			line := fmt.Sprintf("you are '%s' [%s] · %s", self.Name, self.Agent, activityStr(*self))
+			if self.Status != "" {
+				line += fmt.Sprintf(" · %q", bus.Trunc(self.Status, 80))
+			}
+			b.WriteString(line + "\n")
+		}
 		fmt.Fprintf(&b, "workspace %s", cwd)
 		if repo != "" {
 			fmt.Fprintf(&b, " · repo %s", repo)
@@ -619,6 +652,9 @@ func (r *runner) callTool(params json.RawMessage) (string, bool) {
 		}
 		if hidden > 0 && (len(same) > 0 || len(sameRepo) > 0) {
 			fmt.Fprintf(&b, "%d idle session(s) in this workspace hidden; pass all=true to list\n", hidden)
+		}
+		if hiddenIdle > 0 {
+			fmt.Fprintf(&b, "+%d older idle session(s) not shown — narrow with query / repo / sid / title / agent\n", hiddenIdle)
 		}
 		return strings.TrimRight(b.String(), "\n"), false
 
@@ -692,9 +728,10 @@ func (r *runner) callTool(params json.RawMessage) (string, bool) {
 		if err != nil {
 			return err.Error(), true
 		}
+		wait := num("wait_seconds", float64(bus.DefaultAskWaitSeconds()))
 		resp, err := client.Call(r.home, true, proto.Request{
 			Op: "ask", ID: key, To: str("to"), Body: str("body"),
-			WaitMs: int(num("wait_seconds", 120) * 1000),
+			WaitMs: int(wait * 1000),
 		})
 		if err != nil {
 			return err.Error(), true
@@ -708,17 +745,16 @@ func (r *runner) callTool(params json.RawMessage) (string, bool) {
 		}
 		if len(resp.Messages) == 0 {
 			if resp.RelayedVia != "" {
-				if num("wait_seconds", 120) == 0 {
-					return fmt.Sprintf("request %s relayed to @%s via '%s' (relayed_via=%s, relayed_target=%s); the reply will arrive asynchronously",
+				if wait == 0 {
+					return fmt.Sprintf("request %s relayed to @%s via '%s' (relayed_via=%s, relayed_target=%s); the reply will arrive in your context automatically",
 						resp.MsgID, resp.RelayedTarget, resp.RelayedVia, resp.RelayedVia, resp.RelayedTarget), false
 				}
-				return fmt.Sprintf("no reply from @%s (relayed_via=%s, relayed_target=%s) before timeout — proceed and re-check later",
-					resp.RelayedTarget, resp.RelayedVia, resp.RelayedTarget), false
+				return fmt.Sprintf("no reply from @%s (relayed_via=%s, relayed_target=%s) before timeout — the request stays queued and a late reply arrives automatically; proceed", resp.RelayedTarget, resp.RelayedVia, resp.RelayedTarget), false
 			}
-			if num("wait_seconds", 120) == 0 {
-				return fmt.Sprintf("request %s queued for '%s'; the reply will arrive asynchronously", resp.MsgID, target), false
+			if wait == 0 {
+				return fmt.Sprintf("request %s queued for '%s'; the reply will arrive in your context automatically — no need to poll", resp.MsgID, target), false
 			}
-			return fmt.Sprintf("no reply from '%s' before timeout — proceed and re-check later", target), false
+			return fmt.Sprintf("no reply from '%s' before timeout — the request stays queued and a late reply will arrive in your context automatically, so proceed (the peer may be mid-task, or idle on a harness without native push)", target), false
 		}
 		m := resp.Messages[0]
 		if resp.RelayedVia != "" {
@@ -824,7 +860,14 @@ func (r *runner) callTool(params json.RawMessage) (string, bool) {
 			return resp.Error, true
 		}
 		if len(resp.Messages) == 0 {
-			return "no new messages", false
+			// Hooks deliver peer mail anyway; one glance at the newest delivered
+			// message saves the re-check that followed 75 % of empty inboxes.
+			text := "no new messages"
+			if mine, err := client.Call(r.home, true, proto.Request{Op: "mine", ID: key}); err == nil && mine.Ok && len(mine.Mine) > 0 {
+				last := mine.Mine[len(mine.Mine)-1]
+				text += fmt.Sprintf(" · last delivered %s: [%s] %s→%s: %s", agoStr(last.Ts), kindTag(last.Kind), last.From, last.To, bus.Trunc(last.Body, 160))
+			}
+			return text + "\npeer mail is injected automatically; no need to poll", false
 		}
 		var b strings.Builder
 		for _, m := range resp.Messages {
@@ -851,6 +894,18 @@ func (r *runner) findSenderForMessage(key, msgID string) string {
 		}
 	}
 	return ""
+}
+
+// searchQuery builds the roster search filter from tool arguments; the zero
+// value means "no filter".
+func searchQuery(args map[string]any, str func(string) string) bus.SearchQuery {
+	return bus.SearchQuery{
+		Query: strings.TrimSpace(str("query")),
+		SID:   strings.TrimSpace(str("sid")),
+		Repo:  strings.TrimSpace(str("repo")),
+		Title: strings.TrimSpace(str("title")),
+		Agent: strings.TrimSpace(str("agent")),
+	}
 }
 
 func shortSID(id string) string {

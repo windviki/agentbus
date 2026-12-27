@@ -372,6 +372,23 @@ func errResp(err error) proto.Response {
 	return proto.Response{Error: err.Error()}
 }
 
+// replyMissHint explains why `reply` found nothing to answer. The wording is
+// what the agent reads next, so it names the cause and the next command.
+func replyMissHint(peer, why string) string {
+	who := "this session"
+	if peer != "" {
+		who = "'" + peer + "'"
+	}
+	switch why {
+	case bus.ReplyGone:
+		return fmt.Sprintf(" — %s has left the bus, so a reply cannot reach it; nothing to do (roster: agentbus who)", who)
+	case bus.ReplySelf:
+		return fmt.Sprintf(" — the newest message from %s was sent under this session's own name: this shell resolves to a sibling session's identity (shared host). Check `agentbus doctor --probe` and pass --session <key> from your SessionStart summary", who)
+	default:
+		return " (use: agentbus send <name> \"...\")"
+	}
+}
+
 func (s *Server) dispatch(r *proto.Request) (proto.Response, bool) {
 	resp, shutdown, _ := s.dispatchCtx(context.Background(), r, false)
 	return resp, shutdown
@@ -464,7 +481,9 @@ func (s *Server) dispatchCtx(ctx context.Context, r *proto.Request, deferCommit 
 		s.save()
 		s.triggerFlush()
 		if r.WaitMs > 0 {
-			reply, got, _ := s.b.TakeReplyWithContext(ctx, r.ID, m.To, m.ID, time.Duration(r.WaitMs)*time.Millisecond)
+			// Only a reply that postdates the request may answer it; an older
+			// reply-kind note from the same peer stays in the inbox.
+			reply, got, _ := s.b.TakeReplyAfter(ctx, r.ID, m.To, m.ID, m.Ts, time.Duration(r.WaitMs)*time.Millisecond)
 			if got {
 				resp.Messages = []bus.Msg{reply}
 			}
@@ -481,9 +500,9 @@ func (s *Server) dispatchCtx(ctx context.Context, r *proto.Request, deferCommit 
 		if !ok {
 			return errResp(fmt.Errorf("%w: %s", bus.ErrUnknownSession, r.ID)), false, nil
 		}
-		last, ok := s.b.LastPeer(r.ID, r.To)
+		last, ok, why := s.b.ReplyTarget(r.ID, r.To)
 		if !ok {
-			return errResp(fmt.Errorf("no recent peer message to reply to (use: agentbus send <name> \"...\")")), false, nil
+			return errResp(fmt.Errorf("no recent peer message to reply to%s", replyMissHint(r.To, why))), false, nil
 		}
 		m, _, _, err := s.b.Send(name, last.From, r.Body, bus.KindReply, last.ID)
 		if err != nil {

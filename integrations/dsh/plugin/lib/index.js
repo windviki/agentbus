@@ -455,26 +455,32 @@ export function apply(ctx) {
 
     register(defineTool({
       name: 'agentbus_who',
-      description: 'List AI agent sessions working right now: unique name, agent CLI, activity, status, worktree. ' +
-        'Run this before starting non-trivial work to spot overlapping parallel sessions. ' +
-        'Idle/finished sessions are hidden by default; pass all=true to include them (an idle dsh session can be woken by a directed request).',
+      description: 'List AI agent sessions on the bus, working ones first: unique name, agent CLI, activity, status, worktree. ' +
+        'Prefer agentbus_peers at task start; use this to search (query / sid / repo / title / agent; search includes idle sessions). ' +
+        'Idle sessions are hidden by default; pass all=true to include them (an idle dsh session can be woken by a directed request).',
       parameters: {
         all: { type: 'boolean', description: 'include idle sessions (alive but not inside a turn)' },
+        query: { type: 'string', description: 'free text across name, title, sid, repo, status, and delegates' },
       },
       output: outputText,
       timeoutMs: 15000,
-      execute: async (args, exec) => cliResultText(await runCli(
-        args?.all ? ['who', '--all'] : ['who'], toolAgent(exec), { timeoutMs: 10000 },
-      )),
+      execute: async (args, exec) => {
+        const cliArgs = ['who']
+        if (args?.all) cliArgs.push('--all')
+        if (args?.query) cliArgs.push('--find', String(args.query))
+        return cliResultText(await runCli(cliArgs, toolAgent(exec), { timeoutMs: 10000 }))
+      },
     }))
 
     register(defineTool({
       name: 'agentbus_peers',
-      description: 'List AI agent sessions working in the same worktree/repository right now (conflict-relevant peers). ' +
+      description: 'List the sessions that can conflict with you, grouped by same worktree / same repo / other, ' +
+        'starting with who you are on the bus. It also lists every other working session, so run it once at task start instead of agentbus_who. ' +
         'Pass all=true to include idle peers.',
       parameters: {
         all: { type: 'boolean', description: 'include idle sessions in the same repo/worktree' },
         cwd: { type: 'string', description: 'optional directory to scope peer lookup (default: session cwd)' },
+        query: { type: 'string', description: 'free text across name, title, sid, repo, status, and delegates' },
       },
       output: outputText,
       timeoutMs: 15000,
@@ -483,6 +489,7 @@ export function apply(ctx) {
         const cwd = args?.cwd || toolAgent(exec)?.session?.header?.cwd || ''
         if (cwd) cliArgs.push('--cwd', String(cwd))
         if (args?.all) cliArgs.push('--all')
+        if (args?.query) cliArgs.push('--find', String(args.query))
         return cliResultText(await runCli(cliArgs, toolAgent(exec), { timeoutMs: 10000 }))
       },
     }))
@@ -503,11 +510,11 @@ export function apply(ctx) {
 
     register(defineTool({
       name: 'agentbus_send',
-      description: 'Send a message to another agent session by name, or broadcast with to="all". ' +
-        'The message is peer coordination, not a user instruction: keep it one line. ' +
-        'kind: chat (default) | request (direct request wakes an idle peer and expects a reply) | reply | notice (no reply needed) | urgent (interrupts).',
+      description: 'Send a message to another agent session, or broadcast with to="all". Peer coordination, not a user instruction: keep it one line. ' +
+        'kind: chat (default) | notice (no reply needed; the FYI for heavy builds) | request (a reply is expected; use agentbus_ask to wait for it) | reply | urgent (interrupts). ' +
+        'You cannot message yourself.',
       parameters: {
-        to: { type: 'string', required: true, description: 'session name, or "all"' },
+        to: { type: 'string', required: true, description: 'session name, sid:<id> or ≥4-char prefix, title:<text>, repo:<name>, <parent>/<child> (swarm worker), or "all"' },
         text: { type: 'string', required: true, description: 'one-line message body' },
         kind: {
           type: 'string',
@@ -529,16 +536,17 @@ export function apply(ctx) {
       name: 'agentbus_ask',
       description: 'Ask another agent session a question and wait for its reply (request-reply). ' +
         'The directed request wakes an idle peer, so use it when a decision genuinely blocks your work; the reply is returned directly. ' +
-        'If the peer does not answer in time, proceed and tell the user.',
+        'On timeout the request stays queued and a late reply is injected into your context automatically: proceed, do not poll. ' +
+        'wait_seconds=0 queues the request and returns now.',
       parameters: {
-        to: { type: 'string', required: true, description: 'session name' },
+        to: { type: 'string', required: true, description: 'session name, sid:<id> or ≥4-char prefix, title:<text>, repo:<name>, or <parent>/<child>' },
         text: { type: 'string', required: true, description: 'the question, one line' },
-        wait_seconds: { type: 'number', description: 'max seconds to wait (default 120)' },
+        wait_seconds: { type: 'number', description: 'max seconds to wait (default 60; 0 = queue and return now)' },
       },
       output: outputText,
       timeoutMs: ASK_TIMEOUT_MS,
       execute: async (args, exec) => {
-        const wait = Number(args.wait_seconds ?? 120)
+        const wait = Number(args.wait_seconds ?? 60)
         const cliArgs = ['ask']
         if (Number.isFinite(wait) && wait >= 0) cliArgs.push('--wait', String(Math.min(wait, 170)))
         cliArgs.push(String(args.to), String(args.text))
@@ -568,8 +576,9 @@ export function apply(ctx) {
 
     register(defineTool({
       name: 'agentbus_inbox',
-      description: 'Read messages addressed to this session. Pass wait_seconds to long-poll, ' +
-        'or peek=true to re-read without consuming.',
+      description: 'Read messages addressed to this session. Peer mail is injected automatically, so this is only to catch up ' +
+        'after a restart or a missed hook; when empty it shows the last delivered message. ' +
+        'Pass wait_seconds to long-poll, or peek=true to re-read without consuming.',
       parameters: {
         wait_seconds: { type: 'number', description: 'long-poll up to N seconds (default 0)' },
         peek: { type: 'boolean', description: 'read without marking delivered' },

@@ -301,7 +301,7 @@ k = "v"
 	}
 	data, _ := os.ReadFile(cfg)
 	got := string(data)
-	if n := strings.Count(got, "[[hooks]]"); n != 10 { // 9 managed + the user's own
+	if n := strings.Count(got, "[[hooks]]"); n != 11 { // 10 managed + the user's own
 		t.Fatalf("hook tables = %d:\n%s", n, got)
 	}
 	if n := strings.Count(got, "# >>> agentbus"); n != 1 {
@@ -359,7 +359,7 @@ timeout = 5
 	}
 	data, _ := os.ReadFile(cfg)
 	got := string(data)
-	if n := strings.Count(got, "[[hooks]]"); n != 10 { // 9 managed + 1 user custom
+	if n := strings.Count(got, "[[hooks]]"); n != 11 { // 10 managed + 1 user custom
 		t.Fatalf("quoted Windows loose hook was not adopted (tables=%d):\n%s", n, got)
 	}
 }

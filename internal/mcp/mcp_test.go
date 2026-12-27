@@ -557,8 +557,13 @@ func TestMCPToolDispatchAndLeaveOnEOF(t *testing.T) {
 	if !strings.Contains(text, "SAME WORKTREE") || !strings.Contains(text, "alice") {
 		t.Fatalf("agentbus_peers should list alice in SAME WORKTREE:\n%s", text)
 	}
-	if strings.Contains(text, mcpName) {
-		t.Fatalf("agentbus_peers must exclude self (%s):\n%s", mcpName, text)
+	// The caller is named in the header (so agentbus_who is not needed to learn
+	// one's own name) but never listed as a peer row.
+	if strings.Contains(text, "\n- "+mcpName) {
+		t.Fatalf("agentbus_peers must exclude self (%s) from the peer rows:\n%s", mcpName, text)
+	}
+	if !strings.Contains(text, "you are '"+mcpName+"'") {
+		t.Fatalf("agentbus_peers should name the caller first:\n%s", text)
 	}
 	if strings.Contains(text, "bob") {
 		t.Fatalf("agentbus_peers(all=false) must hide idle bob:\n%s", text)

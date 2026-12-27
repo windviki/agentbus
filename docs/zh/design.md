@@ -60,10 +60,16 @@ loopback Server API、DSH 的 `agent.steer` 与 Codex 异步 hooks 降低延迟�
 
 ## 4. 会话身份与生命周期
 
-会话 ID 来自 `$AGENTBUS_SESSION_ID`、Claude 会话环境变量或 hook `session_id`，
+会话 ID 来自 `$AGENTBUS_SESSION_ID`、harness 会话变量或 hook `session_id`，
 统一为 `sid:<id>`。hook 写入私有 pid→sid 映射，让没有会话环境变量的 Bash 子进程
-也解析到同一信箱。映射按工作区隔离，支持父目录与旧格式回退，避免共享宿主 PID
-的多个会话都变成最后写入者。最后兜底是原生进程祖先链得到的
+也解析到同一信箱。但仅靠按工作区隔离的映射，无法区分共享宿主 PID（kimi、dsh、
+antigravity 的所有会话都各跑在一个进程里）且同处一个目录的两个会话——
+[使用审计](usage-audit.md)记录到它们以彼此的名字 announce。因此每个工具 hook 还会
+把它所前导的命令连同会话 key 一起记录，CLI 用自己的参数匹配到这条命令即为该会话；
+按工作区隔离的映射（父目录与旧格式回退）只作回退。同时继承到多个会话变量时，与
+当前 harness 一致者优先，其次 daemon 已认识的；指向其他 harness 的继承变量永远不会
+被据以行事——哪怕那个会话还在线，否则仅仅是继承了变量的 shell 就会借走它的收件箱
+和名字。最后兜底是原生进程祖先链得到的
 `pid:<pid>:<starttime>`（Linux `/proc`、macOS Darwin `sysctl`
 `kern.proc.pid`/`kern.procargs2`、Windows Toolhelp/Win32、其他 Unix 平台 `ps`）。
 

@@ -10,6 +10,7 @@
 | 想理解设计取舍 | [design.md](design.md) | [research.md](research.md) |
 | 要接新 harness | [protocol.md](protocol.md) | [integrations/generic.md](integrations/generic.md)、[adoption.md](adoption.md) |
 | 关心 agent 会不会真的用 | [adoption.md](adoption.md) | [design.md](design.md) §5 |
+| 想让 agent 把工具用得更好 | [usage-audit.md](usage-audit.md) | [protocol.md](protocol.md) |
 | 改代码 / 跑验证 | [testing.md](testing.md) | [protocol.md](protocol.md) |
 
 ## 目录
@@ -20,6 +21,7 @@
 | [design.md](design.md) | 目标、token 经济学、架构、身份与生命周期、消息模型与投递梯子、Web/A2A/MCP 边界、防风暴、可靠性、安全、失败模式、未来方向 |
 | [protocol.md](protocol.md) | 参考手册：CLI、hook JSON、本地 IPC op、消息类型、HTTP/A2A、MCP、环境变量 |
 | [adoption.md](adoption.md) | 会话如何接受这套通讯：未铺垫时的行为、session contract、信任边界、自主协商时机、实测记录 |
+| [usage-audit.md](usage-audit.md) | 历史会话使用审计：agentbus 实际被怎样调用、发现、已落地改动、后续项 |
 | [testing.md](testing.md) | 单元 / e2e / 插件 / 互操作测试矩阵与复现命令 |
 | [publishing.md](publishing.md) | 发布流程：版本、交叉编译、npm 发布、GitHub Release |
 | [research.md](research.md) | 现有方案调研与自建理由 |

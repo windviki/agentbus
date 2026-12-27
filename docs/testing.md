@@ -11,6 +11,7 @@
 | DSH native push | [test/dsh-idle-wake.mjs](../test/dsh-idle-wake.mjs) | idle request wake + active-turn push without a tool event (mock agent, no model quota) | Go, Node |
 | Plugin structure | `claude plugin validate` / `plugin details` | whether the host accepts the plugin manifest and hooks | Claude Code |
 | Installer | [test/setup.sh](../test/setup.sh) | detection, selection, idempotency, backups and uninstall in a throwaway `HOME` | Go, python3 |
+| Usage-audit probe | [scripts/usage-audit/probe-cli.sh](../scripts/usage-audit/probe-cli.sh) | the CLI behaviours the [usage audit](usage-audit.md) changed (per-command help, `--to`, self-send refusal, `ask` correlation, empty inbox, roster cap) on an isolated bus home; run it once with `AGENTBUS_BIN` pointing at the previous release and once at the new build to see each behaviour move | Go |
 | Interop | [test/interop.sh](../test/interop.sh) | whether real dsh ↔ claude sessions can exchange messages and react | dsh, claude, quota |
 
 ## 2. Unit tests
@@ -194,7 +195,7 @@ real AgentBus binary and daemon with mock loopback Harness endpoints, not a
 live model: Claude authenticated socket frames (including idle policy and no
 hook duplicate), Kimi `steer` + idempotent idle `prompts` + accepted receipts,
 and Codex active-turn async `additionalContext`. `test/dsh-idle-wake.mjs` also
-verifies active DSH push. Kimi's generated nine-event config passed `kimi doctor`.
+verifies active DSH push. Kimi's generated ten-event config passed `kimi doctor`.
 These tests verify transport and lifecycle behavior without spending model
 quota; they do not claim a live model processed a native message.
 

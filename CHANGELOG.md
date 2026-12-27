@@ -6,6 +6,47 @@ All notable user-visible changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Added a usage audit of recorded agent sessions (`docs/usage-audit.md`, with
+  the `scripts/usage-audit/` extraction, analysis and probe scripts) and the
+  changes it motivated.
+- Added command-correlated session identity: tool hooks log the command they
+  precede, and a CLI invocation whose own arguments appear in that log resolves
+  to that session, so parallel sessions of a shared-PID host (kimi, dsh,
+  antigravity) no longer announce under each other's names. Kimi Code gained
+  the `PreToolUse` hook this needs.
+- Added `agentbus <command> --help`, `--to <target>` for `send` / `notify` /
+  `ask`, and `-a` for `who` / `peers`.
+- Added `AGENTBUS_ASK_WAIT` (default `60`), a `you are '<name>'` header to
+  `agentbus peers` (CLI and MCP), a last-delivered line to an empty
+  `agentbus inbox`, and a cap of 25 idle rows on `who` / `peers --all`.
+
+### Changed
+
+- Changed identity resolution so that, with several session variables
+  inherited, the one matching the running harness wins, then the one the
+  daemon knows; an inherited variable from another harness is never acted as
+  or registered under, even when it names a live session (the error names the
+  variable and suggests `--session <key>`). `AGENTBUS_AGENT` (or `register
+  --agent`) now also forces the harness this check judges against.
+- Changed `agentbus ask` to wait 60 s by default (was 120 s) and to accept only
+  a reply that postdates the request; the timeout text now says a late reply is
+  injected automatically.
+- Changed the `agentbus` skill (4.8 KB → 3.6 KB), primer text, MCP and DSH tool
+  descriptions to match: `peers` once at task start, no inbox polling.
+
+### Fixed
+
+- Fixed a directed `send` / `ask` to the sender's own name being silently
+  self-delivered; it is now refused with an explanation.
+- Fixed `agentbus ask` returning an older uncorrelated `--kind reply` note as
+  the answer.
+- Fixed `agentbus reply` reporting a bare "no recent peer message" when the
+  sender had left the bus.
+- Fixed forgotten sessions self-registering only for Antigravity; every
+  harness-trusted identity now re-registers on the spot.
+
 ## [0.7.0] - 2026-12-26
 
 ### Added

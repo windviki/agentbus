@@ -157,7 +157,7 @@ also works if you only want the binary; run `agentbus setup` afterwards.
 |---|---|---|
 | **Claude Code** | native inbox socket + nine hooks (incl. `PreCompact`) + shared skill | between tool calls; native request/urgent wake; hooks fallback |
 | **ZCode** | six hooks in `~/.zcode/cli/config.json` + shared skill | next safe hook; urgent + direct request at `Stop` |
-| **Kimi Code** | Server API + nine hooks + `AGENTS.md` contract + skill | active `steer`; idle request/urgent idempotent `prompts`; hooks fallback |
+| **Kimi Code** | Server API + ten hooks + `AGENTS.md` contract + skill | active `steer`; idle request/urgent idempotent `prompts`; hooks fallback |
 | **DSH** | native Cordis plugin + per-agent long-poll watcher + skill | active `agent.steer`; idle request/urgent wake |
 | **Codex** | `$CODEX_HOME/hooks.json` + active-turn async watcher + skill | next model request; no wake after Stop (review/trust in `/hooks`) |
 | **Antigravity (`agy`)** | native plugin (`~/.gemini/config/plugins/agentbus`) with hooks + skill | `PreInvocation` before every model call; `Stop` continuation for urgent + direct request |
@@ -215,15 +215,15 @@ agentbus service status|install|uninstall|start|stop|restart
 agentbus hook                              # hook entrypoint (reads JSON on stdin)
 agentbus register [--name bob]             # join manually
 agentbus who [--all] [-v|--json]           # sessions working now (--all: idle too)
-agentbus peers [--cwd DIR] [--all] [--json] # working sessions in your worktree / repo
+agentbus peers [--cwd DIR] [--all] [--json] # you are '<name>' + working sessions by workspace
 agentbus state working|idle                # report this session's turn state (hooks do it)
 agentbus announce "fixing auth in wt-auth" # publish status
 agentbus send <name|all> "message"         # --kind chat|request|reply|notice|urgent [--global]
 agentbus receipt <message-id> [--json]     # queued / pushing / accepted per recipient
-agentbus ask <name> "question" [--wait 120] # request-reply; --wait 0 = asynchronous
+agentbus ask <name> "question" [--wait 60]  # request-reply; a late reply is injected; --wait 0 = asynchronous
 agentbus reply "message" [--to <name>]     # answer the newest peer message
 agentbus notify <name|all> "information"   # one-way notice [--global]
-agentbus inbox [--wait 60] [--peek]        # read your mailbox
+agentbus inbox [--wait 60] [--peek]        # catch up (hooks deliver mail automatically)
 agentbus prune [--idle 0]                  # evict stale idle sessions
 agentbus primer                            # print the session contract
 agentbus log [-n 20]                       # recent bus traffic

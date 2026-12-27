@@ -120,8 +120,13 @@ func TestHookSessionKeyEnvPrecedence(t *testing.T) {
 		}
 	})
 
+	// From here on the process is pinned to a harness with AGENTBUS_AGENT, so
+	// the result does not depend on which harness runs `go test`; the daemon
+	// (a throwaway home, so none) gets no say either.
 	t.Run("CLAUDE_CODE_SESSION_ID beats CLAUDE_SESSION_ID and standalone ANTIGRAVITY_CONVERSATION_ID", func(t *testing.T) {
 		clearSessionEnvs(t)
+		t.Setenv("AGENTBUS_HOME", t.TempDir())
+		t.Setenv("AGENTBUS_AGENT", "claude-code")
 		t.Setenv("CLAUDE_CODE_SESSION_ID", "cc-1")
 		t.Setenv("CLAUDE_SESSION_ID", "cl-1")
 		t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "agy-stale")
@@ -130,19 +135,23 @@ func TestHookSessionKeyEnvPrecedence(t *testing.T) {
 		}
 	})
 
-	t.Run("ZCODE_SESSION_ID and KIMI_SESSION_ID and fallback ANTIGRAVITY_CONVERSATION_ID", func(t *testing.T) {
+	t.Run("the variable of this process's harness wins, whatever else was inherited", func(t *testing.T) {
 		clearSessionEnvs(t)
+		t.Setenv("AGENTBUS_HOME", t.TempDir())
 		t.Setenv("ZCODE_SESSION_ID", "zc-1")
 		t.Setenv("KIMI_SESSION_ID", "km-1")
 		t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "agy-fb")
+		t.Setenv("AGENTBUS_AGENT", "zcode")
 		if got := hookSessionKey(""); got != "sid:zc-1" {
 			t.Fatalf("got %q, want sid:zc-1", got)
 		}
 		t.Setenv("ZCODE_SESSION_ID", "")
+		t.Setenv("AGENTBUS_AGENT", "kimi")
 		if got := hookSessionKey(""); got != "sid:km-1" {
 			t.Fatalf("got %q, want sid:km-1", got)
 		}
 		t.Setenv("KIMI_SESSION_ID", "")
+		t.Setenv("AGENTBUS_AGENT", "antigravity")
 		if got := hookSessionKey(""); got != "sid:agy-fb" {
 			t.Fatalf("got %q, want sid:agy-fb", got)
 		}
@@ -171,7 +180,7 @@ func TestReorderFlags(t *testing.T) {
 	t.Run("reply trailing --to", func(t *testing.T) {
 		fs := newFlagSet("reply")
 		to := fs.String("to", "", "")
-		args := reorderFlags(fs, []string{"done", "--to", "bob"})
+		args := reorderFlags(fs.FlagSet, []string{"done", "--to", "bob"})
 		if err := fs.Parse(args); err != nil {
 			t.Fatal(err)
 		}
@@ -183,7 +192,7 @@ func TestReorderFlags(t *testing.T) {
 	t.Run("ask trailing --wait", func(t *testing.T) {
 		fs := newFlagSet("ask")
 		wait := fs.Int("wait", 120, "")
-		args := reorderFlags(fs, []string{"bob", "hi?", "--wait", "60"})
+		args := reorderFlags(fs.FlagSet, []string{"bob", "hi?", "--wait", "60"})
 		if err := fs.Parse(args); err != nil {
 			t.Fatal(err)
 		}
@@ -196,7 +205,7 @@ func TestReorderFlags(t *testing.T) {
 		fs := newFlagSet("send")
 		kind := fs.String("kind", "chat", "")
 		global := fs.Bool("global", false, "")
-		args := reorderFlags(fs, []string{"all", "hi", "--global", "--kind=notice"})
+		args := reorderFlags(fs.FlagSet, []string{"all", "hi", "--global", "--kind=notice"})
 		if err := fs.Parse(args); err != nil {
 			t.Fatal(err)
 		}
@@ -208,7 +217,7 @@ func TestReorderFlags(t *testing.T) {
 	t.Run("stops at double dash", func(t *testing.T) {
 		fs := newFlagSet("send")
 		global := fs.Bool("global", false, "")
-		args := reorderFlags(fs, []string{"bob", "--", "hello", "--global"})
+		args := reorderFlags(fs.FlagSet, []string{"bob", "--", "hello", "--global"})
 		if err := fs.Parse(args); err != nil {
 			t.Fatal(err)
 		}
@@ -460,6 +469,13 @@ func serveLocalTestConn(conn net.Conn, b *bus.Bus) {
 			resp.Messages, resp.Name = msgs, name
 		case "who":
 			resp.Sessions = b.Who()
+		case "mine":
+			mine, name, err := b.Mine(r.ID)
+			if err != nil {
+				resp = proto.Response{Error: err.Error()}
+				break
+			}
+			resp.Mine, resp.Name = mine, name
 		case "send":
 			from := r.From
 			if r.ID != "" {

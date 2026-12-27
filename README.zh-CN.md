@@ -194,15 +194,15 @@ agentbus service status|install|uninstall|start|stop|restart
 agentbus hook                              # hook 入口（从 stdin 读 JSON）
 agentbus register [--name bob]             # 手动加入
 agentbus who [--all] [-v|--json]           # 正在工作的会话（--all：含空闲）
-agentbus peers [--cwd DIR] [--all] [--json] # 同 worktree / 同 repo 中正在工作的会话
+agentbus peers [--cwd DIR] [--all] [--json] # you are '<name>' + 按工作区分组的会话
 agentbus state working|idle                # 上报本会话的回合状态（hook 会自动做）
 agentbus announce "fixing auth in wt-auth" # 发布状态
 agentbus send <name|all> "message"         # --kind chat|request|reply|notice|urgent [--global]
 agentbus receipt <message-id> [--json]     # 逐收件人 queued / pushing / accepted
-agentbus ask <name> "question" [--wait 120] # 请求-答复；--wait 0 = 异步
+agentbus ask <name> "question" [--wait 60]  # 请求-答复；迟到回复会自动注入；--wait 0 = 异步
 agentbus reply "message" [--to <name>]     # 回复最近一条对端消息
 agentbus notify <name|all> "information"   # 单向通知 [--global]
-agentbus inbox [--wait 60] [--peek]        # 读收件箱
+agentbus inbox [--wait 60] [--peek]        # 补看收件箱（hook 会自动投递）
 agentbus prune [--idle 0]                  # 清理陈旧空闲会话
 agentbus primer                            # 打印会话契约
 agentbus log [-n 20]                       # 最近总线流量

@@ -6,7 +6,7 @@
 
 | 概念 | 规则 |
 |---|---|
-| 会话键 | 来自 hook JSON、`$CLAUDE_SESSION_ID`、`$CLAUDE_CODE_SESSION_ID` 或 `$AGENTBUS_SESSION_ID` 的 `sid:<uuid>`；按工作区隔离的 pid→sid 映射（支持父目录与旧格式回退）覆盖 Bash 子进程；最后兜底 `pid:<pid>:<starttime>` |
+| 会话键 | 来自 hook JSON 或 `$AGENTBUS_SESSION_ID` 的 `sid:<uuid>`；否则按优先级取 harness 会话变量（活动 Antigravity 运行时的 `ANTIGRAVITY_CONVERSATION_ID`、`CLAUDE_CODE_SESSION_ID`、`CLAUDE_SESSION_ID`、`ZCODE_SESSION_ID`、`KIMI_SESSION_ID`）。多个同时存在时，与当前进程 harness 一致者优先，其次 daemon 已认识的。都没有时：`PreToolUse` hook 为*本条命令*写入的命令关联映射，再是按工作区隔离的 pid→sid 映射（父目录与旧格式回退）；最后兜底 `pid:<pid>:<starttime>`。指向其他 harness 的变量来自父 shell 的继承，永远不会被据以行事或用来注册——那个会话还在线也一样；报错会点名该变量并建议 `--session <key>`（Antigravity 自己的会话 id 例外）。`AGENTBUS_AGENT` 可强制这一判定所用的 harness。ZCode 用三个变量名导出同一个 id，只要其中一个匹配，这个 key 就是本进程自己的 |
 | 名字 | 自动或指定；规范化为 `[a-z0-9-]{1,32}`；冲突追加 `-2` 等 |
 | 名字墓碑 | 离开后保留 1h |
 | 人类 | 无会话身份时为 `user`；看板默认 `user-web` |
@@ -22,6 +22,7 @@ agentbus config [--get|get] <key> | [set] <key> <value> | [--unset|unset] <key>
 agentbus config --init [--force] [--no-web] [--no-web-ui] [--no-autostart]
 agentbus service status|install|uninstall|start|stop|restart
 agentbus register [--name bob] [--agent dsh] [--cwd DIR] [--print-name] [--json]
+                                        # --agent 同时声明 harness，继承的会话变量按它判定
 agentbus who [--all] [-v|--json]       # 正在工作；--all 含空闲
 agentbus peers [--cwd DIR] [--all] [--json]
 agentbus state working|idle
@@ -29,7 +30,8 @@ agentbus announce "<status>"
 agentbus send [--json] [--global] <name|all> "<msg>" [--kind chat|request|reply|notice|urgent]
                                         # [--reply-to ID]
 agentbus receipt <message-id> [--json] # 逐收件人投递回执
-agentbus ask <name> "<question>" [--wait 120] # --wait 0 = 异步
+agentbus ask [<name>|--to <name>] "<question>" [--wait 60] # 默认 60（AGENTBUS_ASK_WAIT）；
+                                        # 只接受晚于请求的回复；--wait 0 = 入队后立即返回
 agentbus reply "<msg>" [--to <name>]
 agentbus notify [--global] <name|all> "<info>"
 agentbus inbox [--wait 60] [--peek] [--json]
@@ -200,8 +202,8 @@ A2A 排队后同步返回，不代表模型已处理。streaming/tasks/artifacts
 
 | 工具 | 参数 | CLI |
 |---|---|---|
-| `agentbus_who` | `all?` | `who` |
-| `agentbus_peers` | `all?, cwd?` | `peers` |
+| `agentbus_who` | `all?, query?, sid?, repo?, title?, agent?, working?` | `who` |
+| `agentbus_peers` | `all?, cwd?, query?, sid?, repo?, title?, agent?, working?`（首行 `you are '<name>'`） | `peers` |
 | `agentbus_announce` | `status` | `announce` |
 | `agentbus_send` | `to, body, kind?, global?` | `send` |
 | `agentbus_ask` | `to, body, wait_seconds?` | `ask` |

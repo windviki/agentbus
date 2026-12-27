@@ -290,6 +290,18 @@ func envInt64(name string, def int64, allowZero bool) int64 {
 	return v
 }
 
+// DefaultAskWait is how long `agentbus ask` blocks for a reply unless --wait
+// says otherwise (env AGENTBUS_ASK_WAIT). A working peer answers at its next
+// tool boundary within seconds, an idle peer without native push never does,
+// and a late reply is delivered by hooks anyway — so 120 s only ever added
+// blocked turn time (usage audit F2: 44 % of callers opted out with --wait 0).
+const DefaultAskWait = 60
+
+// DefaultAskWaitSeconds is the configured default wait for ask, in seconds.
+func DefaultAskWaitSeconds() int {
+	return int(envInt64("AGENTBUS_ASK_WAIT", DefaultAskWait, true))
+}
+
 func DefaultOptions() Options {
 	return Options{
 		Now:                    time.Now,
@@ -767,6 +779,15 @@ func (b *Bus) sendCore(from, to, body, kind, replyTo, repo string, global bool) 
 		if liveTarget == nil {
 			return Msg{}, 0, 0, false, nil, fmt.Errorf("%w: no live session %q%s", ErrUnknownSession, trimmedTo, b.suggestLocked(trimmedTo))
 		}
+		// A directed message to the sender's own name never reaches another
+		// session: on a shared-PID host it is the visible symptom of a shell
+		// resolving to a sibling's identity (usage audit F4). A relay through
+		// the coordinator's own delegate is a legitimate self-address.
+		if sender != nil && sender.ID == liveTarget.ID && !res.Relayed {
+			return Msg{}, 0, 0, false, nil, fmt.Errorf(
+				"%w: %q is this session's own name — a message to yourself never reaches another session; if you meant a peer, this shell resolves to the wrong identity (see: agentbus doctor --probe)",
+				ErrBadInput, from)
+		}
 		dest = liveTarget.Name
 		targets = []*Session{liveTarget}
 		if res.Relayed {
@@ -1063,7 +1084,7 @@ func (b *Bus) rememberAcceptedLocked(name string, msgs []Msg) {
 // TakeFrom waits for and removes the first message sent by peer. It is kept
 // for compatibility with older callers; ask uses TakeReply for correlation.
 func (b *Bus) TakeFrom(id, peer string, wait time.Duration) (Msg, bool, string) {
-	return b.takeReply(context.Background(), id, peer, "", "", wait)
+	return b.takeReply(context.Background(), id, peer, "", 0, "", wait)
 }
 
 // TakeReply waits for a reply from peer. Once requestID is supplied, chat and
@@ -1076,10 +1097,17 @@ func (b *Bus) TakeReply(id, peer, requestID string, wait time.Duration) (Msg, bo
 // TakeReplyWithContext is like TakeReply, but wakes immediately on bus events
 // and stops without consuming any inbox message if ctx is cancelled.
 func (b *Bus) TakeReplyWithContext(ctx context.Context, id, peer, requestID string, wait time.Duration) (Msg, bool, string) {
-	return b.takeReply(ctx, id, peer, requestID, KindReply, wait)
+	return b.takeReply(ctx, id, peer, requestID, 0, KindReply, wait)
 }
 
-func (b *Bus) takeReply(ctx context.Context, id, peer, requestID, kind string, wait time.Duration) (Msg, bool, string) {
+// TakeReplyAfter is TakeReplyWithContext restricted to replies that postdate
+// since (unix seconds). An older reply-kind message carrying no reply_to can no
+// longer be mistaken for the answer to a new question (usage audit F2).
+func (b *Bus) TakeReplyAfter(ctx context.Context, id, peer, requestID string, since int64, wait time.Duration) (Msg, bool, string) {
+	return b.takeReply(ctx, id, peer, requestID, since, KindReply, wait)
+}
+
+func (b *Bus) takeReply(ctx context.Context, id, peer, requestID string, since int64, kind string, wait time.Duration) (Msg, bool, string) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1109,7 +1137,7 @@ func (b *Bus) takeReply(ctx context.Context, id, peer, requestID, kind string, w
 		for _, m := range q {
 			matches := m.From == peer && (m.To == name || m.To == "all")
 			if requestID != "" {
-				matches = matches && m.Kind == kind && (m.ReplyTo == requestID || m.ReplyTo == "")
+				matches = matches && m.Kind == kind && (m.ReplyTo == requestID || (m.ReplyTo == "" && replyPostdates(m, requestID, since)))
 			}
 			if matches {
 				if ctx.Err() != nil {
@@ -1311,6 +1339,45 @@ func (b *Bus) clearTouchesLocked(sessionID string) {
 
 // WorkingOnly keeps the sessions currently inside a turn — the set a new
 // session cares about for conflict avoidance.
+// IdleRowCap bounds how many idle rows a roster prints with --all. Shared-PID
+// hosts keep idle sessions for as long as the host lives (150 in one
+// workspace during the usage audit) and the harness truncated the output.
+const IdleRowCap = 25
+
+// ActivityTs is when a session last changed turn state (or was last seen).
+func ActivityTs(s Session) int64 {
+	if s.StateAt != 0 {
+		return s.StateAt
+	}
+	return s.LastSeen
+}
+
+// CapIdleRows keeps every working session in order and at most max idle ones
+// (the most recently active), reporting how many idle rows were dropped.
+func CapIdleRows(sessions []Session, max int) ([]Session, int) {
+	var ts []int64
+	for _, s := range sessions {
+		if !s.Working {
+			ts = append(ts, ActivityTs(s))
+		}
+	}
+	if len(ts) <= max {
+		return sessions, 0
+	}
+	sort.Slice(ts, func(i, j int) bool { return ts[i] > ts[j] })
+	cutoff := ts[max-1]
+	kept := make([]Session, 0, len(sessions))
+	dropped := 0
+	for _, s := range sessions {
+		if s.Working || ActivityTs(s) >= cutoff {
+			kept = append(kept, s)
+		} else {
+			dropped++
+		}
+	}
+	return kept, dropped
+}
+
 func WorkingOnly(sessions []Session) []Session {
 	out := make([]Session, 0, len(sessions))
 	for _, s := range sessions {
@@ -1346,6 +1413,31 @@ func (b *Bus) Leave(id string) bool {
 	return true
 }
 
+// replyPostdates reports whether an uncorrelated reply-kind message was sent
+// after the request it might answer. Seconds are compared first; within one
+// second the nanosecond timestamps embedded in the ids decide.
+func replyPostdates(m Msg, requestID string, since int64) bool {
+	if m.Ts != since {
+		return m.Ts > since
+	}
+	a, b := msgNanos(m.ID), msgNanos(requestID)
+	return a == 0 || b == 0 || a > b
+}
+
+// msgNanos returns the nanosecond timestamp encoded in a message id
+// (m<unix-nano-hex>-<seq-hex>), or 0 when the id has another shape.
+func msgNanos(id string) int64 {
+	i := strings.IndexByte(id, '-')
+	if len(id) < 3 || id[0] != 'm' || i <= 1 {
+		return 0
+	}
+	n, err := strconv.ParseInt(id[1:i], 16, 64)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
 // Mine returns recently-delivered messages (post-ack, for re-reading).
 func (b *Bus) Mine(id string) ([]Msg, string, error) {
 	b.mu.Lock()
@@ -1357,18 +1449,34 @@ func (b *Bus) Mine(id string) ([]Msg, string, error) {
 	return append([]Msg(nil), b.mine[s.Name]...), s.Name, nil
 }
 
+// Reply-target diagnostics: why a `reply` had nothing to answer.
+const (
+	ReplyNone = ""     // no message from anyone addressed to this session
+	ReplyGone = "gone" // the newest message exists but its sender left the bus
+	ReplySelf = "self" // the newest message was sent under this session's own name
+)
+
 // LastPeer returns the most recently accepted message that came from a live
 // peer session (optionally only from `peer`) — the message `agentbus reply`
 // answers. Messages from the human ("user") and from sessions that have
 // already left are skipped so a reply always has a real recipient.
 func (b *Bus) LastPeer(id, peer string) (Msg, bool) {
+	m, ok, _ := b.ReplyTarget(id, peer)
+	return m, ok
+}
+
+// ReplyTarget is LastPeer with a diagnosis for the miss, so the caller can say
+// why there is nothing to answer instead of a blanket "no recent peer message":
+// the sender has left the bus, or the newest message is this session's own
+// (a shared-PID shell resolving to a sibling's identity, usage audit F4).
+func (b *Bus) ReplyTarget(id, peer string) (Msg, bool, string) {
 	rawPeer := strings.TrimSpace(peer)
 	peer = strings.ToLower(rawPeer)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	s := b.sess[id]
 	if s == nil {
-		return Msg{}, false
+		return Msg{}, false, ReplyNone
 	}
 	if rawPeer != "" && peer != "user" && peer != "user-web" && b.byName[peer] == nil {
 		if res, err := b.resolveTargetLocked(rawPeer); err == nil && res.Session != nil {
@@ -1379,12 +1487,16 @@ func (b *Bus) LastPeer(id, peer string) (Msg, bool) {
 	// A reply target can come from three places: already-delivered mail
 	// (mine), mail the agent only peeked at (still in the inbox), or the
 	// persisted global history after a daemon restart (recent). The newest
-	// addressable non-self message wins.
-	var best Msg
-	var found bool
-	bestTs := int64(-1)
+	// message from a sender that can still be reached wins; the newest message
+	// overall is kept only to explain a miss.
+	live := func(m Msg) bool {
+		return m.From == "user" || m.From == "user-web" || b.byName[m.From] != nil
+	}
+	var best, newest Msg
+	var found, any bool
+	bestTs, newestTs := int64(-1), int64(-1)
 	consider := func(m Msg) {
-		if m.From == "" || m.From == name {
+		if m.From == "" {
 			return
 		}
 		if m.To != name && m.To != "all" {
@@ -1393,12 +1505,11 @@ func (b *Bus) LastPeer(id, peer string) (Msg, bool) {
 		if peer != "" && strings.ToLower(m.From) != peer {
 			return
 		}
-		// "user"/"user-web" are the addressable human side; other senders
-		// must still be live for a reply to reach them.
-		if m.From != "user" && m.From != "user-web" && b.byName[m.From] == nil {
-			return
+		if m.Ts >= newestTs {
+			newest, newestTs, any = m, m.Ts, true
 		}
-		if m.Ts >= bestTs {
+		// Own messages are never a reply target; they only explain a miss.
+		if m.From != name && live(m) && m.Ts >= bestTs {
 			best, bestTs, found = m, m.Ts, true
 		}
 	}
@@ -1411,7 +1522,16 @@ func (b *Bus) LastPeer(id, peer string) (Msg, bool) {
 	for _, m := range b.inbox[name] {
 		consider(m)
 	}
-	return best, found
+	if found {
+		return best, true, ReplyNone
+	}
+	if !any {
+		return Msg{}, false, ReplyNone
+	}
+	if newest.From == name {
+		return Msg{}, false, ReplySelf
+	}
+	return Msg{}, false, ReplyGone
 }
 
 // Log returns the tail of the global message history (all deliveries).

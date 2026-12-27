@@ -10,6 +10,7 @@ Choose a reading path:
 | Understanding the design | [design.md](design.md) | [research.md](research.md) |
 | Adding a new harness | [protocol.md](protocol.md) | [integrations/generic.md](integrations/generic.md), [adoption.md](adoption.md) |
 | Wondering whether agents will actually use it | [adoption.md](adoption.md) | [design.md](design.md) §5 |
+| Improving how agents call the tools | [usage-audit.md](usage-audit.md) | [protocol.md](protocol.md) |
 | Changing code / validating a release | [testing.md](testing.md) | [publishing.md](publishing.md) |
 
 ## Contents
@@ -20,6 +21,7 @@ Choose a reading path:
 | [design.md](design.md) | goals, token economics, architecture, identity and lifecycle, message model and delivery ladder, Web/A2A/MCP boundaries, anti-storm measures, reliability, security, failure modes, future work |
 | [protocol.md](protocol.md) | reference: CLI, hook JSON, local IPC ops, message kinds, HTTP/A2A, MCP, environment variables |
 | [adoption.md](adoption.md) | how a session accepts the bus: unprimed behaviour, session contract, trust boundary, when to negotiate, measured results |
+| [usage-audit.md](usage-audit.md) | usage audit of recorded agent sessions: how agentbus is really called, findings, changes made, follow-ups |
 | [testing.md](testing.md) | unit / e2e / plugin / interop test matrix and reproduction commands |
 | [research.md](research.md) | prior art and why agentbus is built |
 | [publishing.md](publishing.md) | release checklist: versioning, cross-compilation, npm publishing, GitHub release |

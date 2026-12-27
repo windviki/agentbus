@@ -1229,6 +1229,10 @@ func kimiBlock() string {
 		{"SessionStart", 15},
 		{"UserPromptSubmit", 5},
 		{"TurnStarted", 5},
+		// PreToolUse records the command a Bash call is about to run under the
+		// session that issued it; on a shared-PID host that is what lets the
+		// CLI tell sibling sessions apart (usage audit F4).
+		{"PreToolUse", 5},
 		{"PostToolUse", 5},
 		{"Stop", 5},
 		{"StopFailure", 5},

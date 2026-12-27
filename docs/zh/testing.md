@@ -11,6 +11,7 @@
 | DSH 原生推送 | [test/dsh-idle-wake.mjs](../../test/dsh-idle-wake.mjs) | 空闲 request 唤醒 + 活动中无工具事件推送（mock agent，不花模型额度） | Go、Node |
 | 插件结构 | `claude plugin validate` / `plugin details` | 插件清单、hooks 是否被宿主接受 | Claude Code |
 | 安装器 | [test/setup.sh](../../test/setup.sh) | 临时 `HOME` 下的探测、选择、幂等、备份与卸载 | Go、python3 |
+| 使用审计探针 | [scripts/usage-audit/probe-cli.sh](../../scripts/usage-audit/probe-cli.sh) | 在隔离的 bus home 上逐条验证[使用审计](usage-audit.md)改动的 CLI 行为（子命令 help、`--to`、拒绝自发、`ask` 关联、空收件箱、roster 上限）；`AGENTBUS_BIN` 分别指向上一版和新一版二进制各跑一次，即可看到每条行为变化 | Go |
 | 互操作 | [test/interop.sh](../../test/interop.sh) | 真实 dsh ↔ claude 会话能否收发并作出反应 | dsh、claude、额度 |
 
 ## 2. 单元测试

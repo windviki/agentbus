@@ -7,7 +7,7 @@ For rationale see [design.md](design.md); for installation see
 
 | Concept | Rule |
 |---|---|
-| Session key | `sid:<uuid>` from hook JSON, `$CLAUDE_SESSION_ID`, `$CLAUDE_CODE_SESSION_ID` or `$AGENTBUS_SESSION_ID`; workspace-scoped pid→sid maps (with parent-directory and legacy fallback) cover Bash subprocesses; final fallback `pid:<pid>:<starttime>` |
+| Session key | `sid:<uuid>` from hook JSON or `$AGENTBUS_SESSION_ID`; otherwise the harness session variables in precedence order (`ANTIGRAVITY_CONVERSATION_ID` in an active Antigravity runtime, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_SESSION_ID`, `ZCODE_SESSION_ID`, `KIMI_SESSION_ID`). When several are set, the one whose harness matches the process wins, then the one the daemon knows. With no variable: the command-correlated map a `PreToolUse` hook wrote for *this* command, then the workspace-scoped pid→sid maps (parent-directory and legacy fallback); final fallback `pid:<pid>:<starttime>`. A variable naming another harness is inherited from a parent shell and is never acted as or registered under — not even when that session is live; the error names the variable and suggests `--session <key>` (Antigravity's own conversation id is the exception). `AGENTBUS_AGENT` forces the harness for this judgment. ZCode exports one id under three variable names; a key is this process's own as soon as one of them matches |
 | Name | generated or requested; normalized to `[a-z0-9-]{1,32}`; collisions get `-2` etc. |
 | Tombstone | a departed name is reserved for 1h |
 | Human | no session identity means `user`; dashboard defaults to `user-web` |
@@ -23,17 +23,25 @@ agentbus config [--get|get] <key> | [set] <key> <value> | [--unset|unset] <key>
 agentbus config --init [--force] [--no-web] [--no-web-ui] [--no-autostart]
 agentbus service status|install|uninstall|start|stop|restart
 agentbus register [--name bob] [--agent dsh] [--cwd DIR] [--print-name] [--json]
-agentbus who [--all] [-v|--json]       # working now; --all includes idle
-agentbus peers [--cwd DIR] [--all] [--json]
+                                        # --agent also asserts the harness an inherited
+                                        # session variable is judged against
+agentbus who [-a|--all] [--find Q|--q Q] [--sid ID] [--repo R] [--title T] [--agent A]
+             [--working] [-v|--json]   # working now; --all includes idle (25 most recent)
+agentbus peers [--cwd DIR] [-a|--all] [--find Q|...] [--working] [--json]
+                                        # "you are '<name>'" + sessions grouped by workspace
 agentbus state working|idle
 agentbus announce "<status>"
-agentbus send [--json] [--global] <name|all> "<msg>" [--kind chat|request|reply|notice|urgent]
-                                        # [--reply-to ID]
+agentbus send [--json] [--global] [--kind chat|request|reply|notice|urgent] [--reply-to ID]
+              <name|all> "<msg>"      # --to <target> instead of the positional
+                                        # a directed send to your own name is refused
 agentbus receipt <message-id> [--json] # per-recipient delivery receipts
-agentbus ask <name> "<question>" [--wait 120] # --wait 0 = asynchronous
-agentbus reply "<msg>" [--to <name>]
-agentbus notify [--global] <name|all> "<info>"
-agentbus inbox [--wait 60] [--peek] [--json]
+agentbus ask [<name>|--to <name>] "<question>" [--wait 60] # default 60 (AGENTBUS_ASK_WAIT);
+                                        # only a reply that postdates the request answers;
+                                        # --wait 0 = queue and return now
+agentbus reply "<msg>" [--to <name>]   # "no recent peer message" says whether the sender left
+agentbus notify [--global] [--to <target>] <name|all> "<info>"
+agentbus inbox [--wait 60] [--peek] [--json]  # empty: shows the last delivered message
+agentbus <command> --help               # usage, flags and examples for one command
 agentbus prune [--idle N]               # evict stale idle sessions
 agentbus leave
 agentbus log [-n 20]
@@ -43,7 +51,9 @@ agentbus status | doctor
 agentbus serve [--detach] | stop
 ```
 
-Go flags precede positional arguments. `--session <key>` overrides identity.
+Flags may follow positional arguments (`agentbus reply "done" --to bob`).
+`--session <key>` overrides identity. `agentbus <command> --help` prints that
+command's usage.
 
 ## 3. Hook entry point
 
@@ -212,8 +222,8 @@ tools/call.
 
 | Tool | Arguments | CLI |
 |---|---|---|
-| `agentbus_who` | `all?` | `who` |
-| `agentbus_peers` | `all?, cwd?` | `peers` |
+| `agentbus_who` | `all?, query?, sid?, repo?, title?, agent?, working?` | `who` |
+| `agentbus_peers` | `all?, cwd?, query?, sid?, repo?, title?, agent?, working?` (starts with `you are '<name>'`) | `peers` |
 | `agentbus_announce` | `status` | `announce` |
 | `agentbus_send` | `to, body, kind?, global?` | `send` |
 | `agentbus_ask` | `to, body, wait_seconds?` | `ask` |
@@ -231,9 +241,10 @@ agent process share a mailbox.
 | Variable | Default | Effect |
 |---|---|---|
 | `AGENTBUS_HOME` | `~/.agentbus` | state directory |
-| `AGENTBUS_AGENT` | detected | force agent label |
+| `AGENTBUS_AGENT` | detected | force agent label — and the harness the inherited-variable check judges against |
 | `AGENTBUS_NAME` | automatic | preferred registration name |
 | `AGENTBUS_SESSION_ID` | detected | identity override |
+| `AGENTBUS_ASK_WAIT` | `60` | seconds `agentbus ask` blocks for a reply by default |
 | `AGENTBUS_PRIMER` | on | `0` omits session contract |
 | `AGENTBUS_WAKE` | `request` | `urgent` = urgent only; `all` = any message may wake |
 | `AGENTBUS_PUSH` | on | `0` disables native push registration; hooks remain |

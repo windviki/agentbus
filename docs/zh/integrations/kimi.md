@@ -13,8 +13,8 @@ agentbus setup --agents kimi
 源码使用 `./scripts/install.sh --agents kimi`，之后新开 Kimi 会话。setup：
 
 - 安装 skill，并在 `~/.kimi-code/AGENTS.md` 写入会话契约；
-- 在 `~/.kimi-code/config.toml` 管理 9 个 `[[hooks]]`：`SessionStart`、
-  `UserPromptSubmit`、`TurnStarted`、`PostToolUse`、`Stop`、`StopFailure`、
+- 在 `~/.kimi-code/config.toml` 管理 10 个 `[[hooks]]`：`SessionStart`、
+  `UserPromptSubmit`、`TurnStarted`、`PreToolUse`、`PostToolUse`、`Stop`、`StopFailure`、
   `Interrupt`、`SessionHeartbeat`、`SessionEnd`；
 - 备份触碰文件，重复执行保持幂等。
 
@@ -51,9 +51,12 @@ URL 必须是 loopback HTTP。token 只从 hook 传给 daemon，不写入 state�
 消息续跑。`TurnStarted` 覆盖 API 与后台 turn，`StopFailure`/`Interrupt` 防止 working
 状态滞留，`SessionHeartbeat` 刷新原生发现。
 
-Bash 没有 session id 环境变量，hook 在 `$AGENTBUS_HOME/pidmap` 保存按工作区
-隔离的私有 pid→sid 映射，CLI 通过祖先进程与父目录解析，旧格式作为回退。
-因此共享同一宿主 PID 的多个 Kimi 会话也不会串号。
+Bash 没有 session id 环境变量，身份来自 hook 写入 `$AGENTBUS_HOME/pidmap` 的映射。
+所有 Kimi 会话都跑在同一个宿主进程里，仅靠按工作区隔离的 pid→sid 映射无法区分
+同一目录下的两个会话（2026-12 的使用审计发现它们会以彼此的名字 announce，并把
+请求投给自己）。因此 `PreToolUse` 还会记录*它所前导的命令 → 会话*：CLI 用自己的
+参数去匹配这条命令，命中即为该会话；未命中才回退到按工作区隔离的映射和旧格式。
+两个会话在 5 秒内跑完全相同的命令时视为歧义，走回退路径。
 
 `accepted` 只表示 Kimi API 接受 steer/prompt，不表示模型已行动。传输状态看
 `agentbus receipt`，处理状态看 reply/pending。

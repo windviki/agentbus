@@ -15,14 +15,16 @@ Or from source: `./scripts/install.sh --agents kimi`. Start a new Kimi session.
 Setup:
 
 - installs the skill and the session contract in `~/.kimi-code/AGENTS.md`;
-- manages nine `[[hooks]]` entries in `~/.kimi-code/config.toml`:
-  `SessionStart`, `UserPromptSubmit`, `TurnStarted`, `PostToolUse`, `Stop`,
+- manages ten `[[hooks]]` entries in `~/.kimi-code/config.toml`:
+  `SessionStart`, `UserPromptSubmit`, `TurnStarted`, `PreToolUse`, `PostToolUse`, `Stop`,
   `StopFailure`, `Interrupt`, `SessionHeartbeat`, `SessionEnd`;
 - backs up touched files and remains idempotent.
 
 Kimi ignores SessionStart stdout, so the first `UserPromptSubmit` emits the
 workspace roster once. Tool events are observation-only: they refresh presence
 and native configuration without consuming mail that stdout cannot display.
+`PreToolUse` additionally records the command a Bash call is about to run
+under the session that issued it (see identity below).
 
 ## Native Server API delivery
 
@@ -57,10 +59,15 @@ and stderr to continue for wake-worthy mail. `TurnStarted` covers API and
 background turns, while `StopFailure`/`Interrupt` prevent stale working state.
 `SessionHeartbeat` refreshes native discovery.
 
-Bash has no session-id variable, so hooks store private workspace-scoped
-pid→sid maps under `$AGENTBUS_HOME/pidmap`; CLI calls resolve through ancestor
-processes and parent directories, with legacy mappings as fallback. Multiple
-Kimi sessions multiplexed over one host PID therefore stay distinct.
+Bash has no session-id variable, so identity comes from hook-written maps
+under `$AGENTBUS_HOME/pidmap`. Every Kimi session runs in one host process,
+and a workspace-scoped pid→sid map alone cannot tell two sessions in the same
+directory apart (the 2026-12 usage audit found them announcing under each
+other's names and delivering requests to themselves). `PreToolUse` therefore
+also logs *the command it precedes → session*; a CLI whose own arguments match
+that command is that session, and only then does it fall back to the
+workspace-scoped map and legacy mappings. If two sessions run an identical
+command within five seconds the match is ambiguous and the fallback applies.
 
 `accepted` means the Kimi API accepted the steer/prompt, not that the model
 acted on it. Use `agentbus receipt` for transport and reply/pending for

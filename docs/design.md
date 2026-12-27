@@ -69,14 +69,23 @@ cwd/branch/status. Empty hooks emit nothing.
 
 ## 4. Session identity and lifecycle
 
-Session IDs come from `$AGENTBUS_SESSION_ID`, Claude's session environment, or
-hook `session_id`, normalized to `sid:<id>`. Hooks write a private pid→sid map
-so Bash subprocesses without a session variable resolve the same mailbox. Maps
-are scoped by workspace with parent-directory lookup and legacy fallback, so a
-multiplexed host PID does not collapse sessions into the last writer. The final
-fallback is `pid:<pid>:<starttime>` from native process ancestry (`/proc` on
-Linux, Darwin `sysctl` `kern.proc.pid`/`kern.procargs2` on macOS,
-Toolhelp/Win32 on Windows, `ps` on other Unix platforms).
+Session IDs come from `$AGENTBUS_SESSION_ID`, the harness session variables,
+or hook `session_id`, normalized to `sid:<id>`. Hooks write private pid→sid maps
+so Bash subprocesses without a session variable resolve the same mailbox. A
+workspace-scoped map alone cannot tell two sessions of one shared-PID host (all
+kimi, dsh or antigravity sessions run in a single process) apart when they share
+a directory — the [usage audit](usage-audit.md) recorded them announcing under
+each other's names. Every tool hook therefore also logs the command it precedes
+with its session key, and a CLI whose own arguments appear in that command is
+that session; the workspace-scoped map (parent-directory and legacy fallback)
+is only the fallback. When several session variables are inherited at once, the
+one matching the running harness wins, then the one the daemon knows, and an
+inherited variable from another harness is never acted as — not even when it
+names a live session, whose mailbox and name would otherwise be borrowed by
+the shell that merely inherited the variable. The final fallback
+is `pid:<pid>:<starttime>` from native process ancestry (`/proc` on Linux,
+Darwin `sysctl` `kern.proc.pid`/`kern.procargs2` on macOS, Toolhelp/Win32 on
+Windows, `ps` on other Unix platforms).
 
 Names are normalized to `[a-z0-9-]{1,32}`; collisions receive `-2`, etc. Linux,
 macOS, and Windows use PID + start-time liveness; PID-less sessions and other
