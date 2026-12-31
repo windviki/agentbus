@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func testHome(t *testing.T) string {
@@ -454,6 +455,59 @@ func TestDSHPluginExtracted(t *testing.T) {
 	// Second uninstall when nothing is installed must be a clean no-op.
 	if a2 := wireDSH(spec, home, false); a2.Changed || a2.Warning != "" {
 		t.Fatalf("second DSH uninstall should be a no-op: %+v", a2)
+	}
+}
+
+func TestDSHPluginAlreadyLinkedSkipsDshAdd(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink test requires Unix")
+	}
+	home := testHome(t)
+	dest := filepath.Join(home, dshPluginDest)
+	profileDir := filepath.Join(home, ".dsh", "profiles", "web")
+	if err := os.MkdirAll(filepath.Join(profileDir, "node_modules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Put a failing `dsh` shim on PATH; wireDSH must NOT invoke it once linked.
+	binDir := t.TempDir()
+	fakeDsh := filepath.Join(binDir, "dsh")
+	if err := os.WriteFile(fakeDsh, []byte("#!/bin/sh\necho SHOULD_NOT_RUN >&2\nexit 99\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+
+	if _, err := syncFS(dshPluginFS, dshPluginRel, dest); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dest, filepath.Join(profileDir, "node_modules", "dsh-agentbus")); err != nil {
+		t.Fatal(err)
+	}
+	pkgJSON := `{"name":"dsh-profile-web","dependencies":{"dsh-agentbus":"link:` + dest + `"},"dsh":{"profile":{"bundles":["dsh-agentbus"]}}}`
+	if err := os.WriteFile(filepath.Join(profileDir, "package.json"), []byte(pkgJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	spec := discoverAgents(home)[3]
+	a := wireDSH(spec, home, true)
+	if a.Warning != "" {
+		t.Fatalf("expected linked DSH setup to skip `dsh plugin add` without warnings, got: %+v", a)
+	}
+	if a.Changed {
+		t.Fatalf("expected unchanged already-linked DSH setup, got: %+v", a)
+	}
+}
+
+func TestRunCommandKillsGrandchildOnTimeout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell process-group test")
+	}
+	start := time.Now()
+	_, err := runCommand(150*time.Millisecond, "sh", "-c", "sleep 30 & wait")
+	elapsed := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("expected timeout error, got err=%v", err)
+	}
+	if elapsed > 4*time.Second {
+		t.Fatalf("runCommand hung waiting on grandchild pipe: elapsed=%s", elapsed)
 	}
 }
 

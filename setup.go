@@ -12,6 +12,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"embed"
 	"encoding/json"
 	"fmt"
@@ -1536,11 +1537,28 @@ func wireDSH(s agentSpec, home string, install bool) setupAction {
 		return a
 	}
 
-	if err := extractFS(dshPluginFS, dshPluginRel, dest); err != nil {
+	changed, err := syncFS(dshPluginFS, dshPluginRel, dest)
+	if err != nil {
 		a.Warning = fmt.Sprintf("extract plugin: %v", err)
 		return a
 	}
-	a.Changed = true
+	a.Changed = changed
+	if dshPluginAlreadyLinked(home, dest) {
+		bundleChanged, warn := setDSHProfileBundle(home, true)
+		if bundleChanged {
+			a.Changed = true
+		}
+		if warn != "" {
+			a.Warning = warn
+			return a
+		}
+		if a.Changed {
+			a.Note = "plugin files updated in place (already linked with the web profile)"
+		} else {
+			a.Note = "already linked with the web profile"
+		}
+		return a
+	}
 	if _, err := exec.LookPath("dsh"); err != nil {
 		a.Warning = "dsh not on PATH: the plugin was extracted but not registered. Run: dsh plugin --profile web add " + dest
 		return a
@@ -1551,12 +1569,60 @@ func wireDSH(s agentSpec, home string, install bool) setupAction {
 			". Run: dsh plugin --profile web add " + dest + " (see docs/integrations/dsh.md)"
 		return a
 	}
+	a.Changed = true
 	if _, warn := setDSHProfileBundle(home, true); warn != "" {
 		a.Warning = warn
 		return a
 	}
 	a.Note = "registered with the web profile"
 	return a
+}
+
+// dshPluginAlreadyLinked reports whether the DSH web profile's package.json
+// already links dsh-agentbus to dest and its node_modules entry resolves to
+// dest. When true, updating files in dest via syncFS is sufficient and avoids
+// re-running `pnpm add` across unrelated profile dependencies.
+func dshPluginAlreadyLinked(home, dest string) bool {
+	profileDir := filepath.Join(dshHomeDir(home), "profiles", "web")
+	data, err := os.ReadFile(filepath.Join(profileDir, "package.json"))
+	if err != nil {
+		return false
+	}
+	var pkg struct {
+		Dependencies map[string]string `json:"dependencies"`
+	}
+	if err := json.Unmarshal(data, &pkg); err != nil {
+		return false
+	}
+	spec := strings.TrimSpace(pkg.Dependencies["dsh-agentbus"])
+	if spec == "" {
+		return false
+	}
+	var targetPath string
+	switch {
+	case strings.HasPrefix(spec, "link:"):
+		targetPath = strings.TrimPrefix(spec, "link:")
+	case strings.HasPrefix(spec, "file:"):
+		targetPath = strings.TrimPrefix(spec, "file:")
+	default:
+		return false
+	}
+	if !filepath.IsAbs(targetPath) {
+		targetPath = filepath.Join(profileDir, targetPath)
+	}
+	if !pathutil.Equal(filepath.Clean(targetPath), filepath.Clean(dest)) {
+		return false
+	}
+	modPath := filepath.Join(profileDir, "node_modules", "dsh-agentbus")
+	resolvedMod, err := filepath.EvalSymlinks(modPath)
+	if err != nil {
+		return false
+	}
+	resolvedDest, err := filepath.EvalSymlinks(dest)
+	if err != nil {
+		resolvedDest = filepath.Clean(dest)
+	}
+	return pathutil.Equal(resolvedMod, resolvedDest)
 }
 
 // setDSHProfileBundle adds or removes dsh-agentbus from the web profile's
@@ -1638,24 +1704,17 @@ func setDSHProfileBundle(home string, present bool) (bool, string) {
 }
 
 func runCommand(timeout time.Duration, name string, args ...string) (string, error) {
-	cmd := exec.Command(name, args...)
-	done := make(chan struct{})
-	var out []byte
-	var err error
-	go func() {
-		out, err = cmd.CombinedOutput()
-		close(done)
-	}()
-	select {
-	case <-done:
-		return string(out), err
-	case <-time.After(timeout):
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
-		<-done
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdin = nil
+	cmd.WaitDelay = 2 * time.Second
+	configureCommandGroup(cmd)
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() == context.DeadlineExceeded {
 		return string(out), fmt.Errorf("timed out after %s", timeout)
 	}
+	return string(out), err
 }
 
 func shortOutput(out string, err error) string {
