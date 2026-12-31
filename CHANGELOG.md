@@ -6,6 +6,8 @@ All notable user-visible changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-31
+
 ### Added
 
 - Added Antigravity (`agy`) native out-of-turn wakeup driver (`agentapi send-message`
