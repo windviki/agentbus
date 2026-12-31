@@ -51,22 +51,35 @@ func TestAntigravityHookWaitingAndControlTerminationAndClaudeDeny(t *testing.T) 
 	t.Setenv("AGENTBUS_PUSH", "0")
 	t.Setenv("AGENTBUS_NO_BACKFILL", "1")
 
-	runHook := func(payload string) string {
-		code, out := captureStdinStdout(t, payload, func() int { return cmdHook(nil) })
+	runHook := func(payload map[string]any) string {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, out := captureStdinStdout(t, string(raw), func() int { return cmdHook(nil) })
 		if code != 0 {
-			t.Fatalf("cmdHook exited %d for %s: %s", code, payload, out)
+			t.Fatalf("cmdHook exited %d for %s: %s", code, string(raw), out)
 		}
 		return out
 	}
 
 	// 1. Register an Antigravity session via SessionStart hook.
-	out := runHook(`{"hookEventName":"SessionStart","conversationId":"agy-ctrl-1","workspacePaths":["` + home + `"]}`)
+	out := runHook(map[string]any{
+		"hookEventName":  "SessionStart",
+		"conversationId": "agy-ctrl-1",
+		"workspacePaths": []string{home},
+	})
 	if !strings.Contains(out, `"injectSteps"`) {
 		t.Fatalf("expected SessionStart injectSteps, got: %s", out)
 	}
 
 	// 2. Stop hook with fullyIdle=false marks the session waiting on timer/bg task.
-	out = runHook(`{"hookEventName":"Stop","conversationId":"agy-ctrl-1","terminationReason":"NO_TOOL_CALL","fullyIdle":false}`)
+	out = runHook(map[string]any{
+		"hookEventName":     "Stop",
+		"conversationId":    "agy-ctrl-1",
+		"terminationReason": "NO_TOOL_CALL",
+		"fullyIdle":         false,
+	})
 	if strings.TrimSpace(out) != "{}" {
 		t.Fatalf("expected empty Stop output, got: %s", out)
 	}
@@ -84,7 +97,12 @@ func TestAntigravityHookWaitingAndControlTerminationAndClaudeDeny(t *testing.T) 
 	if code != 0 || !strings.Contains(pauseOut, "HOLD") {
 		t.Fatalf("cmdPause failed code=%d out=%s", code, pauseOut)
 	}
-	out = runHook(`{"hookEventName":"PreInvocation","conversationId":"agy-ctrl-1","invocationNum":0,"workspacePaths":["` + home + `"]}`)
+	out = runHook(map[string]any{
+		"hookEventName":  "PreInvocation",
+		"conversationId": "agy-ctrl-1",
+		"invocationNum":  0,
+		"workspacePaths": []string{home},
+	})
 	var agyOut map[string]any
 	if err := json.Unmarshal([]byte(out), &agyOut); err != nil {
 		t.Fatalf("invalid PreInvocation JSON %q: %v", out, err)
@@ -98,7 +116,12 @@ func TestAntigravityHookWaitingAndControlTerminationAndClaudeDeny(t *testing.T) 
 
 	// 4. Urgent message while held must NOT cause Stop to continue.
 	_, _ = client.Call(home, false, proto.Request{Op: "send", From: "user", To: name, Body: "urgent test", Kind: bus.KindUrgent})
-	out = runHook(`{"hookEventName":"Stop","conversationId":"agy-ctrl-1","terminationReason":"NO_TOOL_CALL","fullyIdle":true}`)
+	out = runHook(map[string]any{
+		"hookEventName":     "Stop",
+		"conversationId":    "agy-ctrl-1",
+		"terminationReason": "NO_TOOL_CALL",
+		"fullyIdle":         true,
+	})
 	if strings.TrimSpace(out) != "{}" {
 		t.Fatalf("held Stop hook must not continue, got: %s", out)
 	}
@@ -109,14 +132,23 @@ func TestAntigravityHookWaitingAndControlTerminationAndClaudeDeny(t *testing.T) 
 		t.Fatalf("cmdResume failed code=%d out=%s", code, resumeOut)
 	}
 	t.Setenv("AGENTBUS_WAKE", "none")
-	out = runHook(`{"hookEventName":"Stop","conversationId":"agy-ctrl-1","terminationReason":"NO_TOOL_CALL","fullyIdle":true}`)
+	out = runHook(map[string]any{
+		"hookEventName":     "Stop",
+		"conversationId":    "agy-ctrl-1",
+		"terminationReason": "NO_TOOL_CALL",
+		"fullyIdle":         true,
+	})
 	if strings.TrimSpace(out) != "{}" {
 		t.Fatalf("AGENTBUS_WAKE=none must suppress Stop wake, got: %s", out)
 	}
 
 	// 6. Claude Code PreToolUse hook emits permissionDecision=deny when halted via `halt`.
 	t.Setenv("AGENTBUS_WAKE", "")
-	runHook(`{"hook_event_name":"SessionStart","session_id":"cc-ctrl-1","cwd":"` + home + `"}`)
+	runHook(map[string]any{
+		"hook_event_name": "SessionStart",
+		"session_id":      "cc-ctrl-1",
+		"cwd":             home,
+	})
 	who, _ = client.Call(home, false, proto.Request{Op: "who"})
 	ccName := ""
 	for _, s := range who.Sessions {
@@ -131,7 +163,13 @@ func TestAntigravityHookWaitingAndControlTerminationAndClaudeDeny(t *testing.T) 
 	if code != 0 || !strings.Contains(haltOut, "halt") {
 		t.Fatalf("cmdHalt failed code=%d out=%s", code, haltOut)
 	}
-	out = runHook(`{"hook_event_name":"PreToolUse","session_id":"cc-ctrl-1","cwd":"` + home + `","tool_name":"Bash","tool_input":{"command":"echo hi"}}`)
+	out = runHook(map[string]any{
+		"hook_event_name": "PreToolUse",
+		"session_id":      "cc-ctrl-1",
+		"cwd":             home,
+		"tool_name":       "Bash",
+		"tool_input":      map[string]any{"command": "echo hi"},
+	})
 	if !strings.Contains(out, `"permissionDecision":"deny"`) || !strings.Contains(out, "stop tool") {
 		t.Fatalf("expected Claude PreToolUse deny JSON, got: %s", out)
 	}
