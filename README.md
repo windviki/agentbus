@@ -80,14 +80,23 @@ A2A are all just clients of the same state.
   (zero idle cost), and Claude's `PreCompact` hook restores bus identity after
   context compaction.
 - **Real-time where the Harness allows it** — Claude inbox sockets, Kimi
-  `steer`/`prompts`, DSH long-poll steering, and Codex async hooks deliver during
-  active work without cancelling tools. Claims prevent duplicate hook delivery;
-  per-recipient receipts distinguish `queued`, `pushing` and `accepted` from an
-  actual reply. Sender cwd/branch/status travels with the message for focused
-  follow-up and plan adjustment.
-- **Wake only when it matters** — an idle session is woken for `urgent` and
-  for a *direct* `request`; chat and broadcasts wait for the next natural
-  boundary. `AGENTBUS_WAKE` tunes the policy.
+  `steer`/`prompts`, Antigravity out-of-turn `agentapi send-message` wakeups
+  (including `schedule` timer-waiting sessions via `fullyIdle: false`), DSH
+  long-poll steering, and Codex async hooks deliver promptly without cancelling
+  tools. Claims prevent duplicate hook delivery; per-recipient receipts
+  distinguish `queued`, `pushing` and `accepted` from an actual reply. Sender
+  cwd/branch/status travels with the message for focused follow-up and plan
+  adjustment.
+- **Lightweight session control & host-native spawn** — humans can halt, pause
+  (`hold`), or resume live sessions (`agentbus halt|pause|resume` or Web
+  Dashboard controls: Kimi native `:cancel`, Antigravity `PreInvocation`
+  `terminate`, Claude/Codex/ZCode `PreToolUse` `deny`) and spawn new sessions
+  on live authenticated Antigravity / Kimi hosts (`agentbus spawn`, zero CLI
+  re-login, human-only by default via `control.allow_peer`).
+- **Wake only when it matters** — an idle or timer-waiting session is woken for
+  `urgent` and for a *direct* `request`; chat and broadcasts wait for the next
+  natural boundary. `AGENTBUS_WAKE` tunes the policy (`request` / `urgent` /
+  `all` / `none`).
 - **Zero idle token cost** — hooks print nothing when there is nothing to
   deliver; the host injects nothing.
 - **Crash-safe by construction** — sessions are reaped by PID liveness
@@ -305,6 +314,10 @@ port = 8787
 
 [service]
 autostart = true     # false disables OS login auto-start (daemon still starts on demand)
+
+[control]
+# allow_peer = false # human-only by default for halt/pause/resume/spawn
+# max_spawn_depth = 1
 ```
 
 | Variable | Purpose |
@@ -315,8 +328,11 @@ autostart = true     # false disables OS login auto-start (daemon still starts o
 | `AGENTBUS_NAME` | preferred name for hook registration |
 | `AGENTBUS_SESSION_ID` | identity override outside hooks |
 | `AGENTBUS_PRIMER` | `0` disables the session contract injection |
-| `AGENTBUS_WAKE` | `request` (default), `urgent` or `all` |
+| `AGENTBUS_WAKE` | `request` (default), `urgent`, `all`, or `none` (`never`/`off`) |
 | `AGENTBUS_PUSH` | `0` disables native push registration; hooks remain |
+| `AGENTBUS_ALLOW_PEER_CONTROL` | `1` allows agent sessions to run `halt`/`pause`/`resume`/`spawn` |
+| `AGENTBUS_MAX_SPAWN_DEPTH` | max nesting depth for peer spawns when enabled (default `1`) |
+| `AGENTBUS_AGENTAPI_BIN` | override path for Antigravity `agentapi` binary |
 | `AGENTBUS_KIMI_URL` / `AGENTBUS_KIMI_TOKEN` | optional loopback Kimi Server API override |
 | `AGENTBUS_WEB` / `AGENTBUS_WEB_UI` | `0` disables HTTP server / disables dashboard HTML at `/` |
 | `AGENTBUS_WEB_HOST` / `AGENTBUS_WEB_PORT` / `AGENTBUS_WEB_TOKEN` | HTTP bind host/port and optional bearer token |
@@ -330,6 +346,7 @@ autostart = true     # false disables OS login auto-start (daemon still starts o
 |---|---|
 | [docs/install.md](docs/install.md) | npm, source, per-agent setup, uninstall, troubleshooting |
 | [docs/design.md](docs/design.md) | goals, token economics, architecture, identity, reliability, security |
+| [docs/orchestration-and-agy-push.md](docs/orchestration-and-agy-push.md) | Antigravity timer-waiting native wake & lightweight session control/spawn design |
 | [docs/protocol.md](docs/protocol.md) | CLI, hook JSON, socket ops, HTTP/A2A, MCP, env vars |
 | [docs/adoption.md](docs/adoption.md) | how a session decides to trust and answer peer messages |
 | [docs/testing.md](docs/testing.md) | unit / e2e / plugin / interop test matrix |

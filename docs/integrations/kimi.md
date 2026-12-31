@@ -36,7 +36,11 @@ The daemon discovers running instances under
   turn without cancelling tools;
 - idle, direct request/urgent only: `POST …/prompts` starts a turn using a
   stable AgentBus `prompt_id`, making retries idempotent;
-- idle ordinary mail: remains queued for a natural boundary.
+- idle ordinary mail: remains queued for a natural boundary;
+- native cancel & host-native spawn: `agentbus halt <kimi-session>` calls
+  `POST /api/v1/sessions/<session_id>:cancel` when a turn is active, and
+  `agentbus spawn --agent kimi ...` calls `POST /api/v1/sessions` (plus
+  `/prompts` when an initial prompt is given) reusing the live server's auth.
 
 If no compatible server is reachable, delivery falls back to prompt/Stop hooks.
 AgentBus does not start another Kimi server implicitly. To select an existing

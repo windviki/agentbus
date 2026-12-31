@@ -1165,6 +1165,68 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
   .btn-pri:hover { filter: brightness(1.08); }
   .btn-pri:disabled { opacity: 0.55; cursor: wait; }
 
+  /* ---- waiting / control / spawn UI ------------------------------------ */
+  .wait-pill, .ctrl-pill {
+    display: inline-flex; align-items: center; gap: 3px;
+    font-family: var(--mono); font-size: 10px; font-weight: 600;
+    padding: 0 5px; line-height: 16px; border-radius: 4px; white-space: nowrap;
+  }
+  .wait-pill {
+    color: var(--acc); background: var(--acc-soft); border: 1px solid var(--acc-border);
+  }
+  .ctrl-pill.hold {
+    color: var(--warn); background: var(--warn-soft); border: 1px solid var(--warn-border);
+  }
+  .ctrl-pill.stop {
+    color: var(--err); background: var(--err-soft); border: 1px solid var(--err-border);
+  }
+  .strip-ctrl-banner {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 6px 10px; margin-bottom: 6px; border-radius: 6px; font-size: 12px;
+    border: 1px solid var(--warn-border); background: var(--warn-soft); color: var(--warn);
+  }
+  .strip-ctrl-banner.stop {
+    border-color: var(--err-border); background: var(--err-soft); color: var(--err);
+  }
+  .strip-ctrl-banner span { flex: 1; min-width: 160px; }
+  .meta-chip.ctrl-stop { color: var(--err); border-color: var(--err-border); background: var(--err-soft); }
+  .meta-chip.ctrl-stop:hover { filter: brightness(1.08); }
+  .meta-chip.ctrl-hold { color: var(--warn); border-color: var(--warn-border); background: var(--warn-soft); }
+  .meta-chip.ctrl-hold:hover { filter: brightness(1.08); }
+  .meta-chip.ctrl-resume { color: var(--ok); border-color: var(--ok-border); background: var(--ok-soft); font-weight: 600; }
+  .meta-chip.ctrl-resume:hover { filter: brightness(1.08); }
+  .spawn-btn {
+    display: inline-flex; align-items: center; gap: 5px;
+    height: 28px; padding: 0 9px; border-radius: 6px;
+    border: 1px solid var(--acc-border); background: var(--acc-soft); color: var(--acc);
+    font-size: 12px; font-weight: 600; white-space: nowrap;
+    transition: filter var(--dur-fast) var(--ease);
+  }
+  .spawn-btn:hover { filter: brightness(1.08); }
+  .host-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(152px, 1fr)); gap: 7px;
+  }
+  .host-card {
+    display: flex; flex-direction: column; gap: 3px; text-align: left;
+    padding: 8px 10px; border-radius: 7px;
+    border: 1px solid var(--border); background: var(--bg-sidebar);
+    transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+  }
+  .host-card:hover:not(:disabled) { border-color: var(--border-strong); background: var(--bg-hover); }
+  .host-card.selected { border-color: var(--acc); background: var(--acc-soft); }
+  .host-card:disabled { opacity: 0.52; cursor: not-allowed; }
+  .host-card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12.5px; font-weight: 600; }
+  .host-card-sub { font-size: 11px; color: var(--fg-muted); line-height: 1.35; }
+  .host-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fg-muted); flex: 0 0 auto; }
+  .host-dot.live { background: var(--ok); }
+  .spawn-textarea {
+    width: 100%; min-height: 84px; padding: 8px 9px; resize: vertical;
+    background: var(--bg-sidebar); color: var(--fg);
+    border: 1px solid var(--border-strong); border-radius: 6px;
+    font: 13px/1.5 var(--sans); outline: none;
+  }
+  .spawn-textarea:focus { border-color: var(--acc); }
+
   /* ---- responsive ------------------------------------------------------- */
   @media (hover: none) {
     .msg-actions {
@@ -1263,6 +1325,11 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
           <span class="lbl">深色</span>
         </button>
       </div>
+
+      <button id="spawnBtn" class="spawn-btn" type="button" aria-haspopup="dialog" aria-expanded="false" title="在活宿主内新开会话 (Alt+N)">
+        <svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <span class="lbl">新建会话</span>
+      </button>
 
       <button id="settingsBtn" class="icon-btn" type="button" aria-label="设置" aria-haspopup="dialog" aria-expanded="false" title="设置 (Alt+,)">
         <svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -1412,6 +1479,7 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
     <div class="sc-row"><span>搜索消息</span><span><kbd>/</kbd></span></div>
     <div class="sc-row"><span>切换浅色 / 深色</span><span><kbd>Alt</kbd> + <kbd>T</kbd></span></div>
     <div class="sc-row"><span>打开 / 关闭设置</span><span><kbd>Alt</kbd> + <kbd>,</kbd></span></div>
+    <div class="sc-row"><span>新建会话</span><span><kbd>Alt</kbd> + <kbd>N</kbd></span></div>
     <div class="sc-row"><span>上下切换会话</span><span><kbd>Alt</kbd> + <kbd>↑</kbd>/<kbd>↓</kbd></span></div>
     <div class="sc-row"><span>清除搜索 / 取消回复</span><span><kbd>Esc</kbd></span></div>
   </div>
@@ -1523,6 +1591,27 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
         </div>
       </div>
 
+      <div class="cfg-group">
+        <div class="cfg-group-title"><span>会话控制与编排 [control]</span></div>
+        <div class="cfg-row">
+          <div class="cfg-label">
+            <b>允许 agent 会话发起控制与新建 <span class="cfg-key">control.allow_peer</span><span id="env-control.allow_peer" class="env-badge hidden"></span></b>
+            <small>默认关闭（仅人类看板 / 本地非 agent 终端可执行 halt / pause / resume / spawn）；开启后立即生效，无需重启 daemon。</small>
+          </div>
+          <label class="cfg-switch" aria-label="允许 peer 控制">
+            <input id="cfgControlAllowPeer" type="checkbox">
+            <span class="cfg-slider"></span>
+          </label>
+        </div>
+        <div class="cfg-row col">
+          <div class="cfg-label">
+            <b>Peer 最大嵌套创建深度 <span class="cfg-key">control.max_spawn_depth</span><span id="env-control.max_spawn_depth" class="env-badge hidden"></span></b>
+            <small>开启 peer 控制时的最大嵌套深度（0–16，默认 1），防止递归拉起。</small>
+          </div>
+          <input id="cfgControlMaxDepth" class="cfg-input" type="number" min="0" max="16" placeholder="1">
+        </div>
+      </div>
+
       <div class="cfg-cli-hint">
         CLI 同步接口：<code>agentbus config --list</code> · <code>agentbus config &lt;key&gt;</code> · <code>agentbus config &lt;key&gt; &lt;val&gt;</code> · <code>agentbus config --unset &lt;key&gt;</code>
       </div>
@@ -1532,6 +1621,73 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
       <button id="cfgReload" class="btn-sec" type="button" style="margin-right:auto">重新加载</button>
       <button id="cfgCancel" class="btn-sec" type="button">关闭</button>
       <button id="cfgSave" class="btn-pri" type="button">保存设置</button>
+    </div>
+  </div>
+</div>
+
+<div id="spawnBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="spawnTitle">
+  <div id="spawnModal" class="modal">
+    <div class="modal-head">
+      <div class="modal-head-text">
+        <h3 id="spawnTitle">在活宿主内新开会话</h3>
+        <div class="modal-path">复用当前运行中宿主的已有认证，无需 CLI 重新登录</div>
+      </div>
+      <button id="spawnClose" class="icon-btn" type="button" aria-label="关闭新建会话">
+        <svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div id="spawnBanner" class="cfg-banner hidden" role="status" aria-live="polite">
+        <span id="spawnBannerText"></span>
+      </div>
+      <div class="cfg-group">
+        <div class="cfg-group-title">
+          <span>目标宿主</span>
+          <span id="spawnHostSummary" class="svc-pill">—</span>
+        </div>
+        <div id="spawnHostGrid" class="host-grid"></div>
+        <small id="spawnHostNote" style="font-size:11.5px;color:var(--fg-muted);line-height:1.45"></small>
+      </div>
+      <div class="cfg-group">
+        <div class="cfg-group-title"><span>会话参数</span></div>
+        <div class="cfg-grid" style="grid-template-columns:1fr 1fr">
+          <div class="cfg-row col">
+            <div class="cfg-label"><b>标题（可选）</b></div>
+            <input id="spawnTitleInput" class="cfg-input" type="text" placeholder="例如：测试回归排查" autocomplete="off">
+          </div>
+          <div class="cfg-row col">
+            <div class="cfg-label"><b>模型（可选）</b></div>
+            <input id="spawnModelInput" class="cfg-input" type="text" placeholder="flash_lite / flash / pro" autocomplete="off">
+          </div>
+        </div>
+        <div id="spawnProjectRow" class="cfg-row col">
+          <div class="cfg-label">
+            <b>Antigravity Project ID（可选）</b>
+            <small>留空默认复用同工作区在线会话的 Project ID</small>
+          </div>
+          <input id="spawnProjectInput" class="cfg-input" type="text" list="spawnProjectList" placeholder="留空自动匹配" autocomplete="off">
+          <datalist id="spawnProjectList"></datalist>
+        </div>
+        <div id="spawnCwdRow" class="cfg-row col">
+          <div class="cfg-label">
+            <b>工作目录 CWD（可选）</b>
+            <small>Kimi 用于指定 workspace_root；Antigravity 辅助匹配对应项目</small>
+          </div>
+          <input id="spawnCwdInput" class="cfg-input" type="text" list="spawnCwdList" placeholder="/path/to/repo" autocomplete="off">
+          <datalist id="spawnCwdList"></datalist>
+        </div>
+        <div class="cfg-row col">
+          <div class="cfg-label">
+            <b>初始任务 Prompt</b>
+            <small>留空则创建一个空闲会话</small>
+          </div>
+          <textarea id="spawnPromptInput" class="spawn-textarea" placeholder="描述你想让新会话执行的任务…"></textarea>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button id="spawnCancel" class="btn-sec" type="button">关闭</button>
+      <button id="spawnSubmit" class="btn-pri" type="button">创建会话</button>
     </div>
   </div>
 </div>
@@ -1611,7 +1767,7 @@ if (window.matchMedia) {
 }
 
 // ---- App state ------------------------------------------------------------
-let state = { sessions: [], messages: [], now: 0, uptime: 0, version: "" };
+let state = { sessions: [], messages: [], hosts: [], now: 0, uptime: 0, version: "" };
 let view = "all";            // "all" → hub feed; a session name → that conversation
 let filter = "all";          // applies to the hub feed only
 let selected = "all";        // composer recipient
@@ -2015,7 +2171,7 @@ function renderSidebar(force) {
     view, workingOnly, q, state.messages.length, pendingTotal, allLast ? allLast.ts : 0,
     [...collapsedGroups], [...expandedIdleParents], [...collapsedIdleParents],
     groups.map((g) => [g.key, g.sessions.map((s) => [
-      s.id, s.name, s.working, s.status, s.branch, s.agent,
+      s.id, s.name, s.working, s.waiting, s.control?.action, s.control?.reason, s.status, s.branch, s.agent,
       s.title, s.native_name, s.parent_id, s.root_id, s.group,
       s.delivery?.driver,
       (s.delegates || []).map((d) => [d.name, d.native_id, d.role, d.state]),
@@ -2243,6 +2399,14 @@ function memberRow(s, showBranch, isChild) {
   if (showBranch && s.branch && !["HEAD", "main", "master"].includes(s.branch)) {
     bits.push(`<span class="branch">${esc(s.branch)}</span>`);
   }
+  if (s.control && s.control.action === "hold") {
+    bits.push(`<span class="ctrl-pill hold" title="${escA("已暂停: " + (s.control.reason || "等待恢复"))}">HOLD</span>`);
+  } else if (s.control && s.control.action === "stop") {
+    bits.push(`<span class="ctrl-pill stop" title="${escA("正在停止: " + (s.control.reason || "等待本轮结束"))}">STOP</span>`);
+  }
+  if (!working && s.waiting) {
+    bits.push(`<span class="wait-pill" title="正在等待 timer 或后台任务（定向 request / urgent 可通过原生通道唤醒）">等待中</span>`);
+  }
   if (s.delivery && s.delivery.driver) {
     bits.push(`<span class="driver" title="原生推送通道: ${escA(s.delivery.driver)}">${IC.bolt}${esc(s.delivery.driver)}</span>`);
   }
@@ -2306,7 +2470,7 @@ function renderThreadHead() {
       const sidShort = shortSid(member.id);
       const label = member.title || (member.native_name && member.native_name.toLowerCase() !== member.name.toLowerCase() ? member.native_name : "");
       $("threadTitle").innerHTML = `${esc(member.name)}${label ? `<span class="title-sep">·</span><span class="title-human" title="${escA(label)}">${esc(label)}</span>` : ""}${sidShort ? `<span class="sid-badge" role="button" tabindex="-1" data-copy-sid="${escA(sidShort)}" title="点击复制短 ID (${escA(stripSid(member.id))})">${esc(sidShort)}</span>` : ""}`;
-      const stateLabel = (member.working ? "进行中 " : "空闲 ") + ago(member.state_at || member.last_seen || 0, state.now);
+      const stateLabel = (member.working ? "进行中 " : (member.waiting ? "等待中 " : "空闲 ")) + ago(member.state_at || member.last_seen || 0, state.now);
       $("threadSub").textContent = [member.agent || "agent", stateLabel, member.branch || "", member.group || ""].filter(Boolean).join(" · ");
     } else {
       $("threadTitle").textContent = view;
@@ -2349,16 +2513,29 @@ function renderSessionStrip(member, relay) {
     el.innerHTML = `${banner}<div class="strip-meta">${chips.join("")}</div>`;
     return;
   }
-  const stateText = (member.working ? "进行中 " : "空闲 ") + ago(member.state_at || member.last_seen || 0, state.now);
+  const stateText = (member.working ? "进行中 " : (member.waiting ? "等待中 " : "空闲 ")) + ago(member.state_at || member.last_seen || 0, state.now);
   const parentSess = member.parent_id ? liveById.get(sidKey(member.parent_id)) : null;
   const sig = JSON.stringify([
-    member.id, member.name, member.working, member.status, member.title, member.native_name,
+    member.id, member.name, member.working, member.waiting,
+    member.control?.action, member.control?.reason, member.control?.set_by,
+    member.capabilities?.cancel, member.capabilities?.soft_stop, member.capabilities?.wake,
+    member.status, member.title, member.native_name,
     member.parent_id, parentSess?.name, member.group, member.cwd, member.branch,
     member.delivery?.driver, member.delivery?.wake, stateText,
   ]);
   if (sig === stripSig && !el.classList.contains("hidden")) return;
   stripSig = sig;
   el.classList.remove("hidden");
+  let ctrlBanner = "";
+  if (member.control && member.control.action) {
+    const isStop = member.control.action === "stop";
+    const who = member.control.set_by || "user";
+    const rsn = member.control.reason ? ` · ${member.control.reason}` : "";
+    ctrlBanner = `<div class="strip-ctrl-banner${isStop ? " stop" : ""}">
+      <span><b>${isStop ? "正在停止本轮 (STOP)" : "会话已暂停 (HOLD)"}</b> · 操作人 ${esc(who)}${esc(rsn)}</span>
+      <button class="meta-chip btn ctrl-resume" type="button" data-ctrl-act="resume" data-ctrl-target="${escA(member.name)}">恢复运行</button>
+    </div>`;
+  }
   const titleLine = member.title
     ? `<div class="strip-title">${esc(member.title)}</div>`
     : "";
@@ -2367,6 +2544,9 @@ function renderSessionStrip(member, relay) {
     : (!member.title ? `<div class="strip-status empty">该会话尚未发布工作状态公告</div>` : "");
   const chips = [];
   chips.push(`<span class="meta-chip ${member.working ? "ok" : ""}">${esc(stateText)}</span>`);
+  if (!member.working && member.waiting) {
+    chips.push(`<span class="meta-chip" title="会话已退出当前 turn，正在等待 timer 或后台任务">timer/后台等待</span>`);
+  }
   const fullId = stripSid(member.id);
   const sId = shortSid(member.id);
   if (fullId) {
@@ -2393,7 +2573,16 @@ function renderSessionStrip(member, relay) {
     chips.push(`<span class="meta-chip" title="原生实时推送通道">${IC.bolt}${esc(member.delivery.driver + wake)}</span>`);
   }
   chips.push(`<button class="meta-chip btn" type="button" data-copy-text="${escA(member.name)}" title="复制会话名">${IC.copy}复制名称</button>`);
-  el.innerHTML = `${titleLine}${statusHTML}<div class="strip-meta">${chips.join("")}</div>`;
+  if (member.control && member.control.action) {
+    chips.push(`<button class="meta-chip btn ctrl-resume" type="button" data-ctrl-act="resume" data-ctrl-target="${escA(member.name)}" title="清除暂停/停止标记">恢复</button>`);
+  } else {
+    const canCancel = !!(member.capabilities && member.capabilities.cancel);
+    const stopTip = canCancel ? "通过宿主原生 API 立即取消当前回合（失败时自动降级到 hook 边界）" : "在下一 hook 边界执行软停止（当前回合结束后自动清除）";
+    const holdTip = "在下一 hook 边界暂停会话并抑制唤醒，直到手动恢复";
+    chips.push(`<button class="meta-chip btn ctrl-stop" type="button" data-ctrl-act="stop" data-ctrl-target="${escA(member.name)}" title="${escA(stopTip)}">停止本轮</button>`);
+    chips.push(`<button class="meta-chip btn ctrl-hold" type="button" data-ctrl-act="hold" data-ctrl-target="${escA(member.name)}" title="${escA(holdTip)}">暂停</button>`);
+  }
+  el.innerHTML = `${ctrlBanner}${titleLine}${statusHTML}<div class="strip-meta">${chips.join("")}</div>`;
 }
 
 /* ---- feed ---------------------------------------------------------------- */
@@ -3075,6 +3264,7 @@ function populateConfigModal(data) {
   const web = data.web || {};
   const busCfg = data.bus || {};
   const svc = data.service || {};
+  const ctrl = data.control || {};
 
   $("cfgAutoStart").checked = svc.autostart !== false;
   $("cfgWebEnabled").checked = web.enabled !== false;
@@ -3087,6 +3277,8 @@ function populateConfigModal(data) {
   $("cfgIdleTTL").value = busCfg.idle_ttl != null ? String(busCfg.idle_ttl) : "86400";
   $("cfgSubagentIdleTTL").value = busCfg.subagent_idle_ttl != null ? String(busCfg.subagent_idle_ttl) : "1800";
   $("cfgBusyTTL").value = busCfg.busy_ttl != null ? String(busCfg.busy_ttl) : "1200";
+  $("cfgControlAllowPeer").checked = !!ctrl.allow_peer;
+  $("cfgControlMaxDepth").value = ctrl.max_spawn_depth != null ? String(ctrl.max_spawn_depth) : "1";
 
   const pill = $("cfgSvcPill");
   const svcLabel = [svc.backend || "service", svc.installed ? "已注册" : "未注册"].join(" · ");
@@ -3095,7 +3287,7 @@ function populateConfigModal(data) {
   pill.title = [svc.target, svc.detail].filter(Boolean).join("\n");
 
   const entries = Array.isArray(data.entries) ? data.entries : [];
-  for (const key of ["service.autostart", "web.enabled", "web.ui", "web.host", "web.port", "web.token", "bus.idle_ttl", "bus.subagent_idle_ttl", "bus.busy_ttl"]) {
+  for (const key of ["service.autostart", "web.enabled", "web.ui", "web.host", "web.port", "web.token", "bus.idle_ttl", "bus.subagent_idle_ttl", "bus.busy_ttl", "control.allow_peer", "control.max_spawn_depth"]) {
     const badge = $("env-" + key);
     if (!badge) continue;
     const entry = entries.find((e) => e.key === key);
@@ -3143,21 +3335,25 @@ async function saveConfigModal() {
   const idleTTL = Number($("cfgIdleTTL").value);
   const subagentIdleTTL = Number($("cfgSubagentIdleTTL").value);
   const busyTTL = Number($("cfgBusyTTL").value);
+  const maxDepth = Number($("cfgControlMaxDepth").value);
   if (!host) { showCfgBanner("web.host 不能为空", "err", false); return; }
   if (!Number.isInteger(port) || port < 1 || port > 65535) { showCfgBanner("web.port 必须是 1-65535 的整数", "err", false); return; }
   if (!Number.isInteger(idleTTL) || idleTTL < 0) { showCfgBanner("bus.idle_ttl 必须是 >= 0 的整数", "err", false); return; }
   if (!Number.isInteger(subagentIdleTTL) || subagentIdleTTL < 0) { showCfgBanner("bus.subagent_idle_ttl 必须是 >= 0 的整数", "err", false); return; }
   if (!Number.isInteger(busyTTL) || busyTTL <= 0) { showCfgBanner("bus.busy_ttl 必须是 > 0 的整数", "err", false); return; }
+  if (!Number.isInteger(maxDepth) || maxDepth < 0 || maxDepth > 16) { showCfgBanner("control.max_spawn_depth 必须是 0-16 的整数", "err", false); return; }
 
   const updates = {};
   const unsets = [];
   const prevWeb = (cfgSnapshot && cfgSnapshot.web) || {};
   const prevBus = (cfgSnapshot && cfgSnapshot.bus) || {};
   const prevSvc = (cfgSnapshot && cfgSnapshot.service) || {};
+  const prevCtrl = (cfgSnapshot && cfgSnapshot.control) || {};
 
   const nextAutoStart = $("cfgAutoStart").checked;
   const nextWebEnabled = $("cfgWebEnabled").checked;
   const nextWebUI = $("cfgWebUI").checked;
+  const nextAllowPeer = $("cfgControlAllowPeer").checked;
   const newToken = $("cfgWebToken").value.trim();
   const clearToken = $("cfgClearToken").checked;
 
@@ -3169,6 +3365,8 @@ async function saveConfigModal() {
   if (!cfgSnapshot || idleTTL !== Number(prevBus.idle_ttl ?? 86400)) updates["bus.idle_ttl"] = idleTTL;
   if (!cfgSnapshot || subagentIdleTTL !== Number(prevBus.subagent_idle_ttl ?? 1800)) updates["bus.subagent_idle_ttl"] = subagentIdleTTL;
   if (!cfgSnapshot || busyTTL !== Number(prevBus.busy_ttl ?? 1200)) updates["bus.busy_ttl"] = busyTTL;
+  if (!cfgSnapshot || nextAllowPeer !== !!prevCtrl.allow_peer) updates["control.allow_peer"] = nextAllowPeer;
+  if (!cfgSnapshot || maxDepth !== Number(prevCtrl.max_spawn_depth ?? 1)) updates["control.max_spawn_depth"] = maxDepth;
   if (clearToken) unsets.push("web.token");
   else if (newToken) updates["web.token"] = newToken;
 
@@ -3282,10 +3480,166 @@ $("roster").addEventListener("click", (e) => {
 });
 
 $("sessionStrip").addEventListener("click", (e) => {
+  const ctrlBtn = e.target.closest("[data-ctrl-act]");
+  if (ctrlBtn) {
+    runSessionControl(ctrlBtn.dataset.ctrlTarget, ctrlBtn.dataset.ctrlAct);
+    return;
+  }
   const openBtn = e.target.closest("[data-open-session]");
   if (openBtn) { openView(openBtn.dataset.openSession, false); return; }
   const b = e.target.closest("[data-copy-text]");
   if (b) copyText(b.dataset.copyText, null);
+});
+
+// ---- Session control (halt / pause / resume) & host-native spawn ----------
+async function runSessionControl(target, action) {
+  if (!target || !action) return;
+  const from = $("ident").value.trim() || "user-web";
+  const payload = { target, action, from };
+  if (action === "hold" || action === "stop") {
+    const label = action === "hold" ? "暂停 (HOLD)" : "停止本轮 (STOP)";
+    const reason = window.prompt(`${label} ${target} — 可选填写原因（留空直接确认）：`, "");
+    if (reason === null) return;
+    if (reason.trim()) payload.reason = reason.trim();
+  }
+  try {
+    const r = await api("control", { method: "POST", body: JSON.stringify(payload) });
+    if (!r || !r.ok) {
+      setNote("控制操作失败：" + ((r && r.error) || "unknown error"), false);
+      return;
+    }
+    const modeMap = {
+      native_cancel: "已通过原生 API 取消当前回合",
+      "native_cancel+hold": "已原生取消并暂停",
+      hook_boundary: action === "hold" ? "已挂起 HOLD（下一 hook 边界拦截）" : "已下发软停止（下一 hook 边界终止）",
+      armed_idle: action === "hold" ? "已挂起 HOLD（空闲/等待态已静音唤醒）" : "已登记停止（当前空闲）",
+      resumed: "已恢复运行",
+      already_clear: "当前未处于暂停/停止状态",
+    };
+    const desc = modeMap[r.effective_mode] || r.effective_mode || "已生效";
+    setNote(`${r.name || target}：${desc}${r.cancel_error ? "（原生取消降级：" + r.cancel_error + "）" : ""}`, true);
+    await refresh();
+  } catch (e) {
+    if (!e || e.message !== "unauth") setNote("控制操作失败：网络或权限错误", false);
+  }
+}
+
+let spawnSelectedAgent = "antigravity";
+let spawnBusy = false;
+
+function showSpawnBanner(text, kind) {
+  const bar = $("spawnBanner");
+  if (!text) {
+    bar.className = "cfg-banner hidden";
+    $("spawnBannerText").textContent = "";
+    return;
+  }
+  $("spawnBannerText").textContent = text;
+  bar.className = "cfg-banner " + (kind || "ok");
+}
+
+function renderSpawnModalHosts() {
+  const hosts = Array.isArray(state.hosts) ? state.hosts : [];
+  const spawnable = hosts.filter((h) => h.can_spawn);
+  const ready = spawnable.filter((h) => h.available);
+  $("spawnHostSummary").textContent = ready.length ? `${ready.length} 个活宿主就绪` : "暂无就绪宿主";
+  $("spawnHostSummary").className = "svc-pill" + (ready.length ? " ok" : "");
+
+  if (!spawnable.some((h) => h.agent === spawnSelectedAgent && h.available) && ready.length) {
+    spawnSelectedAgent = ready[0].agent;
+  }
+  const grid = $("spawnHostGrid");
+  grid.innerHTML = hosts.map((h) => {
+    const canUse = !!(h.can_spawn && h.available);
+    const sel = canUse && h.agent === spawnSelectedAgent;
+    const caps = [
+      h.can_spawn ? "spawn" : "",
+      h.can_cancel ? "cancel" : "",
+      h.can_wake ? "wake" : "",
+      h.can_soft_stop ? "soft-stop" : "",
+    ].filter(Boolean).join(" · ");
+    return `<button type="button" class="host-card${sel ? " selected" : ""}" data-spawn-agent="${escA(h.agent)}" ${canUse ? "" : "disabled"} title="${escA(h.detail || "")}">
+      <span class="host-card-top"><span>${esc(h.agent)}</span><span class="host-dot${h.available ? " live" : ""}"></span></span>
+      <span class="host-card-sub">${esc(h.can_spawn ? (h.available ? "活宿主就绪" : "宿主未检测到") : "无宿主 Spawn API")}</span>
+      <span class="host-card-sub mono">${esc(caps || "—")}</span>
+    </button>`;
+  }).join("");
+
+  const cur = hosts.find((h) => h.agent === spawnSelectedAgent) || ready[0] || null;
+  $("spawnHostNote").textContent = cur
+    ? `${cur.agent}：${cur.detail || ""}`
+    : "目前支持在已运行的 Antigravity Language Server 或 Kimi 本地 Server 中免认证新开会话；Claude Code / Codex / ZCode 为单会话进程架构。";
+
+  $("spawnProjectRow").classList.toggle("hidden", spawnSelectedAgent !== "antigravity");
+  const projList = $("spawnProjectList");
+  const cwdList = $("spawnCwdList");
+  projList.innerHTML = ((cur && cur.projects) || []).map((p) => `<option value="${escA(p)}">`).join("");
+  const allWs = [...new Set([...((cur && cur.workspaces) || []), ...state.sessions.map((s) => s.cwd).filter(Boolean)])];
+  cwdList.innerHTML = allWs.map((w) => `<option value="${escA(w)}">`).join("");
+  if (!$("spawnCwdInput").value && allWs.length) {
+    const activeSess = view !== "all" ? liveByName.get(view) : null;
+    $("spawnCwdInput").value = (activeSess && activeSess.cwd) || allWs[0] || "";
+  }
+  $("spawnSubmit").disabled = !ready.length || spawnBusy;
+}
+
+function toggleSpawnModal(force) {
+  const bd = $("spawnBackdrop");
+  const show = force !== undefined ? force : bd.classList.contains("hidden");
+  bd.classList.toggle("hidden", !show);
+  $("spawnBtn").setAttribute("aria-expanded", show ? "true" : "false");
+  if (show) {
+    toggleHelp(false);
+    toggleSettings(false);
+    showSpawnBanner("", "ok");
+    renderSpawnModalHosts();
+    $("spawnPromptInput").focus();
+  }
+}
+
+async function submitSpawnModal() {
+  if (spawnBusy) return;
+  const payload = {
+    agent: spawnSelectedAgent,
+    title: $("spawnTitleInput").value.trim(),
+    model: $("spawnModelInput").value.trim(),
+    project_id: $("spawnProjectInput").value.trim(),
+    cwd: $("spawnCwdInput").value.trim(),
+    prompt: $("spawnPromptInput").value.trim(),
+  };
+  spawnBusy = true;
+  $("spawnSubmit").disabled = true;
+  showSpawnBanner("", "ok");
+  try {
+    const r = await api("spawn", { method: "POST", body: JSON.stringify(payload) });
+    if (!r || !r.ok) {
+      showSpawnBanner("创建失败：" + ((r && r.error) || "unknown error"), "err");
+      return;
+    }
+    const sp = r.spawned || {};
+    showSpawnBanner(`已创建 ${sp.agent || payload.agent} 会话 · sid:${sp.native_id || ""}${sp.run_state ? " · " + sp.run_state : ""}（首轮启动后将自动出现在左侧列表）`, "ok");
+    $("spawnPromptInput").value = "";
+    setTimeout(() => refresh(), 1000);
+  } catch (e) {
+    if (!e || e.message !== "unauth") showSpawnBanner("创建失败：网络或权限错误", "err");
+  } finally {
+    spawnBusy = false;
+    $("spawnSubmit").disabled = false;
+  }
+}
+
+$("spawnBtn").addEventListener("click", (e) => { e.stopPropagation(); toggleSpawnModal(); });
+$("spawnClose").addEventListener("click", () => toggleSpawnModal(false));
+$("spawnCancel").addEventListener("click", () => toggleSpawnModal(false));
+$("spawnSubmit").addEventListener("click", () => submitSpawnModal());
+$("spawnBackdrop").addEventListener("click", (e) => {
+  if (e.target === $("spawnBackdrop")) toggleSpawnModal(false);
+});
+$("spawnHostGrid").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-spawn-agent]");
+  if (!btn || btn.disabled) return;
+  spawnSelectedAgent = btn.dataset.spawnAgent;
+  renderSpawnModalHosts();
 });
 
 $("relayOpenCoord").addEventListener("click", () => {
@@ -3414,6 +3768,11 @@ document.addEventListener("keydown", (e) => {
     toggleSettings();
     return;
   }
+  if (e.altKey && (e.key === "n" || e.key === "N")) {
+    e.preventDefault();
+    toggleSpawnModal();
+    return;
+  }
   if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
     e.preventDefault();
     const order = ["all", ...state.sessions.filter((s) => !workingOnly || s.working).map((s) => s.name)];
@@ -3423,6 +3782,7 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (e.key === "Escape") {
+    if (!$("spawnBackdrop").classList.contains("hidden")) { toggleSpawnModal(false); return; }
     if (!$("settingsBackdrop").classList.contains("hidden")) { toggleSettings(false); return; }
     if (!$("helpPopover").classList.contains("hidden")) { toggleHelp(false); return; }
     if (document.body.classList.contains("drawer-open")) { closeDrawer(); return; }

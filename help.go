@@ -341,6 +341,88 @@ agentbus hook — lifecycle hook entrypoint (reads JSON payload on stdin)
 Usage:
   agentbus hook [--async-watch]
 `,
+	"halt": `
+agentbus halt — stop a live session's current turn (native cancel or hook boundary)
+
+Usage:
+  agentbus halt <target> [--reason "..."] [--from NAME] [--json]
+
+Flags:
+  --reason TEXT  note shown to the session / user when halting
+  --from NAME    actor label (human shells default to "user")
+  --json         machine-readable result
+
+Notes:
+  * Attempts native mid-turn cancel when supported (e.g. Kimi local Server API),
+    otherwise enforces a soft-stop at the next hook boundary (Antigravity
+    PreInvocation terminate; Claude/Codex/ZCode PreToolUse deny).
+  * Automatically clears once the turn becomes idle.
+  * Human-only by default (opt in for peers via ` + "`agentbus config control.allow_peer true`" + `).
+  * To stop the local bus daemon itself, use ` + "`agentbus stop`" + `.
+
+Example:
+  agentbus halt bob --reason "switching approach, hold off on edits"
+`,
+	"pause": `
+agentbus pause — hold a live session at its next hook boundary until resumed
+
+Usage:
+  agentbus pause <target> [--reason "..."] [--cancel] [--from NAME] [--json]
+
+Flags:
+  --reason TEXT  note explaining why the session is paused
+  --cancel       also attempt native mid-turn cancel immediately (e.g. Kimi)
+  --from NAME    actor label (human shells default to "user")
+  --json         machine-readable result
+
+Notes:
+  * Unlike halt, a hold persists across turns and suppresses wakeups until
+    explicitly cleared with ` + "`agentbus resume <target>`" + `.
+  * Human-only by default (opt in for peers via ` + "`agentbus config control.allow_peer true`" + `).
+
+Example:
+  agentbus pause bob --reason "waiting for schema review"
+`,
+	"resume": `
+agentbus resume — clear a pause/hold (or pending halt) on a session
+
+Usage:
+  agentbus resume <target> [--message "..."] [--from NAME] [--json]
+
+Flags:
+  --message TEXT  optional direct request sent after resuming to wake the session
+  --from NAME     actor label (human shells default to "user")
+  --json          machine-readable result
+
+Example:
+  agentbus resume bob --message "schema approved, proceed with migration"
+`,
+	"spawn": `
+agentbus spawn — start a new session on a live authenticated host
+
+Usage:
+  agentbus spawn --list [--json]
+  agentbus spawn --agent antigravity|kimi [--cwd DIR] [--project ID] [--model M]
+                 [--title T] [--tag TAG] [--json] ["initial task prompt"]
+
+Flags:
+  --list         list harnesses, live host availability, and control/spawn capabilities
+  --agent NAME   target host harness (antigravity|agy, kimi)
+  --cwd DIR      workspace directory (default: current directory for Kimi)
+  --project ID   Antigravity projectId (defaults to matching live session's project)
+  --model MODEL  model alias or ID (e.g. flash_lite, flash, pro)
+  --title TITLE  optional session title
+  --tag TAG      extra tag for Antigravity (repeatable)
+  --json         machine-readable output
+
+Notes:
+  * Reuses the running host's existing authentication (Antigravity Language
+    Server ConversationService; Kimi local Server API) — no CLI re-login.
+  * Human-only by default (opt in for peers via ` + "`agentbus config control.allow_peer true`" + `).
+
+Example:
+  agentbus spawn --agent antigravity --model flash --title "Test triage" "Run go test ./... and summarize failures"
+`,
 }
 
 // printCommandHelp prints a command's help; commands without dedicated text

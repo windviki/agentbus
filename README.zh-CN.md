@@ -69,12 +69,19 @@ CLI、看板、MCP 和 A2A 都只是同一份状态的客户端。
 - **被动文件冲突提醒与压缩恢复** —— 编辑类工具 hook 仅在另一活跃对端刚改过同一文件时
   注入一行提示（无冲突时零开销）；Claude Code 的 `PreCompact` hook 会在上下文压缩后
   恢复总线身份。
-- **Harness 允许时近实时** —— Claude inbox socket、Kimi `steer`/`prompts`、DSH
-  长轮询 steering 与 Codex 异步 hooks 可在工作中投递，不取消工具。占用机制避免
-  与 hook 重复；逐收件人回执区分 `queued`、`pushing`、`accepted` 与真正回复。
-  消息附发送者 cwd/branch/status，便于按需加载上下文并调整现有计划。
-- **只在值得时唤醒** —— 空闲会话只被 `urgent` 和**定向** `request` 唤醒；chat 和
-  广播留到下一个自然边界。`AGENTBUS_WAKE` 可调策略。
+- **Harness 允许时近实时** —— Claude inbox socket、Kimi `steer`/`prompts`、
+  Antigravity turn 外 `agentapi send-message` 唤醒（含识别 `fullyIdle: false`
+  的等 timer / 后台任务会话）、DSH 长轮询 steering 与 Codex 异步 hooks 可低延迟
+  投递且不取消工具。占用机制避免与 hook 重复；逐收件人回执区分 `queued`、`pushing`、
+  `accepted` 与真正回复。消息附发送者 cwd/branch/status，便于按需加载上下文并调整计划。
+- **轻量会话控制与活宿主新开会话** —— 人类可通过 `agentbus halt|pause|resume`
+  或看板对活会话执行停止/暂停/恢复（Kimi 原生 `:cancel`、Antigravity `PreInvocation`
+  `terminate`、Claude/Codex/ZCode `PreToolUse` `deny`），并可在已认证的活宿主
+  （Antigravity / Kimi）内直接 `agentbus spawn` 新开会话（免 CLI 重新登录；默认仅人类
+  可用，通过 `control.allow_peer` 控制）。
+- **只在值得时唤醒** —— 空闲或等待 timer 的会话只被 `urgent` 和**定向** `request`
+  唤醒；chat 和广播留到下一个自然边界。`AGENTBUS_WAKE` 可调策略（`request` /
+  `urgent` / `all` / `none`）。
 - **空闲零 token** —— 没有消息可投递时 hook 什么都不打印，宿主也就不注入任何内容。
 - **崩溃自愈** —— Linux / Windows 上按 PID 存活与空闲 TTL 回收（也可随时 `agentbus prune`
   清理陈旧空闲会话）；状态原子落盘，daemon 重启后仍在。
@@ -276,6 +283,10 @@ port = 8787
 
 [service]
 autostart = true     # false 关闭各平台登录自启动（未自启动时仍可按需拉起）
+
+[control]
+# allow_peer = false # halt/pause/resume/spawn 默认仅人类可用
+# max_spawn_depth = 1
 ```
 
 | 变量 | 作用 |
@@ -286,8 +297,11 @@ autostart = true     # false 关闭各平台登录自启动（未自启动时仍
 | `AGENTBUS_NAME` | hook 注册时的期望名字 |
 | `AGENTBUS_SESSION_ID` | hook 外的身份覆盖 |
 | `AGENTBUS_PRIMER` | `0` = 不注入会话契约 |
-| `AGENTBUS_WAKE` | `request`（默认）、`urgent` 或 `all` |
+| `AGENTBUS_WAKE` | `request`（默认）、`urgent`、`all` 或 `none`（`never`/`off`） |
 | `AGENTBUS_PUSH` | `0` 禁用原生推送注册，保留 hooks |
+| `AGENTBUS_ALLOW_PEER_CONTROL` | `1` 允许 agent 会话执行 `halt`/`pause`/`resume`/`spawn` |
+| `AGENTBUS_MAX_SPAWN_DEPTH` | 开启 peer 控制时的最大嵌套创建深度（默认 `1`） |
+| `AGENTBUS_AGENTAPI_BIN` | 覆盖 Antigravity `agentapi` 可执行文件路径 |
 | `AGENTBUS_KIMI_URL` / `AGENTBUS_KIMI_TOKEN` | 可选 Kimi Server API loopback 覆盖 |
 | `AGENTBUS_WEB` / `AGENTBUS_WEB_UI` | `0` 关闭整个 HTTP 服务 / 仅禁用 `/` 前端页面托管 |
 | `AGENTBUS_WEB_HOST` / `AGENTBUS_WEB_PORT` / `AGENTBUS_WEB_TOKEN` | HTTP 监听地址、端口与可选 bearer token |
@@ -301,6 +315,7 @@ autostart = true     # false 关闭各平台登录自启动（未自启动时仍
 |---|---|
 | [docs/zh/install.md](docs/zh/install.md) | npm、源码、逐 agent 接线、卸载、排障 |
 | [docs/zh/design.md](docs/zh/design.md) | 目标、token 经济学、架构、身份、可靠性、安全 |
+| [docs/zh/orchestration-and-agy-push.md](docs/zh/orchestration-and-agy-push.md) | Antigravity 等待 timer 原生唤醒与轻量会话控制面设计 |
 | [docs/zh/protocol.md](docs/zh/protocol.md) | CLI、hook JSON、socket op、HTTP/A2A、MCP、环境变量 |
 | [docs/zh/adoption.md](docs/zh/adoption.md) | 会话为什么信任并回应 peer 消息 |
 | [docs/zh/testing.md](docs/zh/testing.md) | 单元 / e2e / 插件 / 互操作测试矩阵 |

@@ -18,12 +18,14 @@ import (
 )
 
 const (
-	DefaultWebHost         = "127.0.0.1"
-	DefaultWebPort         = 8787
-	DefaultIdleTTL         = 24 * 3600
-	DefaultSubagentIdleTTL = 1800
-	DefaultBusyTTL         = 1200
-	DefaultAutoStart       = true
+	DefaultWebHost            = "127.0.0.1"
+	DefaultWebPort            = 8787
+	DefaultIdleTTL            = 24 * 3600
+	DefaultSubagentIdleTTL    = 1800
+	DefaultBusyTTL            = 1200
+	DefaultAutoStart          = true
+	DefaultControlAllowPeer   = false
+	DefaultControlMaxSpawnDep = 1
 )
 
 // WebConfig controls the optional local HTTP dashboard and A2A server.
@@ -56,6 +58,15 @@ type ServiceConfig struct {
 	AutoStart bool `json:"autostart"`
 }
 
+// ControlConfig guards session lifecycle orchestration (halt/pause/resume/spawn).
+type ControlConfig struct {
+	// AllowPeer allows agent sessions (not only human callers) to issue
+	// control and spawn operations. Defaults to false (human-only).
+	AllowPeer bool `json:"allow_peer"`
+	// MaxSpawnDepth bounds nested peer-initiated spawns when AllowPeer is true.
+	MaxSpawnDepth int `json:"max_spawn_depth"`
+}
+
 // Config is the resolved effective runtime configuration.
 type Config struct {
 	Path    string        `json:"path"`
@@ -63,6 +74,7 @@ type Config struct {
 	Web     WebConfig     `json:"web"`
 	Bus     BusConfig     `json:"bus"`
 	Service ServiceConfig `json:"service"`
+	Control ControlConfig `json:"control"`
 }
 
 // InitOptions customizes starter config.toml generation.
@@ -198,6 +210,26 @@ var schema = []keySpec{
 		restartRequired: false,
 		description:     "Enable platform login auto-start service (systemd / launchd / Windows Run)",
 	},
+	{
+		key:             "control.allow_peer",
+		section:         "control",
+		field:           "allow_peer",
+		typ:             "bool",
+		defaultVal:      DefaultControlAllowPeer,
+		envVar:          "AGENTBUS_ALLOW_PEER_CONTROL",
+		restartRequired: false,
+		description:     "Allow agent sessions (in addition to humans) to run halt/pause/resume/spawn",
+	},
+	{
+		key:             "control.max_spawn_depth",
+		section:         "control",
+		field:           "max_spawn_depth",
+		typ:             "int",
+		defaultVal:      DefaultControlMaxSpawnDep,
+		envVar:          "AGENTBUS_MAX_SPAWN_DEPTH",
+		restartRequired: false,
+		description:     "Maximum nesting depth allowed for peer-initiated spawns when control.allow_peer is true",
+	},
 }
 
 var schemaByKey = func() map[string]keySpec {
@@ -260,6 +292,10 @@ func DefaultConfig(home string) Config {
 		},
 		Service: ServiceConfig{
 			AutoStart: DefaultAutoStart,
+		},
+		Control: ControlConfig{
+			AllowPeer:     DefaultControlAllowPeer,
+			MaxSpawnDepth: DefaultControlMaxSpawnDep,
 		},
 	}
 }
@@ -435,6 +471,12 @@ func buildEntry(cfg Config, spec keySpec, inFile, envOverride, revealSecrets boo
 	case "service.autostart":
 		e.Value = cfg.Service.AutoStart
 		e.DisplayValue = strconv.FormatBool(cfg.Service.AutoStart)
+	case "control.allow_peer":
+		e.Value = cfg.Control.AllowPeer
+		e.DisplayValue = strconv.FormatBool(cfg.Control.AllowPeer)
+	case "control.max_spawn_depth":
+		e.Value = cfg.Control.MaxSpawnDepth
+		e.DisplayValue = strconv.Itoa(cfg.Control.MaxSpawnDepth)
 	}
 	return e
 }
@@ -447,7 +489,7 @@ func ValidateValue(key, raw string) (typed any, tomlLiteral string, display stri
 		return nil, "", "", UnknownKeyError(key)
 	}
 	switch canon {
-	case "web.enabled", "web.ui", "service.autostart":
+	case "web.enabled", "web.ui", "service.autostart", "control.allow_peer":
 		b, err := ParseBool(raw)
 		if err != nil {
 			return nil, "", "", fmt.Errorf("%s: %w", canon, err)
@@ -494,6 +536,13 @@ func ValidateValue(key, raw string) (typed any, tomlLiteral string, display stri
 		}
 		s := strconv.FormatInt(n, 10)
 		return n, s, s, nil
+	case "control.max_spawn_depth":
+		n, err := toInt64(strings.TrimSpace(raw))
+		if err != nil || n < 0 || n > 16 {
+			return nil, "", "", fmt.Errorf("%s must be an integer between 0 and 16", canon)
+		}
+		s := strconv.FormatInt(n, 10)
+		return int(n), s, s, nil
 	default:
 		return nil, "", "", UnknownKeyError(key)
 	}
@@ -960,6 +1009,25 @@ func applyTOML(cfg *Config, sections map[string]map[string]any, inFile map[strin
 			mark("service.autostart")
 		}
 	}
+
+	if ctrlSec, ok := sections["control"]; ok {
+		if v, exists := ctrlSec["allow_peer"]; exists {
+			b, err := toBool(v)
+			if err != nil {
+				return fmt.Errorf("control.allow_peer: %w", err)
+			}
+			cfg.Control.AllowPeer = b
+			mark("control.allow_peer")
+		}
+		if v, exists := ctrlSec["max_spawn_depth"]; exists {
+			n, err := toInt64(v)
+			if err != nil || n < 0 || n > 16 {
+				return fmt.Errorf("control.max_spawn_depth must be an integer between 0 and 16")
+			}
+			cfg.Control.MaxSpawnDepth = int(n)
+			mark("control.max_spawn_depth")
+		}
+	}
 	return nil
 }
 
@@ -1026,6 +1094,20 @@ func applyEnv(cfg *Config, fromEnv map[string]bool) error {
 		}
 		cfg.Service.AutoStart = b
 		mark("service.autostart")
+	}
+	if raw := strings.TrimSpace(os.Getenv("AGENTBUS_ALLOW_PEER_CONTROL")); raw != "" {
+		b, err := ParseBool(raw)
+		if err != nil {
+			return fmt.Errorf("AGENTBUS_ALLOW_PEER_CONTROL: %w", err)
+		}
+		cfg.Control.AllowPeer = b
+		mark("control.allow_peer")
+	}
+	if raw := strings.TrimSpace(os.Getenv("AGENTBUS_MAX_SPAWN_DEPTH")); raw != "" {
+		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n >= 0 && n <= 16 {
+			cfg.Control.MaxSpawnDepth = int(n)
+			mark("control.max_spawn_depth")
+		}
 	}
 	return nil
 }
@@ -1094,7 +1176,12 @@ port = %d
 # When disabled, passive hooks stay quiet until an agent starts the daemon via 'agentbus serve --detach'
 # or runs an explicit agentbus command.
 autostart = %t
-`, opts.WebEnabled, opts.WebUI, formatTOMLString(host), port, DefaultIdleTTL, DefaultSubagentIdleTTL, DefaultBusyTTL, opts.AutoStart)
+
+[control]
+# By default only human callers (Web Dashboard or a non-agent shell) may halt/pause/resume/spawn sessions.
+# allow_peer = %t
+# max_spawn_depth = %d
+`, opts.WebEnabled, opts.WebUI, formatTOMLString(host), port, DefaultIdleTTL, DefaultSubagentIdleTTL, DefaultBusyTTL, opts.AutoStart, DefaultControlAllowPeer, DefaultControlMaxSpawnDep)
 }
 
 // WriteDefault creates a starter config.toml at targetPath (or the default

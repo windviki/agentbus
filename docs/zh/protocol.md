@@ -36,6 +36,11 @@ agentbus ask [<name>|--to <name>] "<question>" [--wait 60] # 默认 60（AGENTBU
                                         # 只接受晚于请求的回复；--wait 0 = 入队后立即返回
 agentbus reply "<msg>" [--to <name>]   # 无可答时说明发送者是否已离开或指向自己
 agentbus notify [--global] [--to <target>] <name|all> "<info>"
+agentbus halt <target> [--reason "..."] [--json]
+agentbus pause <target> [--reason "..."] [--cancel] [--json]
+agentbus resume <target> [--message "..."] [--json]
+agentbus spawn --list [--json]
+agentbus spawn --agent antigravity|kimi [--cwd DIR] [--project ID] [--model M] [--title T] ["prompt"]
 agentbus inbox [--wait 60] [--peek] [--json]  # 为空时显示最后一条已投递消息
 agentbus <command> --help               # 查看单个子命令的用法、flag 与示例（或 agentbus help <command>）
 agentbus prune [--idle N]               # 清理陈旧空闲会话
@@ -110,14 +115,17 @@ wake_policy, active_only, claim, driver, error, msg_id, n`。
 | `who` / `status` | — | 全部存活会话，含推导的 `working` 与可选原生 `delivery` |
 | `leave` | `id` | 离开并进入墓碑 |
 | `log` | `n` | 最近环形日志，新的在前 |
+| `control` | `to, action (stop\|hold\|resume), reason?, cancel?, body?` | 默认仅人类可用（`control.allow_peer`）；原生取消或 hook 边界软停止/暂停 |
+| `hosts` | — | 当前活宿主与控制/新开会话能力列表 |
+| `spawn` | `agent, cwd?, project_id?, model?, title?, tags?, prompt?` | 在活着的 Antigravity LS 或 Kimi Server 上免认证新开会话（默认仅人类） |
 | `shutdown` | — | 停止 daemon |
 
 回执状态为 `queued`、`pushing`、`accepted`。`accepted` 仅表示 hook 或 Harness
 API 接受批次，不表示模型已处理。占用不持久化；恢复后 pushing 回执改回 queued。
 
-wire 中的 `delivery` 为 `{driver, address?, native_id?, wake?, token?}`。token 只允许
+wire 中的 `delivery` 为 `{driver, address?, native_id?, wake?, project_id?, bin?, token?}`。token 只允许
 出现在这个请求里；session 对象、`/api/state` 与 `state.json` 均不序列化它。
-`wake` 为 `request`（默认）、`urgent` 或 `all`。
+`wake` 为 `request`（默认）、`urgent`、`all` 或 `none`。
 
 活动推导：显式 working 可信 2 小时，idle 即空闲；未上报的会话只在最近 10 分钟
 出现过时算 working。
@@ -167,6 +175,15 @@ daemon 从 `$KIMI_CODE_HOME/server/instances` 发现存活 loopback 实例（桌
 的幂等 `POST …/prompts`。可用 `AGENTBUS_KIMI_URL` / `AGENTBUS_KIMI_TOKEN` 覆盖，
 经 hook 传递；URL 必须是 loopback HTTP。没有存活 server 时降级普通 hooks。
 
+### Antigravity（`agy`）
+
+hooks 与会话级 CLI 调用上报 `ANTIGRAVITY_LS_ADDRESS`、仅走内存的
+`ANTIGRAVITY_CSRF_TOKEN`、`ANTIGRAVITY_PROJECT_ID` 与 `agentapi` 路径提示。活动
+turn 继续直接走同步 `PreInvocation`；turn 外会话（空闲或 `Stop` 带 `fullyIdle: false`
+的 `waiting` 态）仅对定向 `request`/`urgent` 通过 `agentapi send-message` 唤醒
+（绝不传 `--as-user`，剥离代理变量，带防 timer 误判提示）。活宿主 `spawn` 调用
+loopback `ConversationService/CreateConversation`。
+
 ### DSH / Codex / ZCode
 
 DSH 使用插件长轮询 + `agent.steer`。Codex 使用异步 hooks，不再向活动 thread 另挂
@@ -181,9 +198,11 @@ DSH 使用插件长轮询 + `agent.steer`。Codex 使用异步 hooks，不再向
 | 入口 | 说明 |
 |---|---|
 | `GET /` | 内嵌看板 |
-| `GET /api/state` | `{ok, version, uptime, now, web_identity, sessions[], messages[], unread, receipts}` |
+| `GET /api/state` | `{ok, version, uptime, now, web_identity, sessions[], messages[], unread, receipts, hosts[]}` |
 | `POST /api/send` | `{to, body, kind, from, replyTo?}` → `{ok, messageId, recipients, dup}` |
 | `POST /api/delete` | 删除未读 pending 副本；已接收历史返回 409 |
+| `POST /api/control` | `{target, action (stop\|hold\|resume), reason?, cancel?, message?}` → 控制会话停止/暂停/恢复 |
+| `POST /api/spawn` | `{agent, cwd?, project_id?, model?, title?, prompt?}` → 在活宿主内新开会话 |
 | `GET /api/config` | 返回当前生效配置、各字段来源及平台自启动服务状态（Token 不回显） |
 | `POST /api/config` | `{updates?: {key: val}, unsets?: [key]}` — 原子写入 `config.toml` 并联动同步自启动服务 |
 | `GET /.well-known/agent-card.json` | 根 Agent Card |
@@ -228,8 +247,11 @@ Toolhelp/Win32、其他 Unix 平台 `ps`）；同一 agent 进程的工具调用
 | `AGENTBUS_SESSION_ID` | 探测 | 身份覆盖 |
 | `AGENTBUS_ASK_WAIT` | `60` | `agentbus ask` 默认等待回复的秒数 |
 | `AGENTBUS_PRIMER` | 开 | `0` 不注入会话契约 |
-| `AGENTBUS_WAKE` | `request` | `urgent` 仅 urgent；`all` 任意消息可唤醒 |
+| `AGENTBUS_WAKE` | `request` | `urgent` 仅 urgent；`all` 任意消息可唤醒；`none`（`never`/`off`）静音空闲/等待唤醒 |
 | `AGENTBUS_PUSH` | 开 | `0` 禁用原生推送注册，保留 hooks |
+| `AGENTBUS_ALLOW_PEER_CONTROL` | `false` | 允许 agent 会话（不仅人类）调用 `halt`/`pause`/`resume`/`spawn` |
+| `AGENTBUS_MAX_SPAWN_DEPTH` | `1` | 开启 peer 控制时的最大嵌套创建深度 |
+| `AGENTBUS_AGENTAPI_BIN` | 自动 | 覆盖 Antigravity `agentapi` 可执行文件路径 |
 | `AGENTBUS_KIMI_URL` | 发现 | Kimi Server API loopback base URL |
 | `AGENTBUS_KIMI_TOKEN` | 发现 | Kimi API token 覆盖（仅 wire） |
 | `KIMI_CODE_HOME` | `~/.kimi-code` | Kimi 配置、实例/token 发现根目录 |

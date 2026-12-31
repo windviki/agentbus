@@ -53,11 +53,39 @@ type WorkContext struct {
 }
 
 type Delivery struct {
-	Driver   string `json:"driver"`
-	Address  string `json:"address,omitempty"`
-	NativeID string `json:"native_id,omitempty"`
-	Wake     string `json:"wake,omitempty"`
-	Token    string `json:"-"`
+	Driver    string `json:"driver"`
+	Address   string `json:"address,omitempty"`
+	NativeID  string `json:"native_id,omitempty"`
+	Wake      string `json:"wake,omitempty"`
+	ProjectID string `json:"project_id,omitempty"`
+	Bin       string `json:"bin,omitempty"`
+	Token     string `json:"-"`
+}
+
+// Control actions that pause or stop a live session at its next boundary (or
+// via a native cancel API when supported).
+const (
+	ControlNone = ""
+	ControlHold = "hold" // stay paused at hook boundaries until explicitly resumed
+	ControlStop = "stop" // stop the current turn; auto-clears once the session becomes idle
+)
+
+// SessionControl records an active halt/pause directive on a session.
+type SessionControl struct {
+	Action    string `json:"action"`
+	Reason    string `json:"reason,omitempty"`
+	SetBy     string `json:"set_by,omitempty"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
+// Capabilities describes what live delivery and control primitives a session's
+// harness currently supports. Derived on read; never persisted.
+type Capabilities struct {
+	Push     bool `json:"push,omitempty"`
+	Wake     bool `json:"wake,omitempty"`
+	Cancel   bool `json:"cancel,omitempty"`
+	SoftStop bool `json:"soft_stop,omitempty"`
+	Spawn    bool `json:"spawn,omitempty"`
 }
 
 type Receipt struct {
@@ -141,7 +169,9 @@ func WakesIdle(msgs []Msg, name string) bool {
 }
 
 func WakesIdlePolicy(msgs []Msg, name, policy string) bool {
-	switch policy {
+	switch strings.ToLower(strings.TrimSpace(policy)) {
+	case "none", "never", "off":
+		return false
 	case "all":
 		return len(msgs) > 0
 	case "urgent":
@@ -232,11 +262,17 @@ type Session struct {
 	// assertions of the same state, so it means "since").
 	State   string `json:"state,omitempty"`
 	StateAt int64  `json:"state_at,omitempty"`
-	// Working is derived on read (Who): true while the session is inside a
-	// turn. It is never persisted.
-	Working   bool  `json:"working,omitempty"`
-	CreatedAt int64 `json:"created_at"`
-	LastSeen  int64 `json:"last_seen"`
+	// Waiting is true when the session is out of turn (StateIdle) but still
+	// waiting on a timer or background task (e.g. Antigravity Stop with
+	// fullyIdle=false). Cleared automatically when a turn resumes.
+	Waiting bool `json:"waiting,omitempty"`
+	// Control holds an active hold/stop directive set by a human (or opted-in peer).
+	Control *SessionControl `json:"control,omitempty"`
+	// Working and Capabilities are derived on read (Who) and never persisted.
+	Working      bool          `json:"working,omitempty"`
+	Capabilities *Capabilities `json:"capabilities,omitempty"`
+	CreatedAt    int64         `json:"created_at"`
+	LastSeen     int64         `json:"last_seen"`
 }
 
 // FileOverlap describes another active session that recently touched the same
@@ -415,6 +451,14 @@ func cloneSession(s *Session) *Session {
 		d := *s.Delivery
 		cp.Delivery = &d
 	}
+	if s.Control != nil {
+		c := *s.Control
+		cp.Control = &c
+	}
+	if s.Capabilities != nil {
+		capCopy := *s.Capabilities
+		cp.Capabilities = &capCopy
+	}
 	if len(s.Aliases) > 0 {
 		cp.Aliases = append([]string(nil), s.Aliases...)
 	} else {
@@ -581,8 +625,49 @@ func (b *Bus) SetDelivery(id string, d Delivery) error {
 		return fmt.Errorf("%w: %s", ErrUnknownSession, id)
 	}
 	cp := d
+	if prev := s.Delivery; prev != nil && prev.Driver == cp.Driver {
+		if cp.Address == "" {
+			cp.Address = prev.Address
+		}
+		if cp.NativeID == "" {
+			cp.NativeID = prev.NativeID
+		}
+		if cp.ProjectID == "" {
+			cp.ProjectID = prev.ProjectID
+		}
+		if cp.Bin == "" {
+			cp.Bin = prev.Bin
+		}
+		if cp.Token == "" && (cp.Address == prev.Address || cp.Address == "") {
+			cp.Token = prev.Token
+		}
+	}
 	s.Delivery = &cp
 	return nil
+}
+
+// LiveSessionsWithDelivery returns cloned copies of all live sessions including
+// their in-memory Delivery credentials for daemon-internal dispatch/spawn.
+// Tokens carry json:"-" and are never serialized to state.json or API responses.
+func (b *Bus) LiveSessionsWithDelivery() []Session {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.reapLocked(false)
+	now := b.now()
+	out := make([]Session, 0, len(b.sess))
+	for _, s := range b.sess {
+		cp := *cloneSession(s)
+		cp.Working = b.workingLocked(s, now)
+		cp.Capabilities = CapabilitiesFor(cp)
+		out = append(out, cp)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].LastSeen != out[j].LastSeen {
+			return out[i].LastSeen > out[j].LastSeen
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
 }
 
 // NameOf resolves a session id to its display name.
@@ -602,6 +687,13 @@ func (b *Bus) NameOf(id string) (string, bool) {
 // presence, so StateAt keeps meaning "when this state began" even when an
 // idle poller re-asserts idle every few seconds.
 func (b *Bus) SetState(id, state string) (*Session, error) {
+	return b.SetStateWithWaiting(id, state, false)
+}
+
+// SetStateWithWaiting is SetState plus an optional waiting flag indicating the
+// session left its turn with background tasks or timers still pending (such as
+// Antigravity's Stop hook with fullyIdle=false).
+func (b *Bus) SetStateWithWaiting(id, state string, waiting bool) (*Session, error) {
 	state = strings.ToLower(strings.TrimSpace(state))
 	if state != StateWorking && state != StateIdle {
 		return nil, fmt.Errorf("%w: state must be %q or %q", ErrBadInput, StateWorking, StateIdle)
@@ -619,13 +711,197 @@ func (b *Bus) SetState(id, state string) (*Session, error) {
 	if changed {
 		s.State, s.StateAt = state, now
 	}
+	nextWaiting := state == StateIdle && waiting
+	if s.Waiting != nextWaiting {
+		s.Waiting = nextWaiting
+		changed = true
+	}
 	if state == StateIdle {
 		b.clearTouchesLocked(s.ID)
+		// A one-shot turn stop completes once the session enters idle; a hold
+		// stays armed across turns until explicitly resumed.
+		if s.Control != nil && s.Control.Action == ControlStop {
+			s.Control = nil
+			changed = true
+		}
 	}
 	if changed {
 		b.notifyLocked()
 	}
-	return cloneSession(s), nil
+	cp := cloneSession(s)
+	cp.Working = b.workingLocked(s, now)
+	cp.Capabilities = CapabilitiesFor(*cp)
+	return cp, nil
+}
+
+// CapabilitiesFor derives the runtime delivery and control capabilities for a
+// session from its harness and active delivery metadata.
+func CapabilitiesFor(s Session) *Capabilities {
+	agent := strings.ToLower(strings.TrimSpace(s.Agent))
+	cap := &Capabilities{}
+	switch agent {
+	case "antigravity", "agy", "claude-code", "claude", "codex", "zcode", "dsh", "kimi", "kimi-code", "kimi_code_cli":
+		cap.SoftStop = true
+	}
+	switch agent {
+	case "dsh":
+		cap.Push = true
+		cap.Wake = true
+	case "codex":
+		cap.Push = true
+	}
+	if s.Delivery != nil {
+		switch s.Delivery.Driver {
+		case "claude":
+			if s.Delivery.Address != "" && s.Delivery.NativeID != "" && s.Delivery.Token != "" {
+				cap.Push = true
+				cap.Wake = true
+			}
+		case "kimi":
+			if s.Delivery.NativeID != "" {
+				cap.Push = true
+				cap.Wake = true
+				cap.Cancel = true
+				cap.Spawn = true
+			}
+		case "antigravity":
+			if s.Delivery.Address != "" && s.Delivery.NativeID != "" && s.Delivery.Token != "" {
+				cap.Wake = true
+			}
+			if s.Delivery.Address != "" && s.Delivery.Token != "" {
+				cap.Spawn = true
+			}
+		}
+	}
+	return cap
+}
+
+// NormalizeControlAction maps user-facing aliases (halt/interrupt/stop,
+// pause/hold) to canonical ControlStop / ControlHold values.
+func NormalizeControlAction(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "stop", "halt", "interrupt":
+		return ControlStop, true
+	case "hold", "pause":
+		return ControlHold, true
+	default:
+		return "", false
+	}
+}
+
+// SetControl arms a stop or hold directive on the resolved target session.
+func (b *Bus) SetControl(target, action, reason, setBy string) (*Session, error) {
+	canon, ok := NormalizeControlAction(action)
+	if !ok {
+		return nil, fmt.Errorf("%w: control action must be stop|halt|hold|pause", ErrBadInput)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.reapLocked(false)
+	res, err := b.resolveTargetLocked(target)
+	if err != nil {
+		return nil, err
+	}
+	if res.Relayed {
+		return nil, fmt.Errorf("%w: cannot control unregistered delegate %q directly; target coordinator %q instead", ErrBadInput, target, res.Session.Name)
+	}
+	s := b.sess[res.Session.ID]
+	if s == nil {
+		return nil, fmt.Errorf("%w: %s", ErrUnknownSession, target)
+	}
+	now := b.now()
+	who := NormName(setBy)
+	if who == "" {
+		who = "user"
+	}
+	s.Control = &SessionControl{
+		Action:    canon,
+		Reason:    Trunc(strings.TrimSpace(reason), MaxStatus),
+		SetBy:     who,
+		UpdatedAt: now,
+	}
+	b.notifyLocked()
+	cp := cloneSession(s)
+	cp.Working = b.workingLocked(s, now)
+	cp.Capabilities = CapabilitiesFor(*cp)
+	return cp, nil
+}
+
+// ClearControl clears any active hold/stop directive on the resolved target
+// session and returns the updated session alongside the previous control state.
+func (b *Bus) ClearControl(target string) (*Session, *SessionControl, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.reapLocked(false)
+	res, err := b.resolveTargetLocked(target)
+	if err != nil {
+		return nil, nil, err
+	}
+	if res.Relayed {
+		return nil, nil, fmt.Errorf("%w: cannot control unregistered delegate %q directly; target coordinator %q instead", ErrBadInput, target, res.Session.Name)
+	}
+	s := b.sess[res.Session.ID]
+	if s == nil {
+		return nil, nil, fmt.Errorf("%w: %s", ErrUnknownSession, target)
+	}
+	var prev *SessionControl
+	if s.Control != nil {
+		c := *s.Control
+		prev = &c
+		s.Control = nil
+		b.notifyLocked()
+	}
+	now := b.now()
+	cp := cloneSession(s)
+	cp.Working = b.workingLocked(s, now)
+	cp.Capabilities = CapabilitiesFor(*cp)
+	return cp, prev, nil
+}
+
+// ClearControlByID clears a session's control directive if onlyAction is empty
+// or matches the active action (used after native cancel completes).
+func (b *Bus) ClearControlByID(id, onlyAction string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.sess[id]
+	if s == nil || s.Control == nil {
+		return false
+	}
+	if onlyAction != "" && s.Control.Action != onlyAction {
+		return false
+	}
+	s.Control = nil
+	b.notifyLocked()
+	return true
+}
+
+// ControlOf returns a copy of the session's active control directive, or nil.
+func (b *Bus) ControlOf(id string) *SessionControl {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.sess[id]
+	if s == nil || s.Control == nil {
+		return nil
+	}
+	c := *s.Control
+	return &c
+}
+
+// SessionByID returns a snapshot copy of one live session (including in-memory
+// delivery credentials for daemon-internal dispatch).
+func (b *Bus) SessionByID(id string) (*Session, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.reapLocked(false)
+	s := b.sess[id]
+	if s == nil {
+		return nil, false
+	}
+	now := b.now()
+	cp := cloneSession(s)
+	cp.Working = b.workingLocked(s, now)
+	cp.Capabilities = CapabilitiesFor(*cp)
+	return cp, true
 }
 
 // workingLocked derives "is this session inside a turn right now".
@@ -920,7 +1196,7 @@ func (b *Bus) PollWithContext(ctx context.Context, id string, opt PollOptions) (
 			return nil, name, nil
 		}
 		q := b.unclaimedLocked(name, now)
-		if len(q) > 0 && (!opt.WakeOnly || WakesIdlePolicy(q, name, opt.WakePolicy)) {
+		if len(q) > 0 && (!opt.WakeOnly || (s.Control == nil && WakesIdlePolicy(q, name, opt.WakePolicy))) {
 			if err := ctx.Err(); err != nil {
 				b.mu.Unlock()
 				return nil, name, err
@@ -1193,6 +1469,7 @@ func (b *Bus) Who() []Session {
 	for _, s := range b.sess {
 		cp := *cloneSession(s)
 		cp.Working = b.workingLocked(s, now)
+		cp.Capabilities = CapabilitiesFor(cp)
 		out = append(out, cp)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -2869,6 +3146,7 @@ func (b *Bus) Snapshot() *State {
 	for _, s := range b.sess {
 		cp := cloneSession(s)
 		cp.Working = false // derived on read, never persisted
+		cp.Capabilities = nil
 		st.Sessions = append(st.Sessions, cp)
 	}
 	for n, q := range b.inbox {

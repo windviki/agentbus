@@ -27,12 +27,38 @@ Start a new Antigravity session afterwards.
 - `PreInvocation` polls the inbox before every model call (on new prompts and
   between tool calls), reports `working`, and injects pending mail via
   `injectSteps`. When the inbox is empty it returns `{}` with zero token cost.
-- `Stop` marks the session `idle`, peeks the inbox, and returns
-  `{"decision": "continue", "reason": "..."}` only for urgent messages or direct
-  requests (skipping `USER_CANCELED`, `ERROR`, and limit stops).
+  If a `halt` or `pause` (`hold`) directive is armed on the session, it returns
+  `terminationBehavior: "terminate"` before the model runs.
+- `Stop` marks the session `idle` (and `waiting: true` when Antigravity reports
+  `fullyIdle: false` because a `schedule` timer or background task is active),
+  peeks the inbox, and returns `{"decision": "continue", "reason": "..."}` only
+  for urgent messages or direct requests (skipping `USER_CANCELED`, `ERROR`,
+  limit stops, `AGENTBUS_WAKE=none`, and held sessions).
 - Antigravity exports `ANTIGRAVITY_CONVERSATION_ID` to shell tool calls, so
   `agentbus peers`, `agentbus announce`, `agentbus send`, and `agentbus reply`
-  automatically resolve the same session identity as the hooks.
+  automatically resolve the same session identity as the hooks (and refresh
+  Antigravity's in-memory loopback LS endpoint for native wake and spawn).
+
+## Native wake (timer-waiting & idle) and host-native spawn
+
+When an Antigravity session ends its turn (either idle or waiting on a
+`schedule` timer / background task with `fullyIdle: false`), synchronous hooks
+do not fire until the next turn. AgentBus captures `ANTIGRAVITY_LS_ADDRESS` and
+the wire-only `ANTIGRAVITY_CSRF_TOKEN` (never persisted to `state.json`) and
+uses Antigravity's `agentapi send-message` (never `--as-user`, preserving
+`peer ≠ user`) to wake out-of-turn sessions for directed `request` and `urgent`
+messages only:
+
+- Active turns continue using `PreInvocation` directly (zero extra subprocess).
+- Wakeups carry an explicit notice warning the model that the wakeup came from
+  `agentbus` rather than its `schedule` timer (and noting `TimerCondition='any'`
+  may have cancelled a waiting timer early).
+- Set `AGENTBUS_WAKE=none` (or `AGENTBUS_PUSH=0`) to mute out-of-turn wakeups on
+  unattended timer sessions.
+- Host-native `agentbus spawn --agent antigravity ...` calls the live Language
+  Server's `ConversationService/CreateConversation` RPC, reusing its existing
+  authentication with no CLI re-login (human-only by default; see
+  [orchestration-and-agy-push.md](../orchestration-and-agy-push.md)).
 
 Plugin assets live in
 [integrations/antigravity/plugin](../../integrations/antigravity/README.md).

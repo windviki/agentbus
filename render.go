@@ -248,19 +248,31 @@ func rosterLine(s bus.Session) string {
 	return strings.Join(parts, " · ")
 }
 
-// sessionActivity renders the working/idle state plus how long it has held
-// that state ("working 3m", "idle 12h"). LastSeen alone is a heartbeat: an
-// idle dsh session refreshes it every 5s and would look busy forever.
+// sessionActivity renders the working/waiting/idle state plus how long it has
+// held that state ("working 3m", "waiting 2m", "idle 12h") and any active
+// control hold/stop badge.
 func sessionActivity(s bus.Session) string {
 	label := bus.StateIdle
-	if s.Working {
+	switch {
+	case s.Working:
 		label = bus.StateWorking
+	case s.Waiting:
+		label = "waiting"
 	}
 	since := s.StateAt
 	if since == 0 {
 		since = s.LastSeen
 	}
-	return label + " " + ago(since)
+	out := label + " " + ago(since)
+	if s.Control != nil {
+		switch s.Control.Action {
+		case bus.ControlHold:
+			out += " [HOLD]"
+		case bus.ControlStop:
+			out += " [STOP]"
+		}
+	}
+	return out
 }
 
 // incomingText renders newly delivered messages (compact — this text becomes
@@ -620,4 +632,82 @@ func agyStopContinueJSON(reason string) string {
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(map[string]string{"decision": "continue", "reason": reason})
 	return b.String()
+}
+
+// agyTerminateJSON halts an Antigravity PreInvocation / PostInvocation turn
+// cleanly before the next model call, showing the stop/hold notice to both
+// user and trajectory.
+func agyTerminateJSON(reason string) string {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(map[string]any{
+		"injectSteps": []any{
+			map[string]any{
+				"errorMessage": map[string]any{
+					"userMessage": reason,
+				},
+			},
+			map[string]any{
+				"systemMessage": map[string]any{
+					"systemMessage": reason,
+				},
+			},
+		},
+		"terminationBehavior": "terminate",
+	})
+	return b.String()
+}
+
+// hookDenyToolJSON blocks a PreToolUse / BeforeTool call in Claude Code,
+// Codex, or ZCode when a session halt/hold directive is armed.
+func hookDenyToolJSON(event, reason string) string {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(map[string]any{
+		"hookSpecificOutput": map[string]any{
+			"hookEventName":            event,
+			"permissionDecision":       "deny",
+			"permissionDecisionReason": reason,
+		},
+	})
+	return b.String()
+}
+
+// agyDenyToolJSON blocks an Antigravity PreToolUse step when a session
+// halt/hold directive is armed (Antigravity uses top-level decision/reason).
+func agyDenyToolJSON(reason string) string {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(map[string]string{
+		"decision": "deny",
+		"reason":   reason,
+	})
+	return b.String()
+}
+
+// controlNotice formats a concise directive notice injected at hook boundaries.
+func controlNotice(ctrl *bus.SessionControl) string {
+	if ctrl == nil {
+		return ""
+	}
+	who := ctrl.SetBy
+	if who == "" {
+		who = "user"
+	}
+	reason := strings.TrimSpace(ctrl.Reason)
+	suffix := ""
+	if reason != "" {
+		suffix = ": " + reason
+	}
+	switch ctrl.Action {
+	case bus.ControlHold:
+		return fmt.Sprintf("[agentbus] PAUSED (HOLD) by %s%s — stop executing tools and wait until resumed via `agentbus resume` or the dashboard.", who, suffix)
+	case bus.ControlStop:
+		return fmt.Sprintf("[agentbus] STOP requested by %s%s — halt the current turn now and await further instructions.", who, suffix)
+	default:
+		return ""
+	}
 }

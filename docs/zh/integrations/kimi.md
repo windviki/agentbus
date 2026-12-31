@@ -31,7 +31,11 @@ daemon 从 `$KIMI_CODE_HOME/server/instances` 发现运行实例（桌面优先�
 - 工作中：`POST /api/v1/sessions/<session_id>/steer` 注入当前 turn，不取消工具；
 - 空闲且为定向 request/urgent：`POST …/prompts` 使用稳定 AgentBus `prompt_id`
   开启 turn，重试幂等；
-- 空闲普通消息：保留到自然边界。
+- 空闲普通消息：保留到自然边界；
+- 原生取消与活宿主新开会话：`agentbus halt <kimi-session>` 在活跃 turn 上调用
+  `POST /api/v1/sessions/<session_id>:cancel`；`agentbus spawn --agent kimi ...`
+  调用 `POST /api/v1/sessions`（带初始 prompt 时再调 `/prompts`），直接复用活
+  server 的鉴权。
 
 没有兼容 server 可达时降级 prompt/Stop hooks。AgentBus 不会隐式再启动一个 Kimi
 server。需要显式选择已有 loopback server 时：

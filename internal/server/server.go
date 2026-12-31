@@ -119,6 +119,7 @@ func isPseudoVersion(v string) bool {
 
 type Server struct {
 	home          string
+	configPath    string
 	b             *bus.Bus
 	started       time.Time
 	statePath     string
@@ -192,7 +193,7 @@ func RunWithOptions(home string, opt RunOptions) error {
 	if client.Alive(home) {
 		return fmt.Errorf("agentbus daemon already running (%s)", client.SocketPath(home))
 	}
-	s := &Server{home: home, started: time.Now(), statePath: filepath.Join(home, "state.json"), retryAt: map[string]time.Time{}}
+	s := &Server{home: home, configPath: opt.ConfigPath, started: time.Now(), statePath: filepath.Join(home, "state.json"), retryAt: map[string]time.Time{}}
 	busOpts := bus.DefaultOptions()
 	busOpts.IdleTTLSeconds = cfg.Bus.IdleTTLSeconds
 	busOpts.SubagentIdleTTLSeconds = cfg.Bus.SubagentIdleTTLSeconds
@@ -216,6 +217,15 @@ func RunWithOptions(home string, opt RunOptions) error {
 	webOpts := web.OptionsFromConfig(cfg.Web)
 	webOpts.Home = home
 	webOpts.ConfigPath = opt.ConfigPath
+	webOpts.ControlFn = func(ctx context.Context, req proto.Request) proto.Response {
+		return s.handleControl(ctx, &req)
+	}
+	webOpts.SpawnFn = func(ctx context.Context, req proto.Request) proto.Response {
+		return s.handleSpawn(ctx, &req)
+	}
+	webOpts.HostsFn = func(ctx context.Context) []proto.HostCapability {
+		return s.discoverHosts(ctx)
+	}
 	s.webAddr, webClose = web.StartWithOptions(s.b, Version, s.started, webOpts, func() {
 		s.save()
 		s.triggerFlush()
@@ -413,15 +423,19 @@ func (s *Server) dispatchCtx(ctx context.Context, r *proto.Request, deferCommit 
 		// A hook may report the turn state with the same round-trip; a
 		// SessionStart registers the session as idle until its first prompt.
 		if r.State != "" {
-			if _, err := s.b.SetState(r.ID, r.State); err != nil {
+			if _, err := s.b.SetStateWithWaiting(r.ID, r.State, r.Waiting); err != nil {
 				return errResp(err), false, nil
 			}
 		}
 		resp.Name, resp.RenamedFrom, resp.Agent = sess.Name, renamed, sess.Agent
+		resp.Control = s.b.ControlOf(r.ID)
 		resp.Sessions = others(s.b.Who(), sess.Name)
 		s.save()
 		s.triggerFlush()
 	case "announce":
+		if r.ID != "" && r.Delivery != nil {
+			_ = s.b.SetDelivery(r.ID, r.Delivery.Bus())
+		}
 		sess, err := s.b.Announce(r.ID, r.Status)
 		if err != nil {
 			return errResp(err), false, nil
@@ -431,6 +445,9 @@ func (s *Server) dispatchCtx(ctx context.Context, r *proto.Request, deferCommit 
 	case "send":
 		from := r.From
 		if r.ID != "" {
+			if r.Delivery != nil {
+				_ = s.b.SetDelivery(r.ID, r.Delivery.Bus())
+			}
 			name, ok := s.b.NameOf(r.ID)
 			if !ok {
 				return errResp(fmt.Errorf("%w: %s", bus.ErrUnknownSession, r.ID)), false, nil
@@ -460,6 +477,9 @@ func (s *Server) dispatchCtx(ctx context.Context, r *proto.Request, deferCommit 
 		// is not double-delivered by hooks).
 		if r.ID == "" {
 			return errResp(fmt.Errorf("ask requires a session identity")), false, nil
+		}
+		if r.Delivery != nil {
+			_ = s.b.SetDelivery(r.ID, r.Delivery.Bus())
 		}
 		name, ok := s.b.NameOf(r.ID)
 		if !ok {
@@ -496,6 +516,9 @@ func (s *Server) dispatchCtx(ctx context.Context, r *proto.Request, deferCommit 
 		if r.ID == "" {
 			return errResp(fmt.Errorf("reply requires a session identity")), false, nil
 		}
+		if r.Delivery != nil {
+			_ = s.b.SetDelivery(r.ID, r.Delivery.Bus())
+		}
 		name, ok := s.b.NameOf(r.ID)
 		if !ok {
 			return errResp(fmt.Errorf("%w: %s", bus.ErrUnknownSession, r.ID)), false, nil
@@ -530,10 +553,11 @@ func (s *Server) dispatchCtx(ctx context.Context, r *proto.Request, deferCommit 
 		// "idle", the prompt/tool hooks say "working"), so presence and
 		// activity stay one round-trip.
 		if r.State != "" {
-			if _, err := s.b.SetState(r.ID, r.State); err != nil {
+			if _, err := s.b.SetStateWithWaiting(r.ID, r.State, r.Waiting); err != nil {
 				return errResp(err), false, nil
 			}
 		}
+		resp.Control = s.b.ControlOf(r.ID)
 		pollOpt := bus.PollOptions{
 			Ack: ack, Wait: time.Duration(r.WaitMs) * time.Millisecond,
 			WakeOnly: r.WakeOnly, WakePolicy: r.WakePolicy, ActiveOnly: r.ActiveOnly, Claim: r.Claim, Driver: r.Driver,
@@ -588,12 +612,22 @@ func (s *Server) dispatchCtx(ctx context.Context, r *proto.Request, deferCommit 
 	case "state":
 		// Explicit state report for harnesses that do not run `agentbus hook`
 		// (MCP-only clients, integration scripts).
-		sess, err := s.b.SetState(r.ID, r.State)
+		if r.ID != "" && r.Delivery != nil {
+			_ = s.b.SetDelivery(r.ID, r.Delivery.Bus())
+		}
+		sess, err := s.b.SetStateWithWaiting(r.ID, r.State, r.Waiting)
 		if err != nil {
 			return errResp(err), false, nil
 		}
 		resp.Name = sess.Name
+		resp.Control = sess.Control
 		s.save()
+	case "control":
+		return s.handleControl(ctx, r), false, nil
+	case "hosts":
+		resp.Hosts = s.discoverHosts(ctx)
+	case "spawn":
+		return s.handleSpawn(ctx, r), false, nil
 	case "prune":
 		resp.Pruned = s.b.Prune(r.MaxIdleSec)
 		s.pruneRetryAt()
@@ -676,7 +710,10 @@ func (s *Server) flushNativeOnce() {
 		return
 	}
 	for _, sess := range pending {
-		if !delivery.CanPush(sess) || s.nativeRetryBlocked(sess.ID) {
+		if sess.Control != nil {
+			continue // never wake or push into a held/stopping session
+		}
+		if !delivery.ShouldPush(sess) || s.nativeRetryBlocked(sess.ID) {
 			continue
 		}
 		owner := fmt.Sprintf("native-%d", time.Now().UnixNano())

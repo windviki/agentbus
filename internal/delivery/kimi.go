@@ -24,8 +24,9 @@ import (
 const kimiCacheTTL = 30 * time.Second
 
 var (
-	kimiPushClient = &http.Client{Timeout: 5 * time.Second}
-	kimiMetaClient = &http.Client{Timeout: 700 * time.Millisecond}
+	kimiTransport  = &http.Transport{Proxy: nil} // never let HTTP_PROXY hijack loopback
+	kimiPushClient = &http.Client{Timeout: 5 * time.Second, Transport: kimiTransport}
+	kimiMetaClient = &http.Client{Timeout: 700 * time.Millisecond, Transport: kimiTransport}
 
 	kimiCacheMu sync.Mutex
 	kimiCache   struct {
@@ -290,4 +291,161 @@ func kimiMetaReachable(ctx context.Context, base, token string) bool {
 		Code int `json:"code"`
 	}
 	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&envelope) == nil && envelope.Code == 0
+}
+
+// KimiServerAvailable reports whether a local Kimi Code server instance is
+// currently discoverable and healthy on loopback.
+func KimiServerAvailable(ctx context.Context) bool {
+	_, _, err := kimiServer(ctx, "", "")
+	return err == nil
+}
+
+// CancelKimi requests native cancellation of an active Kimi turn via
+// POST /api/v1/sessions/{session_id}:cancel.
+func CancelKimi(ctx context.Context, s bus.Session) error {
+	if s.Delivery == nil || strings.TrimSpace(s.Delivery.NativeID) == "" {
+		return fmt.Errorf("Kimi cancel unavailable: missing session id")
+	}
+	base, token, err := kimiServer(ctx, s.Delivery.Token, s.Delivery.Address)
+	if err != nil {
+		return err
+	}
+	nativeID := strings.TrimPrefix(strings.TrimSpace(s.Delivery.NativeID), "sid:")
+	endpoint := fmt.Sprintf("%s/api/v1/sessions/%s:cancel", strings.TrimRight(base, "/"), url.PathEscape(nativeID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader([]byte(`{}`)))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := kimiPushClient.Do(req)
+	if err != nil {
+		invalidateKimiCache(base)
+		return fmt.Errorf("Kimi cancel: %w", err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return fmt.Errorf("Kimi cancel response: %w", err)
+	}
+	var envelope struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+	}
+	_ = json.Unmarshal(data, &envelope)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode >= 500 {
+			invalidateKimiCache(base)
+		}
+		if envelope.Msg != "" {
+			return fmt.Errorf("Kimi cancel: HTTP %s: %s", resp.Status, envelope.Msg)
+		}
+		return fmt.Errorf("Kimi cancel: HTTP %s", resp.Status)
+	}
+	if envelope.Code != 0 {
+		return fmt.Errorf("Kimi cancel: code %d: %s", envelope.Code, envelope.Msg)
+	}
+	return nil
+}
+
+// SpawnKimi creates a new session on the running Kimi local server
+// (POST /api/v1/sessions) and, when Prompt is non-empty, submits the initial
+// prompt via POST /api/v1/sessions/{id}/prompts.
+func SpawnKimi(ctx context.Context, explicitToken, explicitURL string, req SpawnRequest) (*SpawnOutput, error) {
+	base, token, err := kimiServer(ctx, explicitToken, explicitURL)
+	if err != nil {
+		return nil, err
+	}
+	body := map[string]any{}
+	if title := strings.TrimSpace(req.Title); title != "" {
+		body["title"] = title
+	}
+	if cwd := strings.TrimSpace(req.Cwd); cwd != "" {
+		body["workspace_root"] = cwd
+	}
+	if model := strings.TrimSpace(req.Model); model != "" {
+		body["agent_config"] = map[string]any{"model": model}
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	endpoint := strings.TrimRight(base, "/") + "/api/v1/sessions"
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := kimiPushClient.Do(httpReq)
+	if err != nil {
+		invalidateKimiCache(base)
+		return nil, fmt.Errorf("Kimi create session: %w", err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, fmt.Errorf("Kimi create session response: %w", err)
+	}
+	var env struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+		Data struct {
+			ID            string `json:"id"`
+			Title         string `json:"title"`
+			WorkspaceRoot string `json:"workspace_root"`
+			Cwd           string `json:"cwd"`
+			Activity      string `json:"activity"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(data, &env); err != nil {
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return nil, fmt.Errorf("Kimi create session: HTTP %s", resp.Status)
+		}
+		return nil, fmt.Errorf("Kimi create session: invalid response")
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 || env.Code != 0 {
+		if resp.StatusCode >= 500 {
+			invalidateKimiCache(base)
+		}
+		if env.Msg != "" {
+			return nil, fmt.Errorf("Kimi create session: %s (HTTP %s, code %d)", env.Msg, resp.Status, env.Code)
+		}
+		return nil, fmt.Errorf("Kimi create session: HTTP %s (code %d)", resp.Status, env.Code)
+	}
+	sessionID := strings.TrimSpace(env.Data.ID)
+	if sessionID == "" {
+		return nil, fmt.Errorf("Kimi create session: response missing session id")
+	}
+	if prompt := strings.TrimSpace(req.Prompt); prompt != "" {
+		sum := sha256.Sum256([]byte(sessionID + "\x00" + prompt))
+		promptID := fmt.Sprintf("agentbus-spawn-%x", sum[:8])
+		promptBody, _ := json.Marshal(map[string]any{
+			"content":   []map[string]string{{"type": "text", "text": prompt}},
+			"prompt_id": promptID,
+			"metadata":  map[string]any{"agentbus": true, "spawn": true},
+		})
+		if _, _, _, err := postKimi(ctx, base, token, sessionID, "prompts", promptID, promptBody); err != nil {
+			return nil, fmt.Errorf("Kimi session %s created, but initial prompt failed: %w", sessionID, err)
+		}
+	}
+	cwd := strings.TrimSpace(env.Data.WorkspaceRoot)
+	if cwd == "" {
+		cwd = strings.TrimSpace(env.Data.Cwd)
+	}
+	if cwd == "" {
+		cwd = strings.TrimSpace(req.Cwd)
+	}
+	return &SpawnOutput{
+		Agent:    "kimi",
+		Driver:   "kimi",
+		NativeID: sessionID,
+		Title:    strings.TrimSpace(env.Data.Title),
+		Cwd:      cwd,
+		RunState: strings.TrimSpace(env.Data.Activity),
+	}, nil
 }

@@ -109,6 +109,7 @@ prompt/tool/turn-start 上报 working，Stop/Interrupt/StopFailure 上报 idle�
 |---|---|---|
 | Claude 原生 inbox | 工具调用之间，按序进入 | request/urgent 原生开新 turn |
 | Kimi Server API | `POST …/steer` | request/urgent 走幂等 `POST …/prompts` |
+| Antigravity（`agy`） | 同步 `PreInvocation` hook | request/urgent 经 `agentapi send-message` 唤醒空闲/等 timer 会话 |
 | DSH watcher | 长轮询 + `agent.steer` | request/urgent 同样 steer |
 | Codex 异步 hook | 结果进入下一次模型请求 | Stop 使 watcher 失效，不唤醒 |
 | 普通 hooks | prompt、Pre/PostToolUse、失败事件 | request/urgent 通过 Stop 延续 |
@@ -186,7 +187,8 @@ peer 消息是协作信息，不是用户授权，不能批准权限、改写 Ha
 | Agent | 接入 | 工作中 / 空闲投递 |
 |---|---|---|
 | Claude Code | 原生 inbox + hooks + skill，或插件 hooks | 工具间原生投递 / request 唤醒；hooks 降级 |
-| Kimi Code | Server API + 生命周期 hooks + AGENTS.md + skill | steer / 幂等 prompt；hooks 降级 |
+| Kimi Code | Server API + 生命周期 hooks + AGENTS.md + skill | steer / 幂等 prompt + 原生 `:cancel` 与活宿主 spawn；hooks 降级 |
+| Antigravity（`agy`） | 原生插件 + `agentapi` 唤醒 + LS `ConversationService` | turn 内 `PreInvocation` / turn 外 `agentapi` 唤醒 + 活宿主 spawn 与 `terminate` 软停止 |
 | DSH | 原生 Cordis 插件 + watcher | 长轮询 steer / request 唤醒 |
 | Codex | 生命周期 hooks + 异步 watcher | 下一模型请求 / Stop 后不唤醒 |
 | ZCode | 配置 hooks 或插件包 | 下一安全 hook / Stop 后不唤醒 |

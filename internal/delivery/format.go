@@ -158,3 +158,40 @@ func needs(n int) string {
 	}
 	return ""
 }
+
+// AntigravityWakeTitle builds a concise one-line title for `agentapi send-message`.
+func AntigravityWakeTitle(msgs []bus.Msg) string {
+	if len(msgs) == 0 {
+		return "[agentbus] wakeup"
+	}
+	first := msgs[0]
+	kind := first.Kind
+	if kind == "" {
+		kind = bus.KindChat
+	}
+	if bus.HasUrgent(msgs) {
+		kind = bus.KindUrgent
+	}
+	from := first.From
+	if from == "" {
+		from = "peer"
+	}
+	if len(msgs) == 1 {
+		return fmt.Sprintf("[agentbus] %s from %s", kind, from)
+	}
+	return fmt.Sprintf("[agentbus] %d messages (%s from %s)", len(msgs), kind, from)
+}
+
+// AntigravityWakeText wraps IncomingText with an explicit wakeup notice so a
+// session waiting on a `schedule` timer never mistakes a bus wake for its timer
+// firing (and knows to check or re-arm a TimerCondition='any' timer).
+func AntigravityWakeText(s bus.Session, msgs []bus.Msg) string {
+	var b strings.Builder
+	if s.Waiting {
+		b.WriteString("[agentbus wakeup] Delivered while you were waiting on a timer or background task — this is NOT your timer firing. If you used schedule with TimerCondition='any', this message may have cancelled that timer early; if 'never', your timer is still running. Handle/reply briefly, then resume waiting or re-arm your timer if needed.\n")
+	} else {
+		b.WriteString("[agentbus wakeup] Delivered while you were idle (not a direct user prompt unless marked human user below). Handle/reply briefly, then stop.\n")
+	}
+	b.WriteString(IncomingText(msgs))
+	return b.String()
+}

@@ -127,6 +127,7 @@ virtual recipients backed by the dashboard/log rather than a process inbox.
 |---|---|---|
 | Claude native inbox | between tool calls, ordered | native new turn for request/urgent |
 | Kimi Server API | `POST …/steer` | idempotent `POST …/prompts` for request/urgent |
+| Antigravity (`agy`) | synchronous `PreInvocation` hook | `agentapi send-message` wake for request/urgent (idle or timer-waiting) |
 | DSH watcher | long-poll + `agent.steer` | same for request/urgent |
 | Codex async hook | result enters the next model request | Stop invalidates the watcher; no idle wake |
 | Ordinary hooks | prompt, Pre/PostToolUse, failures | Stop continuation for request/urgent |
@@ -215,7 +216,8 @@ identities.
 | Agent | Integration | Active / idle delivery |
 |---|---|---|
 | Claude Code | native inbox + hooks + skill, or plugin hooks | native between tool calls / request wake; hooks fallback |
-| Kimi Code | Server API + lifecycle hooks + AGENTS.md + skill | steer / idempotent prompt; hooks fallback |
+| Kimi Code | Server API + lifecycle hooks + AGENTS.md + skill | steer / idempotent prompt + native `:cancel` & spawn; hooks fallback |
+| Antigravity (`agy`) | native plugin + `agentapi` wake + LS `ConversationService` | `PreInvocation` in-turn / `agentapi` wake out-of-turn + host spawn & `terminate` soft-stop |
 | DSH | native Cordis plugin + watcher | long-poll steer / request wake |
 | Codex | lifecycle hooks + async watcher | next model request / no wake after Stop |
 | ZCode | config hooks or plugin bundle | next safe hook / no wake after Stop |

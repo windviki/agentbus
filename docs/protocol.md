@@ -40,6 +40,11 @@ agentbus ask [<name>|--to <name>] "<question>" [--wait 60] # default 60 (AGENTBU
                                         # --wait 0 = queue and return now
 agentbus reply "<msg>" [--to <name>]   # "no recent peer message" says whether the sender left
 agentbus notify [--global] [--to <target>] <name|all> "<info>"
+agentbus halt <target> [--reason "..."] [--json]
+agentbus pause <target> [--reason "..."] [--cancel] [--json]
+agentbus resume <target> [--message "..."] [--json]
+agentbus spawn --list [--json]
+agentbus spawn --agent antigravity|kimi [--cwd DIR] [--project ID] [--model M] [--title T] ["prompt"]
 agentbus inbox [--wait 60] [--peek] [--json]  # empty: shows the last delivered message
 agentbus <command> --help               # usage, flags and examples for one command (or: agentbus help <command>)
 agentbus prune [--idle N]               # evict stale idle sessions
@@ -117,16 +122,19 @@ wake_only, wake_policy, active_only, claim, driver, error, msg_id, n`.
 | `who` / `status` | — | all live sessions, each with derived `working` and optional native `delivery` |
 | `leave` | `id` | leave + tombstone |
 | `log` | `n` | recent ring, newest first |
+| `control` | `to, action (stop\|hold\|resume), reason?, cancel?, body?` | human-only by default (`control.allow_peer`); native cancel or hook-boundary halt/hold |
+| `hosts` | — | live harness host capabilities and spawn readiness |
+| `spawn` | `agent, cwd?, project_id?, model?, title?, tags?, prompt?` | host-native spawn on live Antigravity LS or Kimi Server (human-only by default) |
 | `shutdown` | — | stop daemon |
 
 Receipt states are `queued`, `pushing`, `accepted`. `accepted` means the hook
 or Harness API accepted the batch, not that the model processed it. Claims are
 not persisted; pushing receipts become queued after restore.
 
-`delivery` on the wire is `{driver, address?, native_id?, wake?, token?}`.
+`delivery` on the wire is `{driver, address?, native_id?, wake?, project_id?, bin?, token?}`.
 The token is allowed in this request only. Session objects, `/api/state` and
-`state.json` deliberately omit it. `wake` is `request` (default), `urgent`, or
-`all`.
+`state.json` deliberately omit it. `wake` is `request` (default), `urgent`,
+`all`, or `none`.
 
 Activity derivation: explicit working is trusted for 2h, idle is idle, and an
 unreported session is working only when seen in the last 10 minutes.
@@ -181,6 +189,16 @@ The daemon discovers live loopback instances under
 `AGENTBUS_KIMI_URL` / `AGENTBUS_KIMI_TOKEN` overrides are passed via the hook;
 URL must be loopback HTTP. No live server means ordinary hook fallback.
 
+### Antigravity (`agy`)
+
+Hooks and session-scoped CLI calls register `ANTIGRAVITY_LS_ADDRESS`,
+`ANTIGRAVITY_CSRF_TOKEN` (wire-only), `ANTIGRAVITY_PROJECT_ID`, and the
+`agentapi` binary hint. Active turns continue using synchronous `PreInvocation`;
+out-of-turn sessions (idle or `waiting` after `Stop` with `fullyIdle: false`)
+are woken for directed `request` / `urgent` via `agentapi send-message` (never
+`--as-user`, proxy env stripped, timer-safe wake notice). Host-native `spawn`
+calls loopback `ConversationService/CreateConversation`.
+
 ### DSH / Codex / ZCode
 
 DSH uses plugin long-poll + `agent.steer`. Codex uses async hooks, not a second
@@ -195,9 +213,11 @@ to all endpoints.
 | Endpoint | Description |
 |---|---|
 | `GET /` | embedded dashboard |
-| `GET /api/state` | `{ok, version, uptime, now, web_identity, sessions[], messages[], unread, receipts}` |
+| `GET /api/state` | `{ok, version, uptime, now, web_identity, sessions[], messages[], unread, receipts, hosts[]}` |
 | `POST /api/send` | `{to, body, kind, from, replyTo?}` → `{ok, messageId, recipients, dup}` |
 | `POST /api/delete` | delete unread pending copies; accepted history returns 409 |
+| `POST /api/control` | `{target, action (stop\|hold\|resume), reason?, cancel?, message?}` → control session |
+| `POST /api/spawn` | `{agent, cwd?, project_id?, model?, title?, prompt?}` → host-native spawn |
 | `GET /api/config` | effective config, per-key origins, and platform auto-start service status (token masked) |
 | `POST /api/config` | `{updates?: {key: val}, unsets?: [key]}` — atomically persist to `config.toml` and sync OS auto-start |
 | `GET /.well-known/agent-card.json` | root card |
@@ -246,8 +266,11 @@ agent process share a mailbox.
 | `AGENTBUS_SESSION_ID` | detected | identity override |
 | `AGENTBUS_ASK_WAIT` | `60` | seconds `agentbus ask` blocks for a reply by default |
 | `AGENTBUS_PRIMER` | on | `0` omits session contract |
-| `AGENTBUS_WAKE` | `request` | `urgent` = urgent only; `all` = any message may wake |
+| `AGENTBUS_WAKE` | `request` | `urgent` = urgent only; `all` = any message may wake; `none` (`never`/`off`) = mute idle/waiting wakeups |
 | `AGENTBUS_PUSH` | on | `0` disables native push registration; hooks remain |
+| `AGENTBUS_ALLOW_PEER_CONTROL` | `false` | allow agent sessions (not only humans) to call `halt`/`pause`/`resume`/`spawn` |
+| `AGENTBUS_MAX_SPAWN_DEPTH` | `1` | max nesting depth for peer-initiated spawns when `control.allow_peer` is enabled |
+| `AGENTBUS_AGENTAPI_BIN` | auto | optional override path for Antigravity `agentapi` binary |
 | `AGENTBUS_KIMI_URL` | discovered | loopback Kimi Server API base URL |
 | `AGENTBUS_KIMI_TOKEN` | discovered | Kimi API token override (wire-only) |
 | `KIMI_CODE_HOME` | `~/.kimi-code` | Kimi config, instance/token discovery root |

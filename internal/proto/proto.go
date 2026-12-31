@@ -14,15 +14,50 @@ type Delegate = bus.Delegate
 // is intentionally serialized so a hook can pass it to the daemon once; the
 // bus session and persisted state always omit it.
 type Delivery struct {
-	Driver   string `json:"driver"`
-	Address  string `json:"address,omitempty"`
-	NativeID string `json:"native_id,omitempty"`
-	Wake     string `json:"wake,omitempty"`
-	Token    string `json:"token,omitempty"`
+	Driver    string `json:"driver"`
+	Address   string `json:"address,omitempty"`
+	NativeID  string `json:"native_id,omitempty"`
+	Wake      string `json:"wake,omitempty"`
+	ProjectID string `json:"project_id,omitempty"`
+	Bin       string `json:"bin,omitempty"`
+	Token     string `json:"token,omitempty"`
 }
 
 func (d Delivery) Bus() bus.Delivery {
-	return bus.Delivery{Driver: d.Driver, Address: d.Address, NativeID: d.NativeID, Wake: d.Wake, Token: d.Token}
+	return bus.Delivery{
+		Driver:    d.Driver,
+		Address:   d.Address,
+		NativeID:  d.NativeID,
+		Wake:      d.Wake,
+		ProjectID: d.ProjectID,
+		Bin:       d.Bin,
+		Token:     d.Token,
+	}
+}
+
+// HostCapability describes a live harness host reachable for control/spawn.
+type HostCapability struct {
+	Agent       string   `json:"agent"`
+	Driver      string   `json:"driver"`
+	Available   bool     `json:"available"`
+	CanSpawn    bool     `json:"can_spawn"`
+	CanCancel   bool     `json:"can_cancel"`
+	CanWake     bool     `json:"can_wake"`
+	CanSoftStop bool     `json:"can_soft_stop"`
+	Detail      string   `json:"detail,omitempty"`
+	Projects    []string `json:"projects,omitempty"`
+	Workspaces  []string `json:"workspaces,omitempty"`
+}
+
+// SpawnResult describes a session created on a live authenticated host.
+type SpawnResult struct {
+	Agent     string `json:"agent"`
+	Driver    string `json:"driver"`
+	NativeID  string `json:"native_id"`
+	Title     string `json:"title,omitempty"`
+	ProjectID string `json:"project_id,omitempty"`
+	Cwd       string `json:"cwd,omitempty"`
+	RunState  string `json:"run_state,omitempty"`
 }
 
 // Request is one client -> daemon call. Session-scoped ops identify the
@@ -42,6 +77,7 @@ type Request struct {
 	// State is the activity state a hook reports with a register, poll or
 	// state op: "working" inside a turn, "idle" once at the prompt.
 	State        string     `json:"state,omitempty"`
+	Waiting      bool       `json:"waiting,omitempty"`
 	Title        string     `json:"title,omitempty"`
 	NativeName   string     `json:"native_name,omitempty"`
 	ParentID     string     `json:"parent_id,omitempty"`
@@ -70,6 +106,13 @@ type Request struct {
 	Global       bool       `json:"global,omitempty"`
 	Path         string     `json:"path,omitempty"`
 	MaxIdleSec   int64      `json:"max_idle_sec,omitempty"`
+	Action       string     `json:"action,omitempty"`
+	Reason       string     `json:"reason,omitempty"`
+	Cancel       bool       `json:"cancel,omitempty"`
+	ProjectID    string     `json:"project_id,omitempty"`
+	Model        string     `json:"model,omitempty"`
+	Tags         []string   `json:"tags,omitempty"`
+	Prompt       string     `json:"prompt,omitempty"`
 }
 
 // HasMeta reports whether the request carries any session metadata fields.
@@ -120,4 +163,9 @@ type Response struct {
 	RelayedVia      string                 `json:"relayed_via,omitempty"`
 	RelayedTarget   string                 `json:"relayed_target,omitempty"`
 	RelayedNativeID string                 `json:"relayed_native_id,omitempty"`
+	Control         *bus.SessionControl    `json:"control,omitempty"`
+	EffectiveMode   string                 `json:"effective_mode,omitempty"`
+	CancelError     string                 `json:"cancel_error,omitempty"`
+	Hosts           []HostCapability       `json:"hosts,omitempty"`
+	Spawned         *SpawnResult           `json:"spawned,omitempty"`
 }

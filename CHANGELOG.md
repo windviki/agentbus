@@ -6,6 +6,34 @@ All notable user-visible changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Added Antigravity (`agy`) native out-of-turn wakeup driver (`agentapi send-message`
+  over loopback LS credentials, never `--as-user`, proxy env stripped) with
+  `fullyIdle` waiting-state detection (`waiting <ago>`), timer-safe wakeup
+  framing (warning about `schedule` `TimerCondition='any'`), and
+  `AGENTBUS_WAKE=none` (`never`/`off`) opt-out.
+- Added lightweight session control plane (`agentbus halt`, `pause`, `resume`,
+  and Web Dashboard session controls + `/api/control`) with Kimi native
+  `:cancel`, Antigravity `PreInvocation` `terminate` soft-stop, Claude/Codex/ZCode
+  `PreToolUse` `deny`, `Stop` continuation suppression while held, and
+  human-only default authority (`control.allow_peer`, `control.max_spawn_depth`).
+- Added host-native session spawning (`agentbus spawn --agent antigravity|kimi`,
+  `agentbus spawn --list`, `/api/spawn`, and Web Dashboard New Session modal)
+  reusing live authenticated Antigravity (`ConversationService/CreateConversation`)
+  and Kimi (`POST /api/v1/sessions` + `/prompts`) hosts alongside derived
+  per-session `capabilities` and live `hosts` discovery.
+- Added design proposal docs (`docs/orchestration-and-agy-push.md` and
+  `docs/zh/orchestration-and-agy-push.md`).
+
+### Fixed
+
+- Fixed `agentbus setup` hanging indefinitely when `dsh plugin add` (`pnpm`)
+  stalled or left grandchild processes holding stdout/stderr pipes open:
+  `runCommand` now uses process-group termination + `WaitDelay`, and `wireDSH`
+  updates plugin files in place (`syncFS`) and skips redundant `dsh plugin add`
+  when `dsh-agentbus` is already linked in the DSH web profile.
+
 ## [0.8.0] - 2026-12-27
 
 ### Added

@@ -72,6 +72,14 @@ func run(args []string) int {
 		return cmdReply(rest)
 	case "notify":
 		return cmdNotify(rest)
+	case "halt":
+		return cmdHalt(rest)
+	case "pause":
+		return cmdPause(rest)
+	case "resume":
+		return cmdResume(rest)
+	case "spawn":
+		return cmdSpawn(rest)
 	case "primer":
 		return cmdPrimer(rest)
 	case "mcp":
@@ -138,6 +146,11 @@ Usage:
                                              #   a late reply is injected automatically; --wait 0 returns now
   agentbus reply "message" [--to <name>]     # answer the latest peer message
   agentbus notify [--global] <target|all|--to T> "information" # one-way notice (--global for all repos)
+  agentbus halt <target> [--reason "..."]    # stop a live session's turn (native cancel or hook boundary)
+  agentbus pause <target> [--reason "..."] [--cancel] # hold a session at hook boundaries until resumed
+  agentbus resume <target> [--message "..."] # clear a hold/halt (optional wake message)
+  agentbus spawn --agent antigravity|kimi [--model M] [--title T] ["prompt"]
+  agentbus spawn --list                      # start a new session on a live host / list host capabilities
   agentbus primer                            # print the session contract a harness
                                              # should load (system prompt / AGENTS.md)
   agentbus inbox [--wait 60] [--peek]        # read your messages (hooks deliver mail
@@ -182,9 +195,11 @@ Env: AGENTBUS_HOME (default ~/.agentbus), AGENTBUS_CONFIG (config.toml path),
      AGENTBUS_NAME (preferred name for hook registration),
      AGENTBUS_PRIMER=0 (omit the session contract from the join summary),
      AGENTBUS_ASK_WAIT (seconds agentbus ask blocks by default; default 60),
-     AGENTBUS_WAKE (default request = urgent + direct request; urgent; all),
+     AGENTBUS_WAKE (default request = urgent + direct request; urgent; all; none),
      AGENTBUS_PUSH=0 (disable native push), AGENTBUS_KIMI_URL / AGENTBUS_KIMI_TOKEN
      (optional loopback Kimi Server API override),
+     AGENTBUS_ALLOW_PEER_CONTROL=1 (opt in to peer halt/pause/resume/spawn),
+     AGENTBUS_MAX_SPAWN_DEPTH (max peer spawn nesting depth; default 1),
      AGENTBUS_WEB=0 (disable HTTP server), AGENTBUS_WEB_UI=0 (disable dashboard HTML at /),
      AGENTBUS_WEB_HOST (default 127.0.0.1), AGENTBUS_WEB_PORT (default 8787),
      AGENTBUS_WEB_TOKEN (require bearer token on the dashboard/A2A HTTP API),
@@ -1536,7 +1551,8 @@ func cmdConfig(args []string) int {
 				Port     int    `json:"port"`
 				TokenSet bool   `json:"token_set"`
 			} `json:"web"`
-			Bus     config.BusConfig `json:"bus"`
+			Bus     config.BusConfig     `json:"bus"`
+			Control config.ControlConfig `json:"control"`
 			Service struct {
 				AutoStart bool   `json:"autostart"`
 				Backend   string `json:"backend"`
@@ -1552,6 +1568,7 @@ func cmdConfig(args []string) int {
 			ConfigPath:   cfg.Path,
 			ConfigExists: cfg.Exists,
 			Bus:          cfg.Bus,
+			Control:      cfg.Control,
 			Entries:      entries,
 		}
 		out.Web.Enabled = cfg.Web.Enabled
@@ -1614,6 +1631,9 @@ func cmdConfig(args []string) int {
 	fmt.Printf("    busy_ttl          = %d%s\n", cfg.Bus.BusyTTLSeconds, originTag("bus.busy_ttl"))
 	fmt.Printf("  [service]\n")
 	fmt.Printf("    autostart = %t%s  (%s)\n", cfg.Service.AutoStart, originTag("service.autostart"), svcDetail)
+	fmt.Printf("  [control]\n")
+	fmt.Printf("    allow_peer      = %t%s\n", cfg.Control.AllowPeer, originTag("control.allow_peer"))
+	fmt.Printf("    max_spawn_depth = %d%s\n", cfg.Control.MaxSpawnDepth, originTag("control.max_spawn_depth"))
 	return 0
 }
 
@@ -2071,6 +2091,7 @@ type hookInput struct {
 	WorkspacePaths     []string        `json:"workspacePaths"`
 	TerminationReason  string          `json:"terminationReason"`
 	ContinuationActive bool            `json:"continuationActive"`
+	FullyIdle          *bool           `json:"fullyIdle"`
 	TranscriptPath     string          `json:"transcript_path"`
 	TranscriptPathCC   string          `json:"transcriptPath"`
 	AgentID            string          `json:"agent_id"`
@@ -2177,6 +2198,22 @@ func nativeDeliveryForHook(h hookInput) *proto.Delivery {
 	}
 	if h.ClientType == "kimi_code_cli" {
 		return &proto.Delivery{Driver: "kimi", Address: os.Getenv("AGENTBUS_KIMI_URL"), NativeID: h.SessionID, Wake: wakeMode(), Token: os.Getenv("AGENTBUS_KIMI_TOKEN")}
+	}
+	if h.ConversationID != "" || (h.EventName == "" && h.AgyEventName != "") {
+		addr := strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDRESS"))
+		token := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN"))
+		convID := firstNonEmptyStr(h.ConversationID, h.SessionID, os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
+		if addr != "" && token != "" && convID != "" {
+			return &proto.Delivery{
+				Driver:    "antigravity",
+				Address:   addr,
+				NativeID:  convID,
+				Wake:      wakeMode(),
+				ProjectID: strings.TrimSpace(os.Getenv("ANTIGRAVITY_PROJECT_ID")),
+				Bin:       strings.TrimSpace(os.Getenv("ANTIGRAVITY_AGENTAPI_EXE")),
+				Token:     token,
+			}
+		}
 	}
 	if address := os.Getenv("CLAUDE_CODE_MESSAGING_SOCKET"); address != "" {
 		return &proto.Delivery{
@@ -2327,10 +2364,11 @@ func cmdHook(args []string) int {
 			kimiFirstRoster(home, key, cwd, &h)
 		}
 		meta := resolveSessionMeta(metaAgent, key, cwd, &h)
-		msgs, joined := pollForHook(home, key, bus.StateWorking, hookPollOptions{
+		msgs, joined, ctrl := pollForHookWithControl(home, key, bus.StateWorking, hookPollOptions{
 			delivery: native, agent: agentLabel, cwd: cwd, meta: &meta, hook: &h,
 		})
-		if text := formatHookOutput(joined, msgs, ""); text != "" {
+		ctrlText := controlNotice(ctrl)
+		if text := formatHookOutput(joined, msgs, ctrlText); text != "" {
 			if kimi {
 				fmt.Print(text)
 			} else if agy {
@@ -2343,10 +2381,14 @@ func cmdHook(args []string) int {
 		}
 	case "PreInvocation", "PostInvocation":
 		meta := resolveSessionMeta(metaAgent, key, cwd, &h)
-		msgs, joined := pollForHook(home, key, bus.StateWorking, hookPollOptions{
+		msgs, joined, ctrl := pollForHookWithControl(home, key, bus.StateWorking, hookPollOptions{
 			delivery: native, agent: agentLabel, cwd: cwd, meta: &meta, hook: &h,
 		})
-		if text := formatHookOutput(joined, msgs, ""); text != "" {
+		if agy && ctrl != nil {
+			fmt.Print(agyTerminateJSON(controlNotice(ctrl)))
+			return 0
+		}
+		if text := formatHookOutput(joined, msgs, controlNotice(ctrl)); text != "" {
 			if agy {
 				fmt.Print(agyInjectJSON(text))
 			} else {
@@ -2371,17 +2413,26 @@ func cmdHook(args []string) int {
 		}
 		if agy {
 			// Antigravity tool hooks cannot inject context; PreInvocation handles
-			// mid-turn delivery before every model call.
+			// mid-turn delivery before every model call. PreToolUse can still
+			// enforce an armed halt/hold directive immediately before a tool runs.
 			peek := false
-			_, _ = client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &peek, State: bus.StateWorking, Delivery: native})
+			resp, _ := client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &peek, State: bus.StateWorking, Delivery: native})
+			if (eventName == "PreToolUse" || eventName == "BeforeTool") && resp.Ok && resp.Control != nil {
+				fmt.Print(agyDenyToolJSON(controlNotice(resp.Control)))
+				return 0
+			}
 			if eventName == "PreToolUse" || eventName == "PostToolUse" || eventName == "BeforeTool" {
 				_ = touchToolFile(home, key, h, cwd)
 			}
 			return agyEmpty()
 		}
-		msgs, joined := pollForHook(home, key, bus.StateWorking, hookPollOptions{
+		msgs, joined, ctrl := pollForHookWithControl(home, key, bus.StateWorking, hookPollOptions{
 			delivery: native, agent: agentLabel, cwd: cwd, hook: &h,
 		})
+		if (eventName == "PreToolUse" || eventName == "BeforeTool") && ctrl != nil {
+			fmt.Print(hookDenyToolJSON(eventName, controlNotice(ctrl)))
+			return 0
+		}
 		warn := ""
 		if eventName == "PreToolUse" || eventName == "PostToolUse" || eventName == "BeforeTool" {
 			warn = touchToolFile(home, key, h, cwd)
@@ -2428,10 +2479,14 @@ func cmdHook(args []string) int {
 		// AGENTBUS_WAKE=all wakes on anything. Peek first so messages that do
 		// not qualify stay queued for the next natural boundary.
 		peek := false
-		stopReq := proto.Request{Op: "poll", ID: key, Ack: &peek, State: bus.StateIdle, Delivery: native}
+		waiting := agy && h.FullyIdle != nil && !*h.FullyIdle
+		stopReq := proto.Request{Op: "poll", ID: key, Ack: &peek, State: bus.StateIdle, Waiting: waiting, Delivery: native}
 		applySessionMeta(&stopReq, resolveSessionMeta(metaAgent, key, cwd, &h), false)
 		resp, err := client.Call(home, true, stopReq)
 		if err != nil || !resp.Ok || len(resp.Messages) == 0 {
+			return agyEmpty()
+		}
+		if resp.Control != nil {
 			return agyEmpty()
 		}
 		if agy && (h.ContinuationActive || isAgyNonContinuableStop(h.TerminationReason)) {
@@ -2443,7 +2498,7 @@ func cmdHook(args []string) int {
 		take := true
 		resp, err = client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &take, State: bus.StateWorking, Delivery: native})
 		if err != nil || !resp.Ok || len(resp.Messages) == 0 {
-			_, _ = client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &peek, State: bus.StateIdle, Delivery: native})
+			_, _ = client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &peek, State: bus.StateIdle, Waiting: waiting, Delivery: native})
 			return agyEmpty()
 		}
 		if kimi {
@@ -2651,10 +2706,12 @@ func compactRefresherText(home, key, cwd, repo, knownName, agent string, deliver
 }
 
 // wakeMode interprets AGENTBUS_WAKE. Default ("request") wakes an idle session
-// for urgent messages and direct requests; "urgent" keeps the old urgent-only
-// behavioural; "all" wakes for any message.
+// for urgent messages and direct requests; "urgent" wakes only for urgent;
+// "all" wakes for any message; "none" ("never"/"off") mutes wakeups completely.
 func wakeMode() string {
 	switch mode := strings.ToLower(strings.TrimSpace(os.Getenv("AGENTBUS_WAKE"))); mode {
+	case "none", "never", "off":
+		return "none"
 	case "urgent":
 		return "urgent"
 	case "all":
@@ -2668,14 +2725,7 @@ func wakeMode() string {
 // Keep the policy in one place: the hook calls it, and the injected text
 // (stopReason / incomingText) explains exactly what the model should do.
 func shouldWakeIdle(msgs []bus.Msg, name string) bool {
-	switch wakeMode() {
-	case "all":
-		return len(msgs) > 0
-	case "urgent":
-		return bus.HasUrgent(msgs)
-	default:
-		return bus.WakesIdle(msgs, name)
-	}
+	return bus.WakesIdlePolicy(msgs, name, wakeMode())
 }
 
 type hookPollOptions struct {
@@ -2695,6 +2745,11 @@ type hookPollOptions struct {
 // re-registers and retries, returning the join summary separately so it is
 // never wrapped inside a fake peer-message block.
 func pollForHook(home, key, state string, options ...hookPollOptions) ([]bus.Msg, string) {
+	msgs, joined, _ := pollForHookWithControl(home, key, state, options...)
+	return msgs, joined
+}
+
+func pollForHookWithControl(home, key, state string, options ...hookPollOptions) ([]bus.Msg, string, *bus.SessionControl) {
 	var opt hookPollOptions
 	if len(options) > 0 {
 		opt = options[0]
@@ -2709,23 +2764,23 @@ func pollForHook(home, key, state string, options ...hookPollOptions) ([]bus.Msg
 	resp, err := client.Call(home, true, req)
 	if err != nil {
 		hookFail(home, err, resp)
-		return nil, ""
+		return nil, "", nil
 	}
 	if resp.Ok {
-		return resp.Messages, ""
+		return resp.Messages, "", resp.Control
 	}
 	if strings.Contains(resp.Error, "unknown session") {
 		if reg, cwd, repo := registerForgotten(home, key, state, opt.cwd, opt.agent, opt.delivery, opt.hook, opt.meta); reg != nil {
 			joined := joinSummary(*reg, cwd, repo)
 			if resp, err = client.Call(home, true, req); err == nil && resp.Ok {
-				return resp.Messages, joined
+				return resp.Messages, joined, resp.Control
 			}
-			return nil, joined
+			return nil, joined, reg.Control
 		}
-		return nil, ""
+		return nil, "", nil
 	}
 	hookFail(home, nil, resp)
-	return nil, ""
+	return nil, "", nil
 }
 
 // registerForgotten brings a session online when the bus does not know it:
@@ -2811,6 +2866,9 @@ func callAs(info sessionKeyInfo, req proto.Request) (proto.Response, error) {
 	if info.refused() {
 		return unknownSelfError(info), nil
 	}
+	if req.Delivery == nil {
+		req.Delivery = nativeDeliveryForCLI(info.key)
+	}
 	resp, err := client.Call(home, true, req)
 	if err != nil || resp.Ok || !unknownSelf(resp, info.key) {
 		return resp, err
@@ -2822,7 +2880,7 @@ func callAs(info sessionKeyInfo, req proto.Request) (proto.Response, error) {
 	if agySession(info.key) {
 		agent = "antigravity"
 	}
-	if reg, _, _ := registerForgotten(home, info.key, "", "", agent, nil, nil, nil); reg == nil {
+	if reg, _, _ := registerForgotten(home, info.key, "", "", agent, req.Delivery, nil, nil); reg == nil {
 		return resp, err
 	}
 	return client.Call(home, true, req)

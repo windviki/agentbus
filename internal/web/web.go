@@ -4,6 +4,7 @@
 package web
 
 import (
+	"context"
 	"crypto/subtle"
 	_ "embed"
 	"encoding/json"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/windviki/agentbus/internal/bus"
 	"github.com/windviki/agentbus/internal/config"
+	"github.com/windviki/agentbus/internal/proto"
 	"github.com/windviki/agentbus/internal/service"
 )
 
@@ -40,6 +42,9 @@ type Options struct {
 	ConfigPath  string
 	ServiceSync func(enabled bool) (service.Result, error)
 	ServiceInfo func() service.Status
+	ControlFn   func(ctx context.Context, req proto.Request) proto.Response
+	SpawnFn     func(ctx context.Context, req proto.Request) proto.Response
+	HostsFn     func(ctx context.Context) []proto.HostCapability
 }
 
 // OptionsFromConfig maps config.WebConfig into web.Options.
@@ -114,6 +119,9 @@ type server struct {
 	configPath  string
 	serviceSync func(enabled bool) (service.Result, error)
 	serviceInfo func() service.Status
+	controlFn   func(ctx context.Context, req proto.Request) proto.Response
+	spawnFn     func(ctx context.Context, req proto.Request) proto.Response
+	hostsFn     func(ctx context.Context) []proto.HostCapability
 	onChange    func()
 }
 
@@ -158,6 +166,9 @@ func StartWithOptions(b *bus.Bus, version string, started time.Time, opts Option
 		configPath:  strings.TrimSpace(opts.ConfigPath),
 		serviceSync: opts.ServiceSync,
 		serviceInfo: opts.ServiceInfo,
+		controlFn:   opts.ControlFn,
+		spawnFn:     opts.SpawnFn,
+		hostsFn:     opts.HostsFn,
 		onChange:    onChange,
 	}
 	httpSrv := &http.Server{
@@ -177,6 +188,8 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("/api/state", s.guard(s.handleState))
 	mux.HandleFunc("/api/send", s.guard(s.handleSend))
 	mux.HandleFunc("/api/delete", s.guard(s.handleDelete))
+	mux.HandleFunc("/api/control", s.guard(s.handleControl))
+	mux.HandleFunc("/api/spawn", s.guard(s.handleSpawn))
 	mux.HandleFunc("/api/config", s.guard(s.handleConfig))
 	mux.HandleFunc("/a2a/", s.guard(s.handleA2A))
 	mux.HandleFunc("/.well-known/agent-card.json", s.guard(s.handleRootCard))
@@ -327,12 +340,17 @@ type stateDTO struct {
 	Messages  []bus.Msg                         `json:"messages"`
 	Unread    map[string][]string               `json:"unread,omitempty"`
 	Receipts  map[string]map[string]bus.Receipt `json:"receipts,omitempty"`
+	Hosts     []proto.HostCapability            `json:"hosts,omitempty"`
 }
 
 func (s *server) handleState(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "GET only", http.StatusMethodNotAllowed)
 		return
+	}
+	var hosts []proto.HostCapability
+	if s.hostsFn != nil {
+		hosts = s.hostsFn(r.Context())
 	}
 	writeJSON(w, http.StatusOK, stateDTO{
 		OK:        true,
@@ -345,6 +363,7 @@ func (s *server) handleState(w http.ResponseWriter, r *http.Request) {
 		Messages:  s.b.Log(100),
 		Unread:    s.b.UnreadByMessage(),
 		Receipts:  s.b.ReceiptsByMessage(),
+		Hosts:     hosts,
 	})
 }
 
@@ -441,6 +460,160 @@ func (s *server) handleDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": n})
 }
 
+type controlDTO struct {
+	Target  string `json:"target"`
+	Action  string `json:"action"`
+	Reason  string `json:"reason,omitempty"`
+	From    string `json:"from,omitempty"`
+	Cancel  bool   `json:"cancel,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+func (s *server) handleControl(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+	if !checkMutatingPost(w, r) {
+		return
+	}
+	var in controlDTO
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		if isBodyTooLarge(err) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "request body too large"})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bad json: " + err.Error()})
+		return
+	}
+	from := bus.NormName(in.From)
+	if from == "" {
+		from = "user-web"
+	}
+	if s.controlFn == nil {
+		// Fallback when web server runs standalone in tests without daemon callback.
+		action := strings.ToLower(strings.TrimSpace(in.Action))
+		switch action {
+		case "resume", "unhold", "clear":
+			sess, prev, err := s.b.ClearControl(in.Target)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			mode := "resumed"
+			if prev == nil {
+				mode = "already_clear"
+			}
+			if msg := strings.TrimSpace(in.Message); msg != "" {
+				if _, _, _, err := s.b.Send(from, sess.Name, msg, bus.KindRequest, ""); err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+					return
+				}
+			}
+			if s.onChange != nil {
+				s.onChange()
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": sess.Name, "effective_mode": mode})
+			return
+		default:
+			sess, err := s.b.SetControl(in.Target, in.Action, in.Reason, from)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			if s.onChange != nil {
+				s.onChange()
+			}
+			mode := "hook_boundary"
+			if !sess.Working {
+				mode = "armed_idle"
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": sess.Name, "control": sess.Control, "effective_mode": mode})
+			return
+		}
+	}
+	resp := s.controlFn(r.Context(), proto.Request{
+		Op:     "control",
+		To:     in.Target,
+		From:   from,
+		Action: in.Action,
+		Reason: in.Reason,
+		Cancel: in.Cancel,
+		Body:   in.Message,
+	})
+	if !resp.Ok {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": resp.Error})
+		return
+	}
+	out := map[string]any{
+		"ok":             true,
+		"name":           resp.Name,
+		"effective_mode": resp.EffectiveMode,
+	}
+	if resp.Control != nil {
+		out["control"] = resp.Control
+	}
+	if resp.CancelError != "" {
+		out["cancel_error"] = resp.CancelError
+	}
+	if resp.MsgID != "" {
+		out["messageId"] = resp.MsgID
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+type spawnDTO struct {
+	Agent     string   `json:"agent"`
+	Cwd       string   `json:"cwd,omitempty"`
+	ProjectID string   `json:"project_id,omitempty"`
+	Model     string   `json:"model,omitempty"`
+	Title     string   `json:"title,omitempty"`
+	Tags      []string `json:"tags,omitempty"`
+	Prompt    string   `json:"prompt,omitempty"`
+}
+
+func (s *server) handleSpawn(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+	if !checkMutatingPost(w, r) {
+		return
+	}
+	if s.spawnFn == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "host spawn unavailable"})
+		return
+	}
+	var in spawnDTO
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		if isBodyTooLarge(err) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "request body too large"})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bad json: " + err.Error()})
+		return
+	}
+	resp := s.spawnFn(r.Context(), proto.Request{
+		Op:        "spawn",
+		From:      "user-web",
+		Agent:     in.Agent,
+		Cwd:       in.Cwd,
+		ProjectID: in.ProjectID,
+		Model:     in.Model,
+		Title:     in.Title,
+		Tags:      in.Tags,
+		Prompt:    in.Prompt,
+	})
+	if !resp.Ok {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": resp.Error})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"spawned": resp.Spawned,
+	})
+}
+
 type configUpdateDTO struct {
 	Updates map[string]any `json:"updates,omitempty"`
 	Unsets  []string       `json:"unsets,omitempty"`
@@ -499,7 +672,8 @@ func (s *server) configPayload(extra map[string]any) (map[string]any, error) {
 			"port":      cfg.Web.Port,
 			"token_set": cfg.Web.Token != "",
 		},
-		"bus": cfg.Bus,
+		"bus":     cfg.Bus,
+		"control": cfg.Control,
 		"service": map[string]any{
 			"autostart": cfg.Service.AutoStart,
 			"platform":  svc.Platform,
@@ -589,7 +763,7 @@ func (s *server) handleConfig(w http.ResponseWriter, r *http.Request) {
 			strUpdates[canon] = sv
 			if canon == "service.autostart" {
 				autostartTouched = true
-			} else {
+			} else if canon != "control.allow_peer" && canon != "control.max_spawn_depth" {
 				restartRequired = true
 			}
 		}
@@ -603,7 +777,7 @@ func (s *server) handleConfig(w http.ResponseWriter, r *http.Request) {
 			normUnsets = append(normUnsets, canon)
 			if canon == "service.autostart" {
 				autostartTouched = true
-			} else {
+			} else if canon != "control.allow_peer" && canon != "control.max_spawn_depth" {
 				restartRequired = true
 			}
 		}
