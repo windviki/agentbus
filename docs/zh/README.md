@@ -19,6 +19,7 @@
 |---|---|
 | [install.md](install.md) | npm / 源码 / 各 agent 接线 / 卸载 / 排障 |
 | [design.md](design.md) | 目标、token 经济学、架构、身份与生命周期、消息模型与投递梯子、Web/A2A/MCP 边界、防风暴、可靠性、安全、失败模式、未来方向 |
+| [orchestration-and-agy-push.md](orchestration-and-agy-push.md) | Antigravity 等待 timer / 空闲原生唤醒方案与三层轻量会话控制面（软停止/暂停/恢复、活宿主原生新开会话、能力矩阵与权限护栏） |
 | [protocol.md](protocol.md) | 参考手册：CLI、hook JSON、本地 IPC op、消息类型、HTTP/A2A、MCP、环境变量 |
 | [adoption.md](adoption.md) | 会话如何接受这套通讯：未铺垫时的行为、session contract、信任边界、自主协商时机、实测记录 |
 | [usage-audit.md](usage-audit.md) | 历史会话使用审计：agentbus 实际被怎样调用、发现、已落地改动、后续项 |
