@@ -6,6 +6,40 @@ All notable user-visible changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.10.1] - 2027-01-01
+
+### Fixed
+
+- Fixed severe horizontal overflow on mobile portrait viewports (360px–430px) in
+  the Web Dashboard: switched mobile `.shell` grid to `minmax(0, 1fr)`, bounded
+  quoted previews, swarm relay banners and code blocks inside viewport width,
+  and compacted the mobile topbar (single-icon theme toggle, icon-only New
+  Session button, Settings button always reachable, sender identity moved to the
+  mobile drawer footer).
+- Fixed mobile portrait vertical chrome crowding and touch ergonomics: added
+  collapsible message search and collapsible session detail/control strips
+  (keeping active `HOLD`/`STOP` banners visible), full-width 4-tab filters, a
+  compact single-row input + send composer with touch Enter-for-newline
+  behavior, `viewport-fit=cover` safe-area inset padding, iOS 16px input
+  anti-zoom, and full-height swipe-to-close session drawer.
+- Fixed sidebar session names truncating to a few characters by placing agent
+  and short-SID badges underneath the full session name (improving both mobile
+  and desktop readability).
+- Fixed Settings and New Session modals clipping off-screen on narrow phones by
+  converting them to single-column bottom sheets, resetting scroll position on
+  open (preventing mobile keyboard auto-jump on Spawn), and adding a global
+  `.hidden` rule so unused `env-badge` and conditional form rows stay hidden.
+
+### Changed
+
+- Synced English and Chinese documentation (`README.md`, `README.zh-CN.md`,
+  `npm/cli/README.md`, `docs/{design,protocol,install,testing,publishing}.md`,
+  and `docs/zh/` mirrors) with current defaults and features (`bus.busy_ttl`
+  20m default, `bus.subagent_idle_ttl`, Antigravity `PreInvocation` and
+  out-of-turn `agentapi` wake, `halt`/`pause`/`resume`/`spawn` CLI, Kimi 10
+  hooks, Claude 9 hooks, Windows `-NoAutostart`, full environment variable
+  reference, and mobile portrait dashboard support).
+
 ## [0.10.0] - 2027-01-01
 
 ### Added
