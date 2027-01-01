@@ -30,7 +30,7 @@ func newTestServer(t *testing.T) *Server {
 		started:   time.Now(),
 		statePath: filepath.Join(dir, "state.json"),
 		b:         bus.New(bus.DefaultOptions()),
-		retryAt:   map[string]time.Time{},
+		retryAt:   map[string]nativeRetry{},
 	}
 }
 
@@ -566,7 +566,7 @@ func TestDispatchMetaNamingRelayAndStateRoundTrip(t *testing.T) {
 		started:   time.Now(),
 		statePath: s.statePath,
 		b:         bus.New(bus.DefaultOptions()),
-		retryAt:   map[string]time.Time{},
+		retryAt:   map[string]nativeRetry{},
 	}
 	s2.loadState()
 
@@ -613,7 +613,7 @@ func TestDispatchMetaNamingRelayAndStateRoundTrip(t *testing.T) {
 		started:   time.Now(),
 		statePath: legacyPath,
 		b:         bus.New(bus.DefaultOptions()),
-		retryAt:   map[string]time.Time{},
+		retryAt:   map[string]nativeRetry{},
 	}
 	sLegacy.loadState()
 	whoLegacy, _ := sLegacy.dispatch(&proto.Request{Op: "who"})

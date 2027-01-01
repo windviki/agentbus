@@ -184,12 +184,9 @@ func formatOverlapAge(sec int64) string {
 }
 
 func shortSID(id string) string {
-	raw := strings.TrimPrefix(strings.TrimSpace(id), "sid:")
+	raw := bus.ShortSID(id)
 	if raw == "" {
 		return "-"
-	}
-	if len(raw) > 8 {
-		return raw[:8]
 	}
 	return raw
 }

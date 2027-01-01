@@ -123,40 +123,45 @@ Example:
   agentbus announce "refactoring tag filter in ~/proj-wt-auth"
 `,
 	"send": `
-agentbus send — message another session, or broadcast
+agentbus send — message another session, multiple sessions, or broadcast
 
 Usage:
-  agentbus send [--kind chat|request|reply|notice|urgent] [--to TARGET] [--reply-to ID]
-                [--global] [--from NAME] [--session KEY] [--json] <target|all> "message"
+  agentbus send [--kind chat|request|reply|notice|urgent] [--to TARGET]... [--reply-to ID]
+                [--global] [--working] [--from NAME] [--session KEY] [--json] <target|a,b|all> "message"
 
 Flags:
   --kind     chat (default) | request (a reply is expected) | reply | notice (no reply
              needed) | urgent (real interruption; wakes idle sessions)
-  --to       target instead of the positional one
+  --to       target instead of the positional one (repeatable for fan-out)
   --reply-to message id this answers (agentbus reply sets it for you)
   --global   with target all: every repo instead of only yours
+  --working  with target all: send only to currently working sessions (skip idle)
   --from     send as another name (humans default to "user")
 
 ` + targetHelp + `
+        Pass comma-separated targets (alice,bob) or repeat --to to fan out to multiple peers.
 
 Notes:
   * A directed request wakes an idle peer when its harness supports push;
     chat and notice wait for its next natural boundary.
+  * When a target is idle without native wake or paused (HOLD), a note is
+    printed immediately so you know the message will wait for its next turn.
   * Need an answer without blocking: ask --wait 0. Need to block: ask.
   * You cannot message yourself; "all" never includes the sender.
 
 Example:
-  agentbus send --kind notice bob "tag importer tests moved to tests/tag-import.spec.ts"
+  agentbus send --kind notice bob,carol "tag importer tests moved to tests/tag-import.spec.ts"
 `,
 	"notify": `
 agentbus notify — one-way FYI, no reply expected, never wakes an idle session
 
 Usage:
-  agentbus notify [--global] [--to TARGET] [--from NAME] [--session KEY] [--json] <target|all> "information"
+  agentbus notify [--global] [--working] [--to TARGET]... [--from NAME] [--session KEY] [--json] <target|a,b|all> "information"
 
 ` + targetHelp + `
   --global   with target all: every repo instead of only yours
-  --to       target instead of the positional one
+  --working  with target all: send only to currently working sessions (skip idle)
+  --to       target instead of the positional one (repeatable for fan-out)
 
 Use it to warn peers before heavy builds, installs, DB resets or shared-ref
 surgery. To publish your own status, use agentbus announce.
@@ -165,22 +170,26 @@ Example:
   agentbus notify all "running the full build, ~5m"
 `,
 	"ask": `
-agentbus ask — send a request and wait for the reply
+agentbus ask — send a request (or urgent request) and wait for the reply
 
 Usage:
-  agentbus ask [--wait N] [--to TARGET] [--session KEY] [--json] <target> "question"
+  agentbus ask [--wait N] [--urgent | --kind request|urgent] [--to TARGET] [--session KEY] [--json] <target> "question"
 
 Flags:
-  --wait N  seconds to wait (default 60, env AGENTBUS_ASK_WAIT); 0 = queue and return now
-  --to      target instead of the positional one
+  --wait N   seconds to wait (default 60, env AGENTBUS_ASK_WAIT); 0 = queue and return now
+  --urgent   send as kind=urgent (wakes peers even under AGENTBUS_WAKE=urgent; human/real emergencies only)
+  --kind K   request (default) | urgent
+  --to       target instead of the positional one
 
 ` + targetHelp + `
 
 Notes:
   * A working peer answers at its next tool boundary. The request wakes an
     idle peer where the harness supports push.
-  * On timeout the request stays queued: a late reply is injected into your
-    context automatically, so do not poll for it.
+  * If the peer leaves the bus while you wait, ask exits immediately instead
+    of waiting out the timeout.
+  * On timeout, any native push error or non-wakeable idle/HOLD state is shown
+    directly; the request stays queued and a late reply is injected automatically.
   * --wait 0 turns ask into a non-blocking request (same as send --kind request).
 
 Example:
@@ -203,11 +212,12 @@ Example:
 agentbus inbox — read messages addressed to this session
 
 Usage:
-  agentbus inbox [--wait N] [--peek] [--session KEY] [--json]
+  agentbus inbox [--wait N] [--peek] [--history|--all] [--session KEY] [--json]
 
 Flags:
-  --wait N  long-poll up to N seconds for new mail
-  --peek    read without marking delivered (hooks will deliver it again)
+  --wait N         long-poll up to N seconds for new mail
+  --peek           read without marking delivered (hooks will deliver it again)
+  --history, --all also show recently delivered messages alongside any unread mail
 
 Hooks deliver peer mail automatically at your next tool boundary, so you
 rarely need this; use it after a daemon restart or when a hook could not run.
@@ -216,14 +226,31 @@ When the inbox is empty the last delivered message is shown for context.
 Example:
   agentbus inbox --wait 30
 `,
+	"whoami": `
+agentbus whoami — print this session's resolved bus identity and capabilities
+
+Usage:
+  agentbus whoami [--session KEY] [--json]
+
+Shows your bus name, short SID, agent harness, activity state, announced
+status, workspace, and live push/wake/control capabilities.
+`,
+	"list": `
+agentbus list — alias for agentbus who
+
+Usage:
+  agentbus list [--all|-a] [--find Q|-q Q] [--sid ID] [--repo R] [--title T] [--agent A]
+                [--working] [-v] [--json]
+`,
 	"receipt": `
 agentbus receipt — per-recipient delivery state of one message
 
 Usage:
   agentbus receipt <message-id> [--json]
 
-States: queued → pushing → accepted. Accepted means the harness took the
-transport, not that the model processed it; a reply is the only proof of that.
+States: queued → pushing → accepted | expired | undelivered. Accepted means
+the harness took the transport, not that the model processed it; a reply is
+the only proof of that.
 
 Example:
   agentbus receipt m18ef2bb748047491-14

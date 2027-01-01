@@ -543,6 +543,7 @@ export function apply(ctx) {
         },
         reply_to: { type: 'string', description: 'optional message id this message replies to' },
         global: { type: 'boolean', description: 'with to="all": broadcast across all repos instead of only yours' },
+        working_only: { type: 'boolean', description: 'with to="all": send only to currently working sessions (skip idle)' },
       },
       output: outputText,
       timeoutMs: 15000,
@@ -551,6 +552,7 @@ export function apply(ctx) {
         if (args.kind) cliArgs.push('--kind', String(args.kind))
         if (args.reply_to) cliArgs.push('--reply-to', String(args.reply_to))
         if (args.global) cliArgs.push('--global')
+        if (args.working_only) cliArgs.push('--working')
         cliArgs.push(String(args.to), String(args.text))
         return cliResultText(await runCli(cliArgs, toolAgent(exec)))
       },
@@ -566,6 +568,7 @@ export function apply(ctx) {
         to: { type: 'string', required: true, description: 'session name, sid:<id> or ≥4-char prefix, title:<text>, repo:<name>, or <parent>/<child>' },
         text: { type: 'string', required: true, description: 'the question, one line' },
         wait_seconds: { type: 'number', description: 'max seconds to wait (default 60; 0 = queue and return now)' },
+        urgent: { type: 'boolean', description: 'send as kind=urgent (real emergencies / human requests only)' },
       },
       output: outputText,
       timeoutMs: ASK_TIMEOUT_MS,
@@ -578,6 +581,7 @@ export function apply(ctx) {
         if (hasExplicitWait && Number.isFinite(wait) && wait >= 0) {
           cliArgs.push('--wait', String(Math.min(wait, 170)))
         }
+        if (args?.urgent) cliArgs.push('--urgent')
         cliArgs.push(String(args.to), String(args.text))
         return cliResultText(await runCli(cliArgs, toolAgent(exec), {
           timeoutMs: (Math.min(Math.max(Number.isFinite(wait) ? wait : defaultWait, 1), 170) + 10) * 1000,

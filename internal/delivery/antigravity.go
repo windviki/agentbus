@@ -37,7 +37,7 @@ func canPushAntigravity(s bus.Session) bool {
 
 func validAntigravityConvID(raw string) bool {
 	id := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "sid:"))
-	if id == "" || len(id) > 128 {
+	if id == "" || len(id) > 128 || id[0] == '-' {
 		return false
 	}
 	for i := 0; i < len(id); i++ {
@@ -49,6 +49,16 @@ func validAntigravityConvID(raw string) bool {
 		}
 	}
 	return true
+}
+
+// AntigravityAddrKey returns a canonical loopback origin key (scheme://host:port)
+// for matching sessions hosted by the same local Antigravity Language Server.
+func AntigravityAddrKey(addr string) string {
+	u, ok := antigravityLoopbackEndpoint(addr, "")
+	if !ok {
+		return ""
+	}
+	return strings.ToLower(strings.TrimRight(u, "/"))
 }
 
 func antigravityLoopbackEndpoint(addr, path string) (string, bool) {

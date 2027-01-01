@@ -93,11 +93,12 @@ var tools = []toolDef{
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"to":       map[string]any{"type": "string", "description": "session name, sid:<id>, title:<q>, repo:<q>, <parent>/<child>, or \"all\""},
-				"body":     map[string]any{"type": "string", "description": "one line"},
-				"kind":     map[string]any{"type": "string", "enum": []string{"chat", "request", "reply", "notice", "urgent"}},
-				"reply_to": map[string]any{"type": "string", "description": "optional messageId this message replies to"},
-				"global":   map[string]any{"type": "boolean", "description": "broadcast across all repos (default for to=\"all\" is same repo)"},
+				"to":           map[string]any{"type": "string", "description": "session name, sid:<id>, title:<q>, repo:<q>, <parent>/<child>, or \"all\""},
+				"body":         map[string]any{"type": "string", "description": "one line"},
+				"kind":         map[string]any{"type": "string", "enum": []string{"chat", "request", "reply", "notice", "urgent"}},
+				"reply_to":     map[string]any{"type": "string", "description": "optional messageId this message replies to"},
+				"global":       map[string]any{"type": "boolean", "description": "broadcast across all repos (default for to=\"all\" is same repo)"},
+				"working_only": map[string]any{"type": "boolean", "description": "with to=\"all\": send only to currently working sessions (skip idle)"},
 			},
 			"required": []string{"to", "body"},
 		},
@@ -113,6 +114,7 @@ var tools = []toolDef{
 				"to":           map[string]any{"type": "string", "description": "session name, sid:<id>, title:<q>, repo:<q>, or <parent>/<child>"},
 				"body":         map[string]any{"type": "string", "description": "the question, one line"},
 				"wait_seconds": map[string]any{"type": "number", "description": fmt.Sprintf("max seconds to wait (default %d; 0 = queue and return now)", bus.DefaultAskWait)},
+				"urgent":       map[string]any{"type": "boolean", "description": "send as kind=urgent (real emergencies / human requests only; wakes peers under AGENTBUS_WAKE=urgent)"},
 			},
 			"required": []string{"to", "body"},
 		},
@@ -751,8 +753,9 @@ func (r *runner) callTool(params json.RawMessage) (string, bool) {
 			replyTo = str("replyTo")
 		}
 		global, _ := args["global"].(bool)
+		workingOnly, _ := args["working_only"].(bool)
 		resp, err := client.Call(r.home, true, proto.Request{
-			Op: "send", ID: key, To: str("to"), Body: str("body"), Kind: str("kind"), ReplyTo: replyTo, Global: global,
+			Op: "send", ID: key, To: str("to"), Body: str("body"), Kind: str("kind"), ReplyTo: replyTo, Global: global, WorkingOnly: workingOnly,
 		})
 		if err != nil {
 			return err.Error(), true
@@ -767,15 +770,19 @@ func (r *runner) callTool(params json.RawMessage) (string, bool) {
 		if resp.Skipped > 0 {
 			skipNote = fmt.Sprintf(" (%d in other repos skipped; pass global=true to include)", resp.Skipped)
 		}
+		warnNote := ""
+		if resp.DeliveryWarning != "" {
+			warnNote = "; note: " + resp.DeliveryWarning
+		}
 		if resp.RelayedVia != "" {
-			return fmt.Sprintf("message %s relayed to @%s via '%s' (relayed_via=%s, relayed_target=%s, %d recipient(s))%s; inspect acceptance with agentbus_receipt",
-				resp.MsgID, resp.RelayedTarget, resp.RelayedVia, resp.RelayedVia, resp.RelayedTarget, resp.Recipients, skipNote), false
+			return fmt.Sprintf("message %s relayed to @%s via '%s' (relayed_via=%s, relayed_target=%s, %d recipient(s))%s%s; inspect acceptance with agentbus_receipt",
+				resp.MsgID, resp.RelayedTarget, resp.RelayedVia, resp.RelayedVia, resp.RelayedTarget, resp.Recipients, skipNote, warnNote), false
 		}
 		target := resp.Peer
 		if target == "" {
 			target = str("to")
 		}
-		return fmt.Sprintf("message %s queued for '%s' (%d recipient(s))%s; inspect acceptance with agentbus_receipt", resp.MsgID, target, resp.Recipients, skipNote), false
+		return fmt.Sprintf("message %s queued for '%s' (%d recipient(s))%s%s; inspect acceptance with agentbus_receipt", resp.MsgID, target, resp.Recipients, skipNote, warnNote), false
 
 	case "agentbus_ask":
 		key, err := r.sessionID()
@@ -783,8 +790,12 @@ func (r *runner) callTool(params json.RawMessage) (string, bool) {
 			return err.Error(), true
 		}
 		wait := num("wait_seconds", float64(bus.DefaultAskWaitSeconds()))
+		askKind := ""
+		if u, _ := args["urgent"].(bool); u {
+			askKind = bus.KindUrgent
+		}
 		resp, err := client.Call(r.home, true, proto.Request{
-			Op: "ask", ID: key, To: str("to"), Body: str("body"),
+			Op: "ask", ID: key, To: str("to"), Body: str("body"), Kind: askKind,
 			WaitMs: int(wait * 1000),
 		})
 		if err != nil {
@@ -798,15 +809,33 @@ func (r *runner) callTool(params json.RawMessage) (string, bool) {
 			target = str("to")
 		}
 		if len(resp.Messages) == 0 {
+			if resp.TargetGone {
+				return fmt.Sprintf("'%s' left the bus while waiting for a reply — proceed", target), false
+			}
+			diag := resp.DeliveryWarning
+			if resp.PushError != "" {
+				if diag != "" {
+					diag += "; last push failed: " + resp.PushError
+				} else {
+					diag = "last push failed: " + resp.PushError
+				}
+			}
+			warnNote := ""
+			if diag != "" {
+				warnNote = " (" + diag + ")"
+			}
 			if resp.RelayedVia != "" {
 				if wait == 0 {
-					return fmt.Sprintf("request %s relayed to @%s via '%s' (relayed_via=%s, relayed_target=%s); the reply will arrive in your context automatically",
-						resp.MsgID, resp.RelayedTarget, resp.RelayedVia, resp.RelayedVia, resp.RelayedTarget), false
+					return fmt.Sprintf("request %s relayed to @%s via '%s' (relayed_via=%s, relayed_target=%s); the reply will arrive in your context automatically%s",
+						resp.MsgID, resp.RelayedTarget, resp.RelayedVia, resp.RelayedVia, resp.RelayedTarget, warnNote), false
 				}
-				return fmt.Sprintf("no reply from @%s (relayed_via=%s, relayed_target=%s) before timeout — the request stays queued and a late reply arrives automatically; proceed", resp.RelayedTarget, resp.RelayedVia, resp.RelayedTarget), false
+				return fmt.Sprintf("no reply from @%s (relayed_via=%s, relayed_target=%s) before timeout — the request stays queued and a late reply arrives automatically; proceed%s", resp.RelayedTarget, resp.RelayedVia, resp.RelayedTarget, warnNote), false
 			}
 			if wait == 0 {
-				return fmt.Sprintf("request %s queued for '%s'; the reply will arrive in your context automatically — no need to poll", resp.MsgID, target), false
+				return fmt.Sprintf("request %s queued for '%s'; the reply will arrive in your context automatically — no need to poll%s", resp.MsgID, target, warnNote), false
+			}
+			if diag != "" {
+				return fmt.Sprintf("no reply from '%s' before timeout — %s; the request stays queued and a late reply will arrive automatically, so proceed", target, diag), false
 			}
 			return fmt.Sprintf("no reply from '%s' before timeout — the request stays queued and a late reply will arrive in your context automatically, so proceed (the peer may be mid-task, or idle on a harness without native push)", target), false
 		}
@@ -963,14 +992,7 @@ func searchQuery(args map[string]any, str func(string) string) bus.SearchQuery {
 }
 
 func shortSID(id string) string {
-	raw := strings.TrimPrefix(strings.TrimSpace(id), "sid:")
-	if raw == "" {
-		return ""
-	}
-	if len(raw) > 8 {
-		return raw[:8]
-	}
-	return raw
+	return bus.ShortSID(id)
 }
 
 func mcpSessionMatchesSelf(s bus.Session, q bus.SearchQuery) bool {

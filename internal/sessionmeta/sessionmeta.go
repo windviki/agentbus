@@ -193,9 +193,16 @@ func cleanSingleLine(s string) string {
 	return strings.Join(fields, " ")
 }
 
+func isSyntheticBusTitle(s string) bool {
+	low := strings.ToLower(strings.TrimSpace(s))
+	return strings.HasPrefix(low, "[agentbus]") ||
+		strings.HasPrefix(low, "[agentbus ") ||
+		strings.HasPrefix(low, "<hook_result")
+}
+
 func cleanTitle(s string) string {
 	s = cleanSingleLine(s)
-	if s == "" {
+	if s == "" || isSyntheticBusTitle(s) {
 		return ""
 	}
 	return truncRunes(s, maxTitleRunes)

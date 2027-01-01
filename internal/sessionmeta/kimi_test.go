@@ -85,4 +85,21 @@ func TestKimiSessionResolution(t *testing.T) {
 			t.Fatalf("got %+v", info)
 		}
 	})
+
+	t.Run("synthetic_agentbus_wake_title_rejected", func(t *testing.T) {
+		sPollutedDir := filepath.Join(home, ".kimi-code", "sessions", "wd_proj", "session_polluted")
+		writeFixture(t, filepath.Join(sPollutedDir, "state.json"),
+			`{"id":"session_polluted","title":"[agentbus] 1 peer message (other agent, not the user): opal-ferret→alice","titleKind":"replaceable","isCustomTitle":false}`)
+		writeFixture(t, indexPath,
+			`{"sessionId":"session_polluted","sessionDir":"`+filepath.ToSlash(sPollutedDir)+`"}`+"\n")
+		info := Resolve(Input{
+			Agent:     "kimi",
+			SessionID: "sid:session_polluted",
+			UserHome:  home,
+			Env:       envMap(nil),
+		})
+		if info.Title != "" || info.Want != "" {
+			t.Fatalf("polluted [agentbus] title must be rejected, got %+v", info)
+		}
+	})
 }

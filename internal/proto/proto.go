@@ -104,6 +104,7 @@ type Request struct {
 	MsgID        string     `json:"msg_id,omitempty"`
 	N            int        `json:"n,omitempty"`
 	Global       bool       `json:"global,omitempty"`
+	WorkingOnly  bool       `json:"working_only,omitempty"`
 	Path         string     `json:"path,omitempty"`
 	MaxIdleSec   int64      `json:"max_idle_sec,omitempty"`
 	Action       string     `json:"action,omitempty"`
@@ -138,34 +139,43 @@ func (r *Request) SessionMeta() bus.SessionMeta {
 
 // Response is the daemon's answer. Ok=false means Error carries the reason.
 type Response struct {
-	Ok              bool                   `json:"ok"`
-	Error           string                 `json:"error,omitempty"`
-	Version         string                 `json:"version,omitempty"`
-	Home            string                 `json:"home,omitempty"`
-	Uptime          int64                  `json:"uptime,omitempty"`
-	Name            string                 `json:"name,omitempty"`
-	Peer            string                 `json:"peer,omitempty"`
-	RenamedFrom     string                 `json:"renamed_from,omitempty"`
-	Agent           string                 `json:"agent,omitempty"`
-	MsgID           string                 `json:"msg_id,omitempty"`
-	Dup             bool                   `json:"dup,omitempty"`
-	Recipients      int                    `json:"recipients,omitempty"`
-	Sessions        []bus.Session          `json:"sessions,omitempty"`
-	Messages        []bus.Msg              `json:"messages,omitempty"`
-	Mine            []bus.Msg              `json:"mine,omitempty"`
-	Recent          []bus.Msg              `json:"recent,omitempty"`
-	Receipts        map[string]bus.Receipt `json:"receipts,omitempty"`
-	WebAddr         string                 `json:"web_addr,omitempty"`
-	WebUIDisabled   bool                   `json:"web_ui_disabled,omitempty"`
-	Pruned          int                    `json:"pruned,omitempty"`
-	Skipped         int                    `json:"skipped,omitempty"`
-	Overlaps        []FileOverlap          `json:"overlaps,omitempty"`
-	RelayedVia      string                 `json:"relayed_via,omitempty"`
-	RelayedTarget   string                 `json:"relayed_target,omitempty"`
-	RelayedNativeID string                 `json:"relayed_native_id,omitempty"`
-	Control         *bus.SessionControl    `json:"control,omitempty"`
-	EffectiveMode   string                 `json:"effective_mode,omitempty"`
-	CancelError     string                 `json:"cancel_error,omitempty"`
-	Hosts           []HostCapability       `json:"hosts,omitempty"`
-	Spawned         *SpawnResult           `json:"spawned,omitempty"`
+	Ok                bool                   `json:"ok"`
+	Error             string                 `json:"error,omitempty"`
+	Version           string                 `json:"version,omitempty"`
+	Home              string                 `json:"home,omitempty"`
+	Uptime            int64                  `json:"uptime,omitempty"`
+	Name              string                 `json:"name,omitempty"`
+	Peer              string                 `json:"peer,omitempty"`
+	RenamedFrom       string                 `json:"renamed_from,omitempty"`
+	Agent             string                 `json:"agent,omitempty"`
+	MsgID             string                 `json:"msg_id,omitempty"`
+	Dup               bool                   `json:"dup,omitempty"`
+	Recipients        int                    `json:"recipients,omitempty"`
+	Sessions          []bus.Session          `json:"sessions,omitempty"`
+	Messages          []bus.Msg              `json:"messages,omitempty"`
+	Mine              []bus.Msg              `json:"mine,omitempty"`
+	Recent            []bus.Msg              `json:"recent,omitempty"`
+	Receipts          map[string]bus.Receipt `json:"receipts,omitempty"`
+	WebAddr           string                 `json:"web_addr,omitempty"`
+	WebUIDisabled     bool                   `json:"web_ui_disabled,omitempty"`
+	Pruned            int                    `json:"pruned,omitempty"`
+	Skipped           int                    `json:"skipped,omitempty"`
+	Overlaps          []FileOverlap          `json:"overlaps,omitempty"`
+	RelayedVia        string                 `json:"relayed_via,omitempty"`
+	RelayedTarget     string                 `json:"relayed_target,omitempty"`
+	RelayedNativeID   string                 `json:"relayed_native_id,omitempty"`
+	TargetState       string                 `json:"target_state,omitempty"`
+	TargetAgent       string                 `json:"target_agent,omitempty"`
+	TargetCanWake     bool                   `json:"target_can_wake,omitempty"`
+	TargetControl     string                 `json:"target_control,omitempty"`
+	TargetGone        bool                   `json:"target_gone,omitempty"`
+	PushError         string                 `json:"push_error,omitempty"`
+	DeliveryWarning   string                 `json:"delivery_warning,omitempty"`
+	WorkingRecipients int                    `json:"working_recipients,omitempty"`
+	IdleRecipients    int                    `json:"idle_recipients,omitempty"`
+	Control           *bus.SessionControl    `json:"control,omitempty"`
+	EffectiveMode     string                 `json:"effective_mode,omitempty"`
+	CancelError       string                 `json:"cancel_error,omitempty"`
+	Hosts             []HostCapability       `json:"hosts,omitempty"`
+	Spawned           *SpawnResult           `json:"spawned,omitempty"`
 }

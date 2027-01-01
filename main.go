@@ -54,8 +54,10 @@ func run(args []string) int {
 		return cmdHook(rest)
 	case "register":
 		return cmdRegister(rest)
-	case "who":
+	case "who", "list", "ls":
 		return cmdWho(rest)
+	case "whoami":
+		return cmdWhoami(rest)
 	case "peers":
 		return cmdPeers(rest)
 	case "state":
@@ -131,21 +133,22 @@ Usage:
                                              # hook-output JSON (nothing when idle)
   agentbus register [--name bob] [--agent A] # join manually (name auto-generated if omitted)
   agentbus who [-a|--all] [--find Q|--sid ID|--repo R|--title T|--agent A] [--working] [-v|--json]
-                                             # sessions working right now (search auto-includes idle)
+                                             # sessions working right now (alias: list)
+  agentbus whoami [--json]                   # print your resolved bus identity and capabilities
   agentbus peers [--cwd DIR] [-a|--all] [--find Q|--sid ID|--repo R|--title T|--agent A] [--working] [--json]
                                              # you are '<name>' + working sessions in YOUR worktree / repo
                                              #   and everywhere else; enough at task start
   agentbus state working|idle                # report this session's turn state (hooks do
                                              # this automatically at turn boundaries)
   agentbus announce "fixing auth in wt-auth" # publish your status
-  agentbus send [--kind chat|request|reply|notice|urgent] [--global] <target|all|--to T> "message"
-                                             # queue a peer / broadcast / swarm-relay message
+  agentbus send [--kind chat|request|reply|notice|urgent] [--global] [--working] <target|a,b|all|--to T> "message"
+                                             # queue a peer / fan-out / broadcast / swarm-relay message
                                              #   target: name | sid:<id> | title:<q> | repo:<q> | <parent>/<child>
   agentbus receipt <message-id> [--json]     # per-recipient delivery acceptance
-  agentbus ask <target|--to T> "question" [--wait 60] # send a request and wait for the reply
+  agentbus ask <target|--to T> "question" [--wait 60] [--urgent] # send a request (or urgent) and wait for the reply
                                              #   a late reply is injected automatically; --wait 0 returns now
   agentbus reply "message" [--to <name>]     # answer the latest peer message
-  agentbus notify [--global] <target|all|--to T> "information" # one-way notice (--global for all repos)
+  agentbus notify [--global] [--working] <target|a,b|all|--to T> "information" # one-way notice (--global for all repos)
   agentbus halt <target> [--reason "..."]    # stop a live session's turn (native cancel or hook boundary)
   agentbus pause <target> [--reason "..."] [--cancel] # hold a session at hook boundaries until resumed
   agentbus resume <target> [--message "..."] # clear a hold/halt (optional wake message)
@@ -153,8 +156,8 @@ Usage:
   agentbus spawn --list                      # start a new session on a live host / list host capabilities
   agentbus primer                            # print the session contract a harness
                                              # should load (system prompt / AGENTS.md)
-  agentbus inbox [--wait 60] [--peek]        # read your messages (hooks deliver mail
-                                             #   automatically; this is only to catch up)
+  agentbus inbox [--wait 60] [--peek] [--history|--all] # read your messages (hooks deliver mail
+                                             #   automatically; --history includes recent delivered)
   agentbus <command> --help                  # usage, flags and examples for one command
                                              # (or: agentbus help <command>)
   agentbus prune [--idle 24h | --all]        # evict stale idle sessions
@@ -2405,7 +2408,10 @@ func cmdHook(args []string) int {
 		}
 		if kimi {
 			peek := false
-			_, _ = client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &peek, State: bus.StateWorking, Delivery: native})
+			resp, err := client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &peek, State: bus.StateWorking, Delivery: native})
+			if err == nil && !resp.Ok && strings.Contains(resp.Error, "unknown session") {
+				_, _, _ = registerForgotten(home, key, bus.StateWorking, cwd, agentLabel, native, &h, nil)
+			}
 			if eventName == "PreToolUse" || eventName == "PostToolUse" || eventName == "BeforeTool" {
 				_ = touchToolFile(home, key, h, cwd)
 			}
@@ -2416,7 +2422,12 @@ func cmdHook(args []string) int {
 			// mid-turn delivery before every model call. PreToolUse can still
 			// enforce an armed halt/hold directive immediately before a tool runs.
 			peek := false
-			resp, _ := client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &peek, State: bus.StateWorking, Delivery: native})
+			resp, err := client.Call(home, true, proto.Request{Op: "poll", ID: key, Ack: &peek, State: bus.StateWorking, Delivery: native})
+			if err == nil && !resp.Ok && strings.Contains(resp.Error, "unknown session") {
+				if reg, _, _ := registerForgotten(home, key, bus.StateWorking, cwd, agentLabel, native, &h, nil); reg != nil {
+					resp = *reg
+				}
+			}
 			if (eventName == "PreToolUse" || eventName == "BeforeTool") && resp.Ok && resp.Control != nil {
 				fmt.Print(agyDenyToolJSON(controlNotice(resp.Control)))
 				return 0
@@ -2483,6 +2494,11 @@ func cmdHook(args []string) int {
 		stopReq := proto.Request{Op: "poll", ID: key, Ack: &peek, State: bus.StateIdle, Waiting: waiting, Delivery: native}
 		applySessionMeta(&stopReq, resolveSessionMeta(metaAgent, key, cwd, &h), false)
 		resp, err := client.Call(home, true, stopReq)
+		if err == nil && !resp.Ok && strings.Contains(resp.Error, "unknown session") {
+			if reg, _, _ := registerForgotten(home, key, bus.StateIdle, cwd, agentLabel, native, &h, nil); reg != nil {
+				resp, err = client.Call(home, true, stopReq)
+			}
+		}
 		if err != nil || !resp.Ok || len(resp.Messages) == 0 {
 			return agyEmpty()
 		}
@@ -2947,6 +2963,7 @@ func cmdRegister(args []string) int {
 	req := proto.Request{
 		Op: "register", ID: key, Want: wantName, Agent: label, Cwd: cwd,
 		Repo: repo, Branch: gitBranch(cwd), Pid: pid, PidStart: pstart,
+		Delivery: nativeDeliveryForCLI(key),
 	}
 	applySessionMeta(&req, resolveSessionMeta(label, key, cwd, nil), true)
 	resp, err := client.Call(busHome(), true, req)
@@ -2965,6 +2982,86 @@ func cmdRegister(args []string) int {
 		return 0
 	}
 	fmt.Print(joinSummary(resp, cwd, repo))
+	return 0
+}
+
+func cmdWhoami(args []string) int {
+	fs := newFlagSet("whoami")
+	session := fs.String("session", "", "session key override")
+	asJSON := fs.Bool("json", false, "machine-readable output")
+	if err := parseFlags(fs, args); err != nil {
+		return failFlags(fs, err)
+	}
+	info := resolveCLISession("", *session)
+	if info.refused() {
+		return fail("%s", info.note)
+	}
+	if info.key == "" {
+		if *asJSON {
+			printJSON(map[string]any{"ok": true, "registered": false, "human": true})
+			return 0
+		}
+		fmt.Println("[agentbus] no agent session detected (human shell — pass --session <key> or run inside an agent)")
+		return 0
+	}
+	resp, err := client.Call(busHome(), true, proto.Request{Op: "who"})
+	if err != nil {
+		return fail("%v", err)
+	}
+	if !resp.Ok {
+		return fail("%s", resp.Error)
+	}
+	var self *bus.Session
+	for i := range resp.Sessions {
+		if resp.Sessions[i].ID == info.key {
+			s := resp.Sessions[i]
+			self = &s
+			break
+		}
+	}
+	if *asJSON {
+		printJSON(map[string]any{
+			"ok":         true,
+			"registered": self != nil,
+			"session_id": info.key,
+			"session":    self,
+		})
+		return 0
+	}
+	if self == nil {
+		fmt.Printf("[agentbus] session %s is not registered on the bus yet (run: agentbus announce \"...\" or agentbus register)\n", info.key)
+		return 0
+	}
+	where := tilde(self.Cwd)
+	if self.Branch != "" && self.Branch != "HEAD" {
+		where += "@" + self.Branch
+	}
+	line := fmt.Sprintf("[agentbus] you are '%s' (%s) [%s] · %s · %s", self.Name, shortSID(self.ID), self.Agent, sessionActivity(*self), where)
+	if self.Status != "" {
+		line += fmt.Sprintf(" · %q", truncFor(self.Status, 80))
+	}
+	fmt.Println(line)
+	if self.Capabilities != nil {
+		var caps []string
+		if self.Capabilities.Push {
+			caps = append(caps, "push")
+		}
+		if self.Capabilities.Wake {
+			caps = append(caps, "wake")
+		}
+		if self.Capabilities.Cancel {
+			caps = append(caps, "cancel")
+		}
+		if self.Capabilities.SoftStop {
+			caps = append(caps, "soft-stop")
+		}
+		if self.Capabilities.Spawn {
+			caps = append(caps, "spawn")
+		}
+		if len(caps) > 0 {
+			fmt.Printf("[agentbus] capabilities: %s\n", strings.Join(caps, ", "))
+		}
+	}
 	return 0
 }
 
@@ -3317,6 +3414,67 @@ func guardBody(body string) error {
 	return nil
 }
 
+type targetListFlag []string
+
+func (t *targetListFlag) String() string { return strings.Join(*t, ",") }
+func (t *targetListFlag) Set(v string) error {
+	if s := strings.TrimSpace(v); s != "" {
+		*t = append(*t, s)
+	}
+	return nil
+}
+
+// splitTargetSpecs expands comma-separated target lists (e.g. "alice,bob")
+// while keeping selector values that may legitimately contain commas
+// ("title:foo, bar", "repo:...") intact.
+func splitTargetSpecs(raw []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(v string) {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return
+		}
+		key := strings.ToLower(v)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, v)
+	}
+	for _, item := range raw {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		low := strings.ToLower(item)
+		if strings.HasPrefix(low, "title:") || strings.HasPrefix(low, "repo:") || !strings.Contains(item, ",") {
+			add(item)
+			continue
+		}
+		for _, part := range strings.Split(item, ",") {
+			add(part)
+		}
+	}
+	return out
+}
+
+// targetsAndBody accepts `<target|a,b> "message"` or repeatable `--to <target> "message"`.
+func targetsAndBody(args []string, toFlags []string) (targets []string, body string, ok bool) {
+	if len(toFlags) > 0 {
+		if len(args) != 1 {
+			return nil, "", false
+		}
+		targets = splitTargetSpecs(toFlags)
+		return targets, args[0], len(targets) > 0
+	}
+	if len(args) < 2 {
+		return nil, "", false
+	}
+	targets = splitTargetSpecs([]string{args[0]})
+	return targets, strings.Join(args[1:], " "), len(targets) > 0
+}
+
 // targetAndBody accepts `<target> "message"` or `--to <target> "message"`.
 // The flag form is what agents reach for first: reply and the MCP tools name
 // the recipient `to` (usage audit F5).
@@ -3333,6 +3491,13 @@ func targetAndBody(args []string, toFlag string) (target, body string, ok bool) 
 	return args[0], strings.Join(args[1:], " "), true
 }
 
+func broadcastBreakdown(resp proto.Response) string {
+	if resp.Recipients <= 0 || resp.IdleRecipients <= 0 {
+		return ""
+	}
+	return fmt.Sprintf(" (%d working, %d idle)", resp.WorkingRecipients, resp.IdleRecipients)
+}
+
 func cmdSend(args []string) int {
 	fs := newFlagSet("send")
 	session := fs.String("session", "", "session key override")
@@ -3341,7 +3506,9 @@ func cmdSend(args []string) int {
 	kindAlias := fs.String("type", "", "alias for --kind")
 	replyTo := fs.String("reply-to", "", "messageId this replies to")
 	global := fs.Bool("global", false, "broadcast across all repos (default for 'all' is same repo)")
-	toFlag := fs.String("to", "", "target (same as the positional <target>)")
+	workingOnly := fs.Bool("working", false, "with target all: send only to currently working sessions")
+	var toFlags targetListFlag
+	fs.Var(&toFlags, "to", "target (same as the positional <target>; repeatable)")
 	asJSON := fs.Bool("json", false, "")
 	if err := parseFlags(fs, args); err != nil {
 		return failFlags(fs, err)
@@ -3349,64 +3516,107 @@ func cmdSend(args []string) int {
 	if *kindAlias != "" {
 		*kind = *kindAlias
 	}
-	to, body, ok := targetAndBody(fs.Args(), *toFlag)
+	targets, body, ok := targetsAndBody(fs.Args(), []string(toFlags))
 	if !ok {
-		return fail("usage: agentbus send <target|all> \"message\" (help: agentbus send --help)")
+		return fail("usage: agentbus send <target|a,b|all> \"message\" (help: agentbus send --help)")
 	}
 	if err := guardBody(body); err != nil {
 		return fail("%v", err)
 	}
-	req := proto.Request{Op: "send", To: to, Body: body, Kind: *kind, ReplyTo: *replyTo, Global: *global}
-	isBroadcast := strings.EqualFold(to, "all") || strings.EqualFold(to, "#all")
 	var info sessionKeyInfo
+	baseReq := proto.Request{Op: "send", Body: body, Kind: *kind, ReplyTo: *replyTo, Global: *global, WorkingOnly: *workingOnly}
 	if *from != "" && *session == "" {
-		req.From = *from
+		baseReq.From = *from
 	} else if info = resolveCLISession("", *session); info.key != "" {
-		req.ID = info.key
+		baseReq.ID = info.key
 	}
-	if isBroadcast && !*global && req.ID == "" {
-		if cwd, err := os.Getwd(); err == nil {
-			req.Repo = gitRepo(cwd)
+	var jsonResults []proto.Response
+	failed := false
+	for _, to := range targets {
+		req := baseReq
+		req.To = to
+		isBroadcast := strings.EqualFold(to, "all") || strings.EqualFold(to, "#all")
+		if isBroadcast && !*global && req.ID == "" {
+			if cwd, err := os.Getwd(); err == nil {
+				req.Repo = gitRepo(cwd)
+			}
 		}
-	}
-	resp, err := callAs(info, req)
-	if err != nil {
-		return fail("%v", err)
-	}
-	if !resp.Ok {
-		return fail("%s", resp.Error)
+		resp, err := callAs(info, req)
+		if err != nil {
+			if len(targets) == 1 {
+				return fail("%v", err)
+			}
+			failed = true
+			if *asJSON {
+				jsonResults = append(jsonResults, proto.Response{Ok: false, Peer: to, Error: err.Error()})
+			} else {
+				fmt.Fprintf(os.Stderr, "agentbus: %s: %v\n", to, err)
+			}
+			continue
+		}
+		if !resp.Ok {
+			if len(targets) == 1 {
+				return fail("%s", resp.Error)
+			}
+			failed = true
+			if *asJSON {
+				resp.Peer = to
+				jsonResults = append(jsonResults, resp)
+			} else {
+				fmt.Fprintf(os.Stderr, "agentbus: %s: %s\n", to, resp.Error)
+			}
+			continue
+		}
+		if *asJSON {
+			if len(targets) == 1 {
+				printJSON(resp)
+				return 0
+			}
+			jsonResults = append(jsonResults, resp)
+			continue
+		}
+		skipNote := ""
+		if resp.Skipped > 0 {
+			skipNote = fmt.Sprintf(" (%d in other repos skipped; pass --global to include)", resp.Skipped)
+		}
+		peer := resp.Peer
+		if peer == "" {
+			peer = strings.ToLower(to)
+		}
+		switch {
+		case resp.Dup:
+			if len(targets) > 1 {
+				fmt.Printf("[agentbus] identical message to '%s' sent moments ago — suppressed\n", peer)
+			} else {
+				fmt.Println("[agentbus] identical message sent moments ago — suppressed")
+			}
+		case isBroadcast:
+			breakdown := broadcastBreakdown(resp)
+			if strings.EqualFold(*kind, "request") {
+				fmt.Printf("[agentbus] broadcast request queued for %d session(s)%s%s — replies are optional and it will not wake idle sessions\n", resp.Recipients, breakdown, skipNote)
+			} else {
+				fmt.Printf("[agentbus] broadcast queued for %d session(s)%s%s\n", resp.Recipients, breakdown, skipNote)
+			}
+		case resp.RelayedVia != "":
+			if strings.EqualFold(*kind, "request") {
+				fmt.Printf("[agentbus] request relayed to @%s via %s (%s) (a reply is expected)\n", resp.RelayedTarget, resp.RelayedVia, resp.MsgID)
+			} else {
+				fmt.Printf("[agentbus] relayed to @%s via %s (%s)\n", resp.RelayedTarget, resp.RelayedVia, resp.MsgID)
+			}
+		case strings.EqualFold(*kind, "request"):
+			fmt.Printf("[agentbus] request %s queued for '%s' (a reply is expected; native push wakes an idle peer when available)\n", resp.MsgID, peer)
+		default:
+			fmt.Printf("[agentbus] message %s queued for '%s'\n", resp.MsgID, peer)
+		}
+		if resp.DeliveryWarning != "" && !resp.Dup {
+			fmt.Printf("[agentbus] note: %s\n", resp.DeliveryWarning)
+		}
 	}
 	if *asJSON {
-		printJSON(resp)
-		return 0
+		printJSON(map[string]any{"ok": !failed, "results": jsonResults})
 	}
-	skipNote := ""
-	if resp.Skipped > 0 {
-		skipNote = fmt.Sprintf(" (%d in other repos skipped; pass --global to include)", resp.Skipped)
-	}
-	peer := resp.Peer
-	if peer == "" {
-		peer = strings.ToLower(to)
-	}
-	switch {
-	case resp.Dup:
-		fmt.Println("[agentbus] identical message sent moments ago — suppressed")
-	case isBroadcast:
-		if strings.EqualFold(*kind, "request") {
-			fmt.Printf("[agentbus] broadcast request queued for %d session(s)%s — replies are optional and it will not wake idle sessions\n", resp.Recipients, skipNote)
-		} else {
-			fmt.Printf("[agentbus] broadcast queued for %d session(s)%s\n", resp.Recipients, skipNote)
-		}
-	case resp.RelayedVia != "":
-		if strings.EqualFold(*kind, "request") {
-			fmt.Printf("[agentbus] request relayed to @%s via %s (%s) (a reply is expected)\n", resp.RelayedTarget, resp.RelayedVia, resp.MsgID)
-		} else {
-			fmt.Printf("[agentbus] relayed to @%s via %s (%s)\n", resp.RelayedTarget, resp.RelayedVia, resp.MsgID)
-		}
-	case strings.EqualFold(*kind, "request"):
-		fmt.Printf("[agentbus] request %s queued for '%s' (a reply is expected; native push wakes an idle peer when available)\n", resp.MsgID, peer)
-	default:
-		fmt.Printf("[agentbus] message %s queued for '%s'\n", resp.MsgID, peer)
+	if failed {
+		return 1
 	}
 	return 0
 }
@@ -3453,12 +3663,15 @@ func cmdReceipt(args []string) int {
 	return 0
 }
 
-// cmdAsk: request-reply. Sends kind=request and blocks (long-poll) for the
-// peer's answer, which is printed and thereby consumed (no double delivery).
+// cmdAsk: request-reply. Sends kind=request (or kind=urgent with --urgent /
+// --kind urgent) and blocks (long-poll) for the peer's answer, which is
+// printed and thereby consumed (no double delivery).
 func cmdAsk(args []string) int {
 	fs := newFlagSet("ask")
 	session := fs.String("session", "", "session key override")
 	waitS := fs.Int("wait", bus.DefaultAskWaitSeconds(), "seconds to wait for the reply (0 = queue and return now)")
+	urgent := fs.Bool("urgent", false, "send as kind=urgent (real emergencies / human requests only)")
+	kindFlag := fs.String("kind", bus.KindRequest, "request (default) | urgent")
 	toFlag := fs.String("to", "", "target (same as the positional <target>)")
 	asJSON := fs.Bool("json", false, "")
 	if err := parseFlags(fs, args); err != nil {
@@ -3466,6 +3679,16 @@ func cmdAsk(args []string) int {
 	}
 	if *waitS < 0 {
 		return fail("--wait must be >= 0")
+	}
+	askKind := strings.ToLower(strings.TrimSpace(*kindFlag))
+	if askKind == "" {
+		askKind = bus.KindRequest
+	}
+	if *urgent {
+		askKind = bus.KindUrgent
+	}
+	if askKind != bus.KindRequest && askKind != bus.KindUrgent {
+		return fail("ask --kind must be request or urgent (help: agentbus ask --help)")
 	}
 	to, body, ok := targetAndBody(fs.Args(), *toFlag)
 	if !ok {
@@ -3479,7 +3702,7 @@ func cmdAsk(args []string) int {
 		return fail("%v", err)
 	}
 	resp, err := callAs(info, proto.Request{
-		Op: "ask", ID: info.key, To: to, Body: body, WaitMs: *waitS * 1000,
+		Op: "ask", ID: info.key, To: to, Body: body, Kind: askKind, WaitMs: *waitS * 1000,
 	})
 	if err != nil {
 		return fail("%v", err)
@@ -3489,7 +3712,7 @@ func cmdAsk(args []string) int {
 	}
 	if *asJSON {
 		printJSON(resp)
-		if len(resp.Messages) == 0 && *waitS > 0 {
+		if len(resp.Messages) == 0 && (*waitS > 0 || resp.TargetGone) {
 			return 1
 		}
 		return 0
@@ -3499,17 +3722,39 @@ func cmdAsk(args []string) int {
 		peer = strings.ToLower(to)
 	}
 	if len(resp.Messages) == 0 {
+		if resp.TargetGone {
+			fmt.Printf("[agentbus] '%s' left the bus while waiting for a reply — carry on\n", peer)
+			return 1
+		}
 		if *waitS == 0 {
-			if resp.RelayedVia != "" {
+			if resp.Dup {
+				fmt.Printf("[agentbus] identical request to '%s' was already queued moments ago (%s) — suppressed\n", peer, resp.MsgID)
+			} else if resp.RelayedVia != "" {
 				fmt.Printf("[agentbus] request %s relayed to @%s via %s; the reply will arrive in your context automatically (receipt %s)\n", resp.MsgID, resp.RelayedTarget, resp.RelayedVia, resp.MsgID)
-				return 0
+			} else {
+				fmt.Printf("[agentbus] request %s queued for '%s'; the reply will arrive in your context automatically — no need to poll\n", resp.MsgID, peer)
 			}
-			fmt.Printf("[agentbus] request %s queued for '%s'; the reply will arrive in your context automatically — no need to poll\n", resp.MsgID, peer)
+			if resp.DeliveryWarning != "" {
+				fmt.Printf("[agentbus] note: %s\n", resp.DeliveryWarning)
+			}
 			return 0
 		}
 		if resp.RelayedVia != "" {
 			fmt.Printf("[agentbus] no reply from @%s via %s within %ds — the request stays queued and a late reply will arrive in your context automatically; carry on\n",
 				resp.RelayedTarget, resp.RelayedVia, *waitS)
+			if resp.DeliveryWarning != "" {
+				fmt.Printf("[agentbus] note: %s\n", resp.DeliveryWarning)
+			}
+			return 1
+		}
+		if resp.PushError != "" {
+			fmt.Printf("[agentbus] no reply from '%s' within %ds — native push failed (%s); the request stays queued for its next turn, carry on\n",
+				peer, *waitS, resp.PushError)
+			return 1
+		}
+		if resp.DeliveryWarning != "" {
+			fmt.Printf("[agentbus] no reply from '%s' within %ds — %s; the request stays queued and a late reply will arrive in your context automatically, so carry on\n",
+				peer, *waitS, resp.DeliveryWarning)
 			return 1
 		}
 		fmt.Printf("[agentbus] no reply from '%s' within %ds — the request stays queued and a late reply will arrive in your context automatically, so carry on (the peer may be mid-task, or idle on a harness without native push; roster: agentbus who)\n",
@@ -3574,52 +3819,106 @@ func cmdNotify(args []string) int {
 	session := fs.String("session", "", "session key override")
 	from := fs.String("from", "", "sender name override")
 	global := fs.Bool("global", false, "broadcast across all repos (default for 'all' is same repo)")
-	toFlag := fs.String("to", "", "target (same as the positional <target>)")
+	workingOnly := fs.Bool("working", false, "with target all: send only to currently working sessions")
+	var toFlags targetListFlag
+	fs.Var(&toFlags, "to", "target (same as the positional <target>; repeatable)")
 	asJSON := fs.Bool("json", false, "")
 	if err := parseFlags(fs, args); err != nil {
 		return failFlags(fs, err)
 	}
-	to, body, ok := targetAndBody(fs.Args(), *toFlag)
+	targets, body, ok := targetsAndBody(fs.Args(), []string(toFlags))
 	if !ok {
 		// The common miss is `notify "status"` — publishing one's own status is announce.
-		return fail("usage: agentbus notify <target|all> \"information\" — to publish your own status use: agentbus announce \"...\" (help: agentbus notify --help)")
+		return fail("usage: agentbus notify <target|a,b|all> \"information\" — to publish your own status use: agentbus announce \"...\" (help: agentbus notify --help)")
 	}
 	if err := guardBody(body); err != nil {
 		return fail("%v", err)
 	}
-	req := proto.Request{Op: "send", To: to, Body: body, Kind: "notice", Global: *global}
-	isBroadcast := strings.EqualFold(to, "all") || strings.EqualFold(to, "#all")
+	baseReq := proto.Request{Op: "send", Body: body, Kind: "notice", Global: *global, WorkingOnly: *workingOnly}
 	var info sessionKeyInfo
 	if *from != "" && *session == "" {
-		req.From = *from
+		baseReq.From = *from
 	} else if info = resolveCLISession("", *session); info.key != "" {
-		req.ID = info.key
+		baseReq.ID = info.key
 	}
-	if isBroadcast && !*global && req.ID == "" {
-		if cwd, err := os.Getwd(); err == nil {
-			req.Repo = gitRepo(cwd)
+	var jsonResults []proto.Response
+	failed := false
+	for _, to := range targets {
+		req := baseReq
+		req.To = to
+		isBroadcast := strings.EqualFold(to, "all") || strings.EqualFold(to, "#all")
+		if isBroadcast && !*global && req.ID == "" {
+			if cwd, err := os.Getwd(); err == nil {
+				req.Repo = gitRepo(cwd)
+			}
+		}
+		resp, err := callAs(info, req)
+		if err != nil {
+			if len(targets) == 1 {
+				return fail("%v", err)
+			}
+			failed = true
+			if *asJSON {
+				jsonResults = append(jsonResults, proto.Response{Ok: false, Peer: to, Error: err.Error()})
+			} else {
+				fmt.Fprintf(os.Stderr, "agentbus: %s: %v\n", to, err)
+			}
+			continue
+		}
+		if !resp.Ok {
+			if len(targets) == 1 {
+				return fail("%s", resp.Error)
+			}
+			failed = true
+			if *asJSON {
+				resp.Peer = to
+				jsonResults = append(jsonResults, resp)
+			} else {
+				fmt.Fprintf(os.Stderr, "agentbus: %s: %s\n", to, resp.Error)
+			}
+			continue
+		}
+		if *asJSON {
+			if len(targets) == 1 {
+				printJSON(resp)
+				return 0
+			}
+			jsonResults = append(jsonResults, resp)
+			continue
+		}
+		if resp.Dup {
+			if len(targets) > 1 {
+				fmt.Printf("[agentbus] identical notice to '%s' sent moments ago — suppressed\n", to)
+			} else {
+				fmt.Println("[agentbus] identical notice sent moments ago — suppressed")
+			}
+			continue
+		}
+		if resp.RelayedVia != "" {
+			fmt.Printf("[agentbus] relayed to @%s via %s (%s)\n", resp.RelayedTarget, resp.RelayedVia, resp.MsgID)
+		} else if !isBroadcast && len(targets) > 1 {
+			peer := resp.Peer
+			if peer == "" {
+				peer = strings.ToLower(to)
+			}
+			fmt.Printf("[agentbus] notice %s queued for '%s'\n", resp.MsgID, peer)
+		} else {
+			skipNote := ""
+			if resp.Skipped > 0 {
+				skipNote = fmt.Sprintf(" (%d in other repos skipped; pass --global to include)", resp.Skipped)
+			}
+			fmt.Printf("[agentbus] notice queued for %d session(s)%s%s\n", resp.Recipients, broadcastBreakdown(resp), skipNote)
+		}
+		if resp.DeliveryWarning != "" {
+			fmt.Printf("[agentbus] note: %s\n", resp.DeliveryWarning)
 		}
 	}
-	resp, err := callAs(info, req)
-	if err != nil {
-		return fail("%v", err)
-	}
-	if !resp.Ok {
-		return fail("%s", resp.Error)
-	}
 	if *asJSON {
-		printJSON(resp)
-		return 0
+		printJSON(map[string]any{"ok": !failed, "results": jsonResults})
 	}
-	if resp.RelayedVia != "" {
-		fmt.Printf("[agentbus] relayed to @%s via %s (%s)\n", resp.RelayedTarget, resp.RelayedVia, resp.MsgID)
-		return 0
+	if failed {
+		return 1
 	}
-	skipNote := ""
-	if resp.Skipped > 0 {
-		skipNote = fmt.Sprintf(" (%d in other repos skipped; pass --global to include)", resp.Skipped)
-	}
-	fmt.Printf("[agentbus] notice queued for %d session(s)%s\n", resp.Recipients, skipNote)
 	return 0
 }
 
@@ -3678,10 +3977,13 @@ func cmdInbox(args []string) int {
 	session := fs.String("session", "", "session key override")
 	waitS := fs.Int("wait", 0, "long-poll up to N seconds")
 	peek := fs.Bool("peek", false, "read without marking delivered")
+	history := fs.Bool("history", false, "also show recently delivered messages")
+	allFlag := fs.Bool("all", false, "alias for --history")
 	asJSON := fs.Bool("json", false, "")
 	if err := parseFlags(fs, args); err != nil {
 		return failFlags(fs, err)
 	}
+	showHistory := *history || *allFlag
 	info, code := requireSession(*session)
 	if code != 0 {
 		return code
@@ -3696,11 +3998,31 @@ func cmdInbox(args []string) int {
 	if !resp.Ok {
 		return fail("%s", resp.Error)
 	}
+	var mine []bus.Msg
+	if showHistory {
+		if mr, err := client.Call(busHome(), true, proto.Request{Op: "mine", ID: info.key}); err == nil && mr.Ok {
+			mine = mr.Mine
+		}
+	}
 	if *asJSON {
+		if showHistory {
+			resp.Mine = mine
+		}
 		printJSON(resp)
 		return 0
 	}
 	if len(resp.Messages) == 0 {
+		if showHistory {
+			if len(mine) == 0 {
+				fmt.Print(inboxEmptyText(busHome(), info.key, *waitS > 0))
+				return 0
+			}
+			fmt.Println("[agentbus] no unread messages; recently delivered:")
+			for _, m := range mine {
+				fmt.Printf("  %s %s\n", formatLogTime(m.Ts), msgCompact(m))
+			}
+			return 0
+		}
 		// Three out of four inbox checks in the recorded usage found nothing.
 		// Show the newest delivered message so one check settles "did I miss
 		// it?" without another round of peeking (usage audit F3).
@@ -3708,6 +4030,24 @@ func cmdInbox(args []string) int {
 		return 0
 	}
 	fmt.Print(incomingText(resp.Messages))
+	if showHistory && len(mine) > 0 {
+		unreadIDs := make(map[string]bool, len(resp.Messages))
+		for _, m := range resp.Messages {
+			unreadIDs[m.ID] = true
+		}
+		var older []bus.Msg
+		for _, m := range mine {
+			if !unreadIDs[m.ID] {
+				older = append(older, m)
+			}
+		}
+		if len(older) > 0 {
+			fmt.Println("[agentbus] previously delivered:")
+			for _, m := range older {
+				fmt.Printf("  %s %s\n", formatLogTime(m.Ts), msgCompact(m))
+			}
+		}
+	}
 	return 0
 }
 

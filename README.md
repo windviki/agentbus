@@ -223,16 +223,17 @@ agentbus config [--get|get] <key> | [set] <key> <value> | [--unset|unset] <key>
 agentbus service status|install|uninstall|start|stop|restart
 agentbus hook                              # hook entrypoint (reads JSON on stdin)
 agentbus register [--name bob]             # join manually
-agentbus who [-a|--all] [-v|--json]         # sessions working now (--all: 25 freshest idle)
+agentbus who|list [-a|--all] [-v|--json]    # sessions working now (--all: 25 freshest idle)
+agentbus whoami [--json]                   # this session's bus name, SID, state, capabilities
 agentbus peers [--cwd DIR] [-a|--all] [--json] # you are '<name>' + working sessions by workspace
 agentbus state working|idle                # report this session's turn state (hooks do it)
 agentbus announce "fixing auth in wt-auth" # publish status
-agentbus send <name|all|--to T> "message"  # --kind chat|request|reply|notice|urgent [--global]
-agentbus receipt <message-id> [--json]     # queued / pushing / accepted per recipient
-agentbus ask <name|--to T> "question" [--wait 60] # request-reply; a late reply is injected; --wait 0 = async
+agentbus send <target|a,b|all> "message"   # --kind chat|request|reply|notice|urgent [--to T]... [--global] [--working]
+agentbus receipt <message-id> [--json]     # queued / pushing / accepted / expired / undelivered per recipient
+agentbus ask <name|--to T> "question" [--wait 60] [--urgent] # request-reply; exits early if target leaves; --wait 0 = async
 agentbus reply "message" [--to <name>]     # answer the newest peer message
-agentbus notify <name|all|--to T> "info"   # one-way notice [--global]
-agentbus inbox [--wait 60] [--peek]        # catch up (hooks deliver mail automatically)
+agentbus notify <target|a,b|all> "info"    # one-way notice [--to T]... [--global] [--working]
+agentbus inbox [--wait 60] [--peek] [--history] # catch up (hooks deliver mail automatically)
 agentbus <command> --help                  # usage, flags and examples for one command
 agentbus prune [--idle 0]                  # evict stale idle sessions
 agentbus primer                            # print the session contract

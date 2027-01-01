@@ -8,7 +8,7 @@
 |---|---|
 | 会话键 | 来自 hook JSON 或 `$AGENTBUS_SESSION_ID` 的 `sid:<uuid>`；否则按优先级取 harness 会话变量（活动 Antigravity 运行时的 `ANTIGRAVITY_CONVERSATION_ID`、`CLAUDE_CODE_SESSION_ID`、`CLAUDE_SESSION_ID`、`ZCODE_SESSION_ID`、`KIMI_SESSION_ID`）。多个同时存在时，与当前进程 harness 一致者优先，其次 daemon 已认识的（最后写入者的兄弟 pidmap 不会覆盖显式匹配的变量）。都没有（或仅有外部继承变量）时：`PreToolUse` / `BeforeTool` hook 为*本条命令*写入的命令关联映射，再是按工作区隔离的 pid→sid 映射（父目录与旧格式回退）；最后兜底 `pid:<pid>:<starttime>`。指向其他 harness 的变量来自父 shell 的继承，永远不会被据以行事或用来注册——那个会话还在线也一样；报错会点名该变量并建议 `--session <key>`。`AGENTBUS_AGENT` 可强制这一判定所用的 harness。ZCode 用三个变量名导出同一个 id，只要其中一个匹配，这个 key 就是本进程自己的。显式 `--session <key>` 原样使用（保留 `pid:` 与自定义 key） |
 | 名字 | 自动或指定；规范化为 `[a-z0-9-]{1,32}`；冲突追加 `-2` 等 |
-| 名字墓碑 | 离开后保留 1h |
+| 名字墓碑 | 离开后保留 1h（阻止裸名落入 title 子串匹配误投）；**同一会话 ID** 在 1h 内重新注册会自动收回原名字 |
 | 人类 | 无会话身份时为 `user`；看板默认 `user-web` |
 
 ## 2. CLI
@@ -23,25 +23,26 @@ agentbus config --init [--force] [--no-web] [--no-web-ui] [--no-autostart]
 agentbus service status|install|uninstall|start|stop|restart
 agentbus register [--name bob] [--agent dsh] [--cwd DIR] [--print-name] [--json]
                                         # --agent 同时声明 harness，继承的会话变量按它判定
-agentbus who [-a|--all] [--find Q|-q Q] [--sid ID] [--repo R] [--title T] [--agent A]
-             [--working] [-v|--json]   # 正在工作；--all 含空闲（最多列最近活跃的 25 个）
+agentbus who|list [-a|--all] [--find Q|-q Q] [--sid ID] [--repo R] [--title T] [--agent A]
+                  [--working] [-v|--json]   # 正在工作；--all 含空闲（最多列最近活跃的 25 个）
+agentbus whoami [--session KEY] [--json]    # 查看本会话解析到的名字、短 SID、状态与投递能力
 agentbus peers [--cwd DIR] [--session KEY] [-a|--all] [--find Q|...] [--working] [--json]
                                         # 首行 "you are '<name>'" + 按工作区分组（全组共享 25 条空闲上限）
 agentbus state working|idle
 agentbus announce "<status>"
-agentbus send [--json] [--global] [--kind chat|request|reply|notice|urgent] [--reply-to ID]
-              <name|all> "<msg>"      # 也支持 --to <target>；拒绝定向发给自己
-agentbus receipt <message-id> [--json] # 逐收件人投递回执
-agentbus ask [<name>|--to <name>] "<question>" [--wait 60] # 默认 60（AGENTBUS_ASK_WAIT）；
-                                        # 只接受晚于请求的回复；--wait 0 = 入队后立即返回
+agentbus send [--json] [--global] [--working] [--kind chat|request|reply|notice|urgent] [--reply-to ID]
+              [--to TARGET]... <target|a,b|all> "<msg>"  # 支持逗号扇出或重复 --to；拒绝定向发给自己；不可唤醒/暂停目标立即提示
+agentbus receipt <message-id> [--json] # 逐收件人投递回执（queued/pushing/accepted/expired/undelivered）
+agentbus ask [<name>|--to <name>] "<question>" [--wait 60] [--urgent|--kind request|urgent] # 默认 60（AGENTBUS_ASK_WAIT）；
+                                        # 只接受晚于请求的回复；目标离开立即退出；--wait 0 = 入队后立即返回
 agentbus reply "<msg>" [--to <name>]   # 无可答时说明发送者是否已离开或指向自己
-agentbus notify [--global] [--to <target>] <name|all> "<info>"
+agentbus notify [--global] [--working] [--to TARGET]... <target|a,b|all> "<info>"
 agentbus halt <target> [--reason "..."] [--json]
 agentbus pause <target> [--reason "..."] [--cancel] [--json]
 agentbus resume <target> [--message "..."] [--json]
 agentbus spawn --list [--json]
 agentbus spawn --agent antigravity|kimi [--cwd DIR] [--project ID] [--model M] [--title T] ["prompt"]
-agentbus inbox [--wait 60] [--peek] [--json]  # 为空时显示最后一条已投递消息
+agentbus inbox [--wait 60] [--peek] [--history|--all] [--json]  # 为空时显示最后一条已投递；--history 列出最近已投递历史
 agentbus <command> --help               # 查看单个子命令的用法、flag 与示例（或 agentbus help <command>）
 agentbus prune [--idle N]               # 清理陈旧空闲会话
 agentbus leave
@@ -96,16 +97,16 @@ reason 映射为 `agent.steer`。
 不要在 Windows 上假设端点是文件系统 socket。
 
 请求字段：`op, id, want, agent, cwd, repo, branch, pid, pid_start, status,
-state, delivery, to, from, body, kind, reply_to, wait_ms, ack, wake_only,
-wake_policy, active_only, claim, driver, error, msg_id, n`。
+state, delivery, to, from, body, kind, reply_to, global, working_only, wait_ms,
+ack, wake_only, wake_policy, active_only, claim, driver, error, msg_id, n`。
 
 | op | 关键字段 | 语义 |
 |---|---|---|
 | `ping` | — | daemon 存活 |
-| `register` | `id, want, agent, cwd, state?, delivery?` | 注册/刷新；返回名字与其他会话 |
+| `register` | `id, want, agent, cwd, state?, delivery?` | 注册/刷新（同 ID 1h 内重登收回原名）；返回名字与其他会话 |
 | `announce` | `id, status` | 更新公告 |
-| `send` | `to, body, kind, reply_to`（`id` 或 `from`） | 排队；返回 `msg_id`、`recipients`、`dup` |
-| `ask` | `id, to, body, wait_ms` | 定向 request；正数等待关联答复，0 排队即返回 |
+| `send` | `to, body, kind, reply_to, global?, working_only?`（`id` 或 `from`） | 排队；返回 `msg_id`、`recipients`、`working_recipients`、`idle_recipients`、`dup` 与投递诊断（`delivery_warning`、`target_state`、`target_can_wake`、`push_error`） |
+| `ask` | `id, to, body, kind?, wait_ms` | 定向 `request` 或 `urgent`；正数等待关联答复（目标离开立即返回 `target_gone: true`），0 排队即返回并附诊断 |
 | `reply` | `id, body, to?` | 回复最新可寻址消息并带 replyTo |
 | `poll` | `id, ack, wait_ms, state?, delivery?, wake_only?, active_only?, claim?` | peek/消费/占用；已接收消息进入 5 条复读区 |
 | `complete` | `id, claim, driver, error?` | 内部：接受或释放原生占用 |
@@ -120,8 +121,11 @@ wake_policy, active_only, claim, driver, error, msg_id, n`。
 | `spawn` | `agent, cwd?, project_id?, model?, title?, tags?, prompt?` | 在活着的 Antigravity LS 或 Kimi Server 上免认证新开会话（默认仅人类） |
 | `shutdown` | — | 停止 daemon |
 
-回执状态为 `queued`、`pushing`、`accepted`。`accepted` 仅表示 hook 或 Harness
-API 接受批次，不表示模型已处理。占用不持久化；恢复后 pushing 回执改回 queued。
+回执状态为 `queued`、`pushing`、`accepted`、`expired`、`undelivered`。
+`accepted` 仅表示 hook 或 Harness API 接受批次，不表示模型已处理。`expired`
+表示未读副本超过 6h TTL 或因 200 条收件箱上限被淘汰；`undelivered` 表示收件
+人离开或被超时回收时仍未投递的未读副本。占用不持久化；恢复后 pushing 回执
+改回 queued。
 
 wire 中的 `delivery` 为 `{driver, address?, native_id?, wake?, project_id?, bin?, token?}`。token 只允许
 出现在这个请求里；session 对象、`/api/state` 与 `state.json` 均不序列化它。
@@ -227,8 +231,8 @@ A2A 排队后同步返回，不代表模型已处理。streaming/tasks/artifacts
 | `agentbus_who` | `all?, query?, sid?, repo?, title?, agent?, working?` | `who` |
 | `agentbus_peers` | `all?, cwd?, query?, sid?, repo?, title?, agent?, working?`（首行 `you are '<name>'`） | `peers` |
 | `agentbus_announce` | `status` | `announce` |
-| `agentbus_send` | `to, body, kind?, global?` | `send` |
-| `agentbus_ask` | `to, body, wait_seconds?` | `ask` |
+| `agentbus_send` | `to, body, kind?, reply_to?, global?, working_only?` | `send` |
+| `agentbus_ask` | `to, body, wait_seconds?, urgent?` | `ask` |
 | `agentbus_reply` | `body, to?` | `reply` |
 | `agentbus_inbox` | `peek?, wait_seconds?` | `inbox` |
 | `agentbus_receipt` | `message_id` | `receipt` |

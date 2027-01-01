@@ -9,7 +9,7 @@ For rationale see [design.md](design.md); for installation see
 |---|---|
 | Session key | `sid:<uuid>` from hook JSON or `$AGENTBUS_SESSION_ID`; otherwise the harness session variables in precedence order (`ANTIGRAVITY_CONVERSATION_ID` in an active Antigravity runtime, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_SESSION_ID`, `ZCODE_SESSION_ID`, `KIMI_SESSION_ID`). When several are set, the one whose harness matches the process wins, then the one the daemon knows (the last-writer sibling pidmap never overrides an explicit matching variable). With no variable (or when only foreign inherited variables are present): the command-correlated map a `PreToolUse` / `BeforeTool` hook wrote for *this* command, then the workspace-scoped pid→sid maps (parent-directory and legacy fallback); final fallback `pid:<pid>:<starttime>`. A variable naming another harness is inherited from a parent shell and is never acted as or registered under — not even when that session is live; the error names the variable and suggests `--session <key>`. `AGENTBUS_AGENT` forces the harness for this judgment. ZCode exports one id under three variable names; a key is this process's own as soon as one of them matches. Explicit `--session <key>` is used verbatim (preserving `pid:` and custom keys) |
 | Name | generated or requested; normalized to `[a-z0-9-]{1,32}`; collisions get `-2` etc. |
-| Tombstone | a departed name is reserved for 1h |
+| Tombstone | a departed name is reserved for 1h (preventing bare title-substring fallthrough); the **same session ID** re-registering within 1h reclaims its previous name |
 | Human | no session identity means `user`; dashboard defaults to `user-web` |
 
 ## 2. CLI
@@ -25,27 +25,27 @@ agentbus service status|install|uninstall|start|stop|restart
 agentbus register [--name bob] [--agent dsh] [--cwd DIR] [--print-name] [--json]
                                         # --agent also asserts the harness an inherited
                                         # session variable is judged against
-agentbus who [-a|--all] [--find Q|-q Q] [--sid ID] [--repo R] [--title T] [--agent A]
-             [--working] [-v|--json]   # working now; --all includes idle (25 most recent)
+agentbus who|list [-a|--all] [--find Q|-q Q] [--sid ID] [--repo R] [--title T] [--agent A]
+                  [--working] [-v|--json]   # working now; --all includes idle (25 most recent)
+agentbus whoami [--session KEY] [--json]    # resolved identity, short SID, state, capabilities
 agentbus peers [--cwd DIR] [--session KEY] [-a|--all] [--find Q|...] [--working] [--json]
                                         # "you are '<name>'" + sessions grouped by workspace (25 idle cap across all groups)
 agentbus state working|idle
 agentbus announce "<status>"
-agentbus send [--json] [--global] [--kind chat|request|reply|notice|urgent] [--reply-to ID]
-              <name|all> "<msg>"      # --to <target> instead of the positional
-                                        # a directed send to your own name is refused
-agentbus receipt <message-id> [--json] # per-recipient delivery receipts
-agentbus ask [<name>|--to <name>] "<question>" [--wait 60] # default 60 (AGENTBUS_ASK_WAIT);
+agentbus send [--json] [--global] [--working] [--kind chat|request|reply|notice|urgent] [--reply-to ID]
+              [--to TARGET]... <target|a,b|all> "<msg>"  # comma fan-out or repeatable --to; refuses self-send; warns on non-wakeable/paused target
+agentbus receipt <message-id> [--json] # per-recipient delivery receipts (queued/pushing/accepted/expired/undelivered)
+agentbus ask [<name>|--to <name>] "<question>" [--wait 60] [--urgent|--kind request|urgent] # default 60 (AGENTBUS_ASK_WAIT);
                                         # only a reply that postdates the request answers;
-                                        # --wait 0 = queue and return now
+                                        # exits early if target leaves; --wait 0 = queue and return now
 agentbus reply "<msg>" [--to <name>]   # "no recent peer message" says whether the sender left
-agentbus notify [--global] [--to <target>] <name|all> "<info>"
+agentbus notify [--global] [--working] [--to TARGET]... <target|a,b|all> "<info>"
 agentbus halt <target> [--reason "..."] [--json]
 agentbus pause <target> [--reason "..."] [--cancel] [--json]
 agentbus resume <target> [--message "..."] [--json]
 agentbus spawn --list [--json]
 agentbus spawn --agent antigravity|kimi [--cwd DIR] [--project ID] [--model M] [--title T] ["prompt"]
-agentbus inbox [--wait 60] [--peek] [--json]  # empty: shows the last delivered message
+agentbus inbox [--wait 60] [--peek] [--history|--all] [--json]  # empty: shows last delivered; --history lists recent delivered mail
 agentbus <command> --help               # usage, flags and examples for one command (or: agentbus help <command>)
 agentbus prune [--idle N]               # evict stale idle sessions
 agentbus leave
@@ -103,16 +103,16 @@ The wire format is one JSON-lines request/response per line on every platform:
 Go client transport rather than assuming a filesystem socket on Windows.
 
 Request fields: `op, id, want, agent, cwd, repo, branch, pid, pid_start,
-status, state, delivery, to, from, body, kind, reply_to, wait_ms, ack,
-wake_only, wake_policy, active_only, claim, driver, error, msg_id, n`.
+status, state, delivery, to, from, body, kind, reply_to, global, working_only,
+wait_ms, ack, wake_only, wake_policy, active_only, claim, driver, error, msg_id, n`.
 
 | op | Important fields | Semantics |
 |---|---|---|
 | `ping` | — | daemon alive |
-| `register` | `id, want, agent, cwd, state?, delivery?` | register/refresh; returns name + other sessions |
+| `register` | `id, want, agent, cwd, state?, delivery?` | register/refresh (same ID within 1h reclaims prior name); returns name + other sessions |
 | `announce` | `id, status` | update status |
-| `send` | `to, body, kind, reply_to` (`id` or `from`) | queue; returns `msg_id`, `recipients`, `dup` |
-| `ask` | `id, to, body, wait_ms` | direct request; positive wait consumes correlated reply; zero returns after queueing |
+| `send` | `to, body, kind, reply_to, global?, working_only?` (`id` or `from`) | queue; returns `msg_id`, `recipients`, `working_recipients`, `idle_recipients`, `dup`, and target delivery diagnostics (`delivery_warning`, `target_state`, `target_can_wake`, `push_error`) |
+| `ask` | `id, to, body, kind?, wait_ms` | direct `request` or `urgent`; positive wait consumes correlated reply or exits early with `target_gone: true` if peer leaves; zero returns after queueing with diagnostics |
 | `reply` | `id, body, to?` | reply to newest addressable message with replyTo |
 | `poll` | `id, ack, wait_ms, state?, delivery?, wake_only?, active_only?, claim?` | peek/consume/claim; accepted messages move to the 5-message re-read area |
 | `complete` | `id, claim, driver, error?` | internal: accept or release a native claim |
@@ -127,9 +127,12 @@ wake_only, wake_policy, active_only, claim, driver, error, msg_id, n`.
 | `spawn` | `agent, cwd?, project_id?, model?, title?, tags?, prompt?` | host-native spawn on live Antigravity LS or Kimi Server (human-only by default) |
 | `shutdown` | — | stop daemon |
 
-Receipt states are `queued`, `pushing`, `accepted`. `accepted` means the hook
-or Harness API accepted the batch, not that the model processed it. Claims are
-not persisted; pushing receipts become queued after restore.
+Receipt states are `queued`, `pushing`, `accepted`, `expired`, `undelivered`.
+`accepted` means the hook or Harness API accepted the batch, not that the model
+processed it. `expired` marks unread copies dropped by the 6h message TTL or
+200-message inbox cap; `undelivered` marks unread copies left behind when the
+recipient departed or was reaped. Claims are not persisted; pushing receipts
+become queued after restore.
 
 `delivery` on the wire is `{driver, address?, native_id?, wake?, project_id?, bin?, token?}`.
 The token is allowed in this request only. Session objects, `/api/state` and
@@ -245,8 +248,8 @@ tools/call.
 | `agentbus_who` | `all?, query?, sid?, repo?, title?, agent?, working?` | `who` |
 | `agentbus_peers` | `all?, cwd?, query?, sid?, repo?, title?, agent?, working?` (starts with `you are '<name>'`) | `peers` |
 | `agentbus_announce` | `status` | `announce` |
-| `agentbus_send` | `to, body, kind?, global?` | `send` |
-| `agentbus_ask` | `to, body, wait_seconds?` | `ask` |
+| `agentbus_send` | `to, body, kind?, reply_to?, global?, working_only?` | `send` |
+| `agentbus_ask` | `to, body, wait_seconds?, urgent?` | `ask` |
 | `agentbus_reply` | `body, to?` | `reply` |
 | `agentbus_inbox` | `peek?, wait_seconds?` | `inbox` |
 | `agentbus_receipt` | `message_id` | `receipt` |

@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -96,9 +98,11 @@ type Receipt struct {
 }
 
 const (
-	DeliveryQueued   = "queued"
-	DeliveryPushing  = "pushing"
-	DeliveryAccepted = "accepted"
+	DeliveryQueued      = "queued"
+	DeliveryPushing     = "pushing"
+	DeliveryAccepted    = "accepted"
+	DeliveryExpired     = "expired"
+	DeliveryUndelivered = "undelivered"
 )
 
 type Msg struct {
@@ -354,6 +358,15 @@ func DefaultOptions() Options {
 	}
 }
 
+// ReclaimEntry remembers which bus name a session ID held when it left so the
+// same session ID can reclaim its original name on re-registration (e.g. Kimi
+// wake after SessionEnd, Claude --resume, or Antigravity wake after idle reap)
+// instead of flipping to a new name and breaking in-flight reply correlation.
+type ReclaimEntry struct {
+	Name    string `json:"name"`
+	Expires int64  `json:"expires"`
+}
+
 // State is the persistable snapshot of the bus.
 type State struct {
 	Version  int                           `json:"version"`
@@ -364,6 +377,12 @@ type State struct {
 	Recent   []Msg                         `json:"recent,omitempty"`
 	Receipts map[string]map[string]Receipt `json:"receipts,omitempty"`
 	Tomb     map[string]int64              `json:"tomb"`
+	Reclaim  map[string]ReclaimEntry       `json:"reclaim,omitempty"`
+}
+
+type agyHostCred struct {
+	Token string
+	Bin   string
 }
 
 type claim struct {
@@ -386,6 +405,8 @@ type Bus struct {
 	claims   map[string]map[string]claim
 	receipts map[string]map[string]Receipt
 	tomb     map[string]int64 // name -> free-at unix
+	reclaim  map[string]ReclaimEntry
+	agyCreds map[string]agyHostCred // in-memory loopback LS credentials by normalized origin
 	recent   []Msg
 	rates    map[string][]int64
 	dup      map[string]dupEntry
@@ -429,6 +450,8 @@ func New(o Options) *Bus {
 		claims:   map[string]map[string]claim{},
 		receipts: map[string]map[string]Receipt{},
 		tomb:     map[string]int64{},
+		reclaim:  map[string]ReclaimEntry{},
+		agyCreds: map[string]agyHostCred{},
 		rates:    map[string][]int64{},
 		dup:      map[string]dupEntry{},
 		notify:   make(chan struct{}),
@@ -509,15 +532,29 @@ func (b *Bus) RegisterWithMeta(id, want, agent, cwd, branch string, pid int, pid
 		b.applyMetaLocked(s, meta)
 		return cloneSession(s), "", nil
 	}
-	parentForName := meta.ParentID
-	if strings.TrimSpace(parentForName) == "" {
-		parentForName = meta.RootID
-	}
-	name, renamed, err := b.pickNameLocked(want, id, parentForName)
-	if err != nil {
-		return nil, "", err
-	}
 	n := b.now()
+	var name, renamed string
+	var err error
+	reclaimed := false
+	if rec, ok := b.reclaim[id]; ok && rec.Expires > n && b.byName[rec.Name] == nil {
+		if want == "" || NormName(want) == rec.Name {
+			name = rec.Name
+			reclaimed = true
+			delete(b.tomb, rec.Name)
+			delete(b.reclaim, id)
+		}
+	}
+	if !reclaimed {
+		parentForName := meta.ParentID
+		if strings.TrimSpace(parentForName) == "" {
+			parentForName = meta.RootID
+		}
+		name, renamed, err = b.pickNameLocked(want, id, parentForName)
+		if err != nil {
+			return nil, "", err
+		}
+		delete(b.reclaim, id)
+	}
 	s := &Session{
 		ID: id, Name: name, Agent: agent, Cwd: cwd, Branch: branch,
 		Pid: pid, PidStart: pidStart, CreatedAt: n, LastSeen: n,
@@ -541,8 +578,15 @@ func (b *Bus) SetMeta(id string, meta SessionMeta) {
 	}
 }
 
+func isSyntheticBusTitle(s string) bool {
+	low := strings.ToLower(strings.TrimSpace(s))
+	return strings.HasPrefix(low, "[agentbus]") ||
+		strings.HasPrefix(low, "[agentbus ") ||
+		strings.HasPrefix(low, "<hook_result")
+}
+
 func (b *Bus) applyMetaLocked(s *Session, meta SessionMeta) {
-	if v := strings.TrimSpace(meta.Title); v != "" {
+	if v := strings.TrimSpace(meta.Title); v != "" && !isSyntheticBusTitle(v) {
 		s.Title = Trunc(v, MaxTitle)
 	}
 	if v := strings.TrimSpace(meta.NativeName); v != "" {
@@ -614,15 +658,73 @@ func (b *Bus) SetRepo(id, repo string) {
 	}
 }
 
+func agyAddrKey(addr string) string {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return ""
+	}
+	rawURL := addr
+	if !strings.Contains(rawURL, "://") {
+		rawURL = "http://" + rawURL
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
+	}
+	host := strings.ToLower(strings.Trim(u.Hostname(), "[]"))
+	if host == "" {
+		return ""
+	}
+	if host != "localhost" {
+		ip := net.ParseIP(host)
+		if ip == nil || !ip.IsLoopback() {
+			return ""
+		}
+	}
+	u.Path = ""
+	u.RawQuery = ""
+	u.Fragment = ""
+	return strings.ToLower(strings.TrimRight(u.String(), "/"))
+}
+
+func (b *Bus) hydrateAntigravityLocked(s *Session) {
+	if s == nil || s.Delivery == nil || s.Delivery.Driver != "antigravity" {
+		return
+	}
+	if s.Delivery.Token != "" {
+		return
+	}
+	key := agyAddrKey(s.Delivery.Address)
+	if key == "" {
+		return
+	}
+	cred, ok := b.agyCreds[key]
+	if !ok || cred.Token == "" {
+		return
+	}
+	s.Delivery.Token = cred.Token
+	if s.Delivery.Bin == "" && cred.Bin != "" {
+		s.Delivery.Bin = cred.Bin
+	}
+}
+
 func (b *Bus) SetDelivery(id string, d Delivery) error {
+	_, err := b.SetDeliveryHydrated(id, d)
+	return err
+}
+
+// SetDeliveryHydrated updates a session's native delivery metadata and returns
+// the IDs of any sibling sessions on the same loopback Antigravity Language
+// Server whose missing post-restart token was hydrated from this update.
+func (b *Bus) SetDeliveryHydrated(id string, d Delivery) ([]string, error) {
 	if d.Driver == "" {
-		return fmt.Errorf("%w: empty delivery driver", ErrBadInput)
+		return nil, fmt.Errorf("%w: empty delivery driver", ErrBadInput)
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	s := b.sess[id]
 	if s == nil {
-		return fmt.Errorf("%w: %s", ErrUnknownSession, id)
+		return nil, fmt.Errorf("%w: %s", ErrUnknownSession, id)
 	}
 	cp := d
 	if prev := s.Delivery; prev != nil && prev.Driver == cp.Driver {
@@ -643,7 +745,37 @@ func (b *Bus) SetDelivery(id string, d Delivery) error {
 		}
 	}
 	s.Delivery = &cp
-	return nil
+	var hydrated []string
+	if cp.Driver == "antigravity" {
+		if key := agyAddrKey(cp.Address); key != "" {
+			if cp.Token != "" {
+				if b.agyCreds == nil {
+					b.agyCreds = map[string]agyHostCred{}
+				}
+				cred := b.agyCreds[key]
+				cred.Token = cp.Token
+				if cp.Bin != "" {
+					cred.Bin = cp.Bin
+				}
+				b.agyCreds[key] = cred
+				// Hydrate sibling Antigravity sessions restored after a daemon
+				// restart that share the exact same loopback Language Server.
+				for _, other := range b.sess {
+					if other != s && other.Delivery != nil && other.Delivery.Driver == "antigravity" &&
+						other.Delivery.Token == "" && agyAddrKey(other.Delivery.Address) == key {
+						other.Delivery.Token = cred.Token
+						if other.Delivery.Bin == "" && cred.Bin != "" {
+							other.Delivery.Bin = cred.Bin
+						}
+						hydrated = append(hydrated, other.ID)
+					}
+				}
+			} else {
+				b.hydrateAntigravityLocked(s)
+			}
+		}
+	}
+	return hydrated, nil
 }
 
 // LiveSessionsWithDelivery returns cloned copies of all live sessions including
@@ -947,6 +1079,27 @@ func (b *Bus) ResolveTarget(to string) (ResolveResult, error) {
 	return b.resolveTargetLocked(to)
 }
 
+// SendOptions controls broadcast scoping and filtering for SendWithOptions.
+type SendOptions struct {
+	Repo        string
+	Global      bool
+	WorkingOnly bool
+}
+
+// SendResult carries full routing and target-liveness metadata for one send so
+// callers can surface immediate delivery warnings (idle peer without wake,
+// paused target, 0 working recipients) instead of silently queueing into a void.
+type SendResult struct {
+	Msg               Msg
+	Recipients        int
+	WorkingRecipients int
+	IdleRecipients    int
+	Skipped           int
+	Dup               bool
+	Resolved          *ResolveResult
+	Target            *Session
+}
+
 // Send routes one message. to = "all" broadcasts to every live session except
 // the sender. kind selects the delivery class (chat/request/reply/notice/
 // urgent); replyTo correlates a reply with the message it answers. Returns
@@ -960,8 +1113,8 @@ func (b *Bus) Send(from, to, body, kind, replyTo string) (Msg, int, bool, error)
 // SendDetailed routes one message and additionally returns target resolution
 // metadata (including coordinator relay details for unregistered workers).
 func (b *Bus) SendDetailed(from, to, body, kind, replyTo string) (Msg, int, bool, *ResolveResult, error) {
-	m, n, _, dup, res, err := b.sendCore(from, to, body, kind, replyTo, "", true)
-	return m, n, dup, res, err
+	res, err := b.sendCore(from, to, body, kind, replyTo, SendOptions{Global: true})
+	return res.Msg, res.Recipients, res.Dup, res.Resolved, err
 }
 
 // SendScoped routes one message with optional repository-scoped broadcasting.
@@ -970,39 +1123,46 @@ func (b *Bus) SendDetailed(from, to, body, kind, replyTo string) (Msg, int, bool
 // of skipped cross-repo peers is returned. If global == true or no repo scope
 // applies, broadcasts reach all live peers.
 func (b *Bus) SendScoped(from, to, body, kind, replyTo, repo string, global bool) (Msg, int, int, bool, error) {
-	m, n, skipped, dup, _, err := b.sendCore(from, to, body, kind, replyTo, repo, global)
-	return m, n, skipped, dup, err
+	res, err := b.sendCore(from, to, body, kind, replyTo, SendOptions{Repo: repo, Global: global})
+	return res.Msg, res.Recipients, res.Skipped, res.Dup, err
 }
 
 // SendScopedDetailed combines SendScoped's repository-scoped broadcast support
 // with SendDetailed's target resolution and relay metadata.
 func (b *Bus) SendScopedDetailed(from, to, body, kind, replyTo, repo string, global bool) (Msg, int, int, bool, *ResolveResult, error) {
-	return b.sendCore(from, to, body, kind, replyTo, repo, global)
+	res, err := b.sendCore(from, to, body, kind, replyTo, SendOptions{Repo: repo, Global: global})
+	return res.Msg, res.Recipients, res.Skipped, res.Dup, res.Resolved, err
 }
 
-func (b *Bus) sendCore(from, to, body, kind, replyTo, repo string, global bool) (Msg, int, int, bool, *ResolveResult, error) {
+// SendWithOptions routes one message and returns the full SendResult including
+// target state, capabilities, and working/idle recipient counts.
+func (b *Bus) SendWithOptions(from, to, body, kind, replyTo string, opt SendOptions) (SendResult, error) {
+	return b.sendCore(from, to, body, kind, replyTo, opt)
+}
+
+func (b *Bus) sendCore(from, to, body, kind, replyTo string, opt SendOptions) (SendResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.reapLocked(false)
 
 	rawBody := strings.TrimSpace(body)
 	if rawBody == "" || len(rawBody) > MaxBody {
-		return Msg{}, 0, 0, false, nil, fmt.Errorf("%w: body must be 1..%d bytes", ErrBadInput, MaxBody)
+		return SendResult{}, fmt.Errorf("%w: body must be 1..%d bytes", ErrBadInput, MaxBody)
 	}
 	from = NormName(from)
 	if from == "" {
-		return Msg{}, 0, 0, false, nil, fmt.Errorf("%w: empty sender", ErrBadInput)
+		return SendResult{}, fmt.Errorf("%w: empty sender", ErrBadInput)
 	}
 	kind = strings.ToLower(strings.TrimSpace(kind))
 	if kind == "" {
 		kind = KindChat
 	}
 	if !ValidKind(kind) {
-		return Msg{}, 0, 0, false, nil, fmt.Errorf("%w: kind must be chat|request|reply|notice|urgent", ErrBadInput)
+		return SendResult{}, fmt.Errorf("%w: kind must be chat|request|reply|notice|urgent", ErrBadInput)
 	}
 	now := b.now()
 	if !b.allowRateLocked(from, now) {
-		return Msg{}, 0, 0, false, nil, fmt.Errorf("%w: over %d msgs/min from %q — pause and summarize", ErrRateLimited, b.opt.RatePerMinute, from)
+		return SendResult{}, fmt.Errorf("%w: over %d msgs/min from %q — pause and summarize", ErrRateLimited, b.opt.RatePerMinute, from)
 	}
 
 	trimmedTo := strings.TrimSpace(to)
@@ -1017,6 +1177,7 @@ func (b *Bus) sendCore(from, to, body, kind, replyTo, repo string, global bool) 
 
 	var resolved *ResolveResult
 	var targets []*Session
+	var targetSnap *Session
 	skipped := 0
 	finalBody := rawBody
 	relayTarget := ""
@@ -1024,8 +1185,8 @@ func (b *Bus) sendCore(from, to, body, kind, replyTo, repo string, global bool) 
 
 	sender := b.byName[from]
 	scopeRepo := ""
-	if broadcast && !global {
-		scopeRepo = strings.TrimSpace(repo)
+	if broadcast && !opt.Global {
+		scopeRepo = strings.TrimSpace(opt.Repo)
 		if scopeRepo == "" && sender != nil {
 			scopeRepo = sender.Repo
 		}
@@ -1042,30 +1203,37 @@ func (b *Bus) sendCore(from, to, body, kind, replyTo, repo string, global bool) 
 				skipped++
 				continue
 			}
+			if opt.WorkingOnly && !b.workingLocked(s, now) {
+				continue
+			}
 			targets = append(targets, s)
 		}
 	} else {
 		res, err := b.resolveTargetLocked(trimmedTo)
 		if err != nil {
-			return Msg{}, 0, 0, false, nil, err
+			return SendResult{}, err
 		}
 		resCopy := res
 		resolved = &resCopy
 		liveTarget := b.sess[res.Session.ID]
 		if liveTarget == nil {
-			return Msg{}, 0, 0, false, nil, fmt.Errorf("%w: no live session %q%s", ErrUnknownSession, trimmedTo, b.suggestLocked(trimmedTo))
+			return SendResult{}, fmt.Errorf("%w: no live session %q%s", ErrUnknownSession, trimmedTo, b.suggestLocked(trimmedTo))
 		}
 		// A directed message to the sender's own name never reaches another
 		// session: on a shared-PID host it is the visible symptom of a shell
 		// resolving to a sibling's identity (usage audit F4). A relay through
 		// the coordinator's own delegate is a legitimate self-address.
 		if sender != nil && sender.ID == liveTarget.ID && !res.Relayed {
-			return Msg{}, 0, 0, false, nil, fmt.Errorf(
+			return SendResult{}, fmt.Errorf(
 				"%w: %q is this session's own name — a message to yourself never reaches another session; if you meant a peer, this shell resolves to the wrong identity (see: agentbus doctor --probe)",
 				ErrBadInput, from)
 		}
 		dest = liveTarget.Name
 		targets = []*Session{liveTarget}
+		snap := cloneSession(liveTarget)
+		snap.Working = b.workingLocked(liveTarget, now)
+		snap.Capabilities = CapabilitiesFor(*snap)
+		targetSnap = snap
 		if res.Relayed {
 			relayTarget = res.RelayTarget
 			relayNativeID = res.RelayNativeID
@@ -1077,9 +1245,12 @@ func (b *Bus) sendCore(from, to, body, kind, replyTo, repo string, global bool) 
 	if scopeRepo != "" {
 		scopeKey = "repo:" + pathutil.Key(scopeRepo)
 	}
+	if broadcast && opt.WorkingOnly {
+		scopeKey += ":working"
+	}
 	key := from + "\x00" + dest + "\x00" + relayTarget + "\x00" + kind + "\x00" + scopeKey + "\x00" + rawBody
 	if d, ok := b.dup[key]; ok && now-d.ts < dupWindowS {
-		return d.m, 0, 0, true, resolved, nil
+		return SendResult{Msg: d.m, Dup: true, Resolved: resolved, Target: targetSnap}, nil
 	}
 
 	m := Msg{
@@ -1100,13 +1271,24 @@ func (b *Bus) sendCore(from, to, body, kind, replyTo, repo string, global bool) 
 	// dashboard) agrees on broadcast vs one-to-one.
 	if human {
 		m.Recipients = 1
+		b.setReceiptLocked(m.ID, dest, Receipt{State: DeliveryAccepted, Driver: "web", UpdatedAt: now})
 	} else {
 		m.Recipients = len(targets)
 	}
+	workingCount, idleCount := 0, 0
 	for _, t := range targets {
+		if b.workingLocked(t, now) {
+			workingCount++
+		} else {
+			idleCount++
+		}
 		q := append(b.inbox[t.Name], m)
 		if len(q) > InboxCap {
+			dropped := q[:len(q)-InboxCap]
 			q = q[len(q)-InboxCap:]
+			for _, dm := range dropped {
+				b.markReceiptIfPendingLocked(dm.ID, t.Name, DeliveryExpired, "inbox full; oldest unread message dropped", now)
+			}
 		}
 		b.inbox[t.Name] = q
 		b.setReceiptLocked(m.ID, t.Name, Receipt{State: DeliveryQueued, UpdatedAt: now})
@@ -1118,9 +1300,17 @@ func (b *Bus) sendCore(from, to, body, kind, replyTo, repo string, global bool) 
 		b.notifyLocked()
 	}
 	if human {
-		return m, 1, 0, false, nil, nil
+		return SendResult{Msg: m, Recipients: 1}, nil
 	}
-	return m, len(targets), skipped, false, resolved, nil
+	return SendResult{
+		Msg:               m,
+		Recipients:        len(targets),
+		WorkingRecipients: workingCount,
+		IdleRecipients:    idleCount,
+		Skipped:           skipped,
+		Resolved:          resolved,
+		Target:            targetSnap,
+	}, nil
 }
 
 func formatRelayBody(body, target, nativeID string) string {
@@ -1190,7 +1380,11 @@ func (b *Bus) PollWithContext(ctx context.Context, id string, opt PollOptions) (
 		}
 		name := s.Name
 		now := b.now()
-		s.LastSeen = now
+		// Daemon-internal native push claims must not refresh LastSeen;
+		// otherwise periodic flush probes keep idle sessions alive forever.
+		if opt.Claim == "" {
+			s.LastSeen = now
+		}
 		if opt.ActiveOnly && !b.workingLocked(s, now) {
 			b.mu.Unlock()
 			return nil, name, nil
@@ -1360,7 +1554,8 @@ func (b *Bus) rememberAcceptedLocked(name string, msgs []Msg) {
 // TakeFrom waits for and removes the first message sent by peer. It is kept
 // for compatibility with older callers; ask uses TakeReply for correlation.
 func (b *Bus) TakeFrom(id, peer string, wait time.Duration) (Msg, bool, string) {
-	return b.takeReply(context.Background(), id, peer, "", 0, "", wait)
+	m, ok, _, name := b.takeReply(context.Background(), id, peer, "", 0, "", wait, false)
+	return m, ok, name
 }
 
 // TakeReply waits for a reply from peer. Once requestID is supplied, chat and
@@ -1373,17 +1568,26 @@ func (b *Bus) TakeReply(id, peer, requestID string, wait time.Duration) (Msg, bo
 // TakeReplyWithContext is like TakeReply, but wakes immediately on bus events
 // and stops without consuming any inbox message if ctx is cancelled.
 func (b *Bus) TakeReplyWithContext(ctx context.Context, id, peer, requestID string, wait time.Duration) (Msg, bool, string) {
-	return b.takeReply(ctx, id, peer, requestID, 0, KindReply, wait)
+	m, ok, _, name := b.takeReply(ctx, id, peer, requestID, 0, KindReply, wait, false)
+	return m, ok, name
 }
 
 // TakeReplyAfter is TakeReplyWithContext restricted to replies that postdate
 // since (unix seconds). An older reply-kind message carrying no reply_to can no
 // longer be mistaken for the answer to a new question (usage audit F2).
 func (b *Bus) TakeReplyAfter(ctx context.Context, id, peer, requestID string, since int64, wait time.Duration) (Msg, bool, string) {
-	return b.takeReply(ctx, id, peer, requestID, since, KindReply, wait)
+	m, ok, _, name := b.takeReply(ctx, id, peer, requestID, since, KindReply, wait, false)
+	return m, ok, name
 }
 
-func (b *Bus) takeReply(ctx context.Context, id, peer, requestID string, since int64, kind string, wait time.Duration) (Msg, bool, string) {
+// TakeReplyOrGone is TakeReplyAfter with early exit when the target peer
+// leaves the bus before replying, avoiding a full 60s block waiting on a dead
+// session.
+func (b *Bus) TakeReplyOrGone(ctx context.Context, id, peer, requestID string, since int64, wait time.Duration) (Msg, bool, bool, string) {
+	return b.takeReply(ctx, id, peer, requestID, since, KindReply, wait, true)
+}
+
+func (b *Bus) takeReply(ctx context.Context, id, peer, requestID string, since int64, kind string, wait time.Duration, exitOnGone bool) (Msg, bool, bool, string) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1397,14 +1601,14 @@ func (b *Bus) takeReply(ctx context.Context, id, peer, requestID string, since i
 	}()
 	for {
 		if ctx.Err() != nil {
-			return Msg{}, false, ""
+			return Msg{}, false, false, ""
 		}
 		b.mu.Lock()
 		b.reapLocked(false)
 		s := b.sess[id]
 		if s == nil {
 			b.mu.Unlock()
-			return Msg{}, false, ""
+			return Msg{}, false, false, ""
 		}
 		name := s.Name
 		now := b.now()
@@ -1418,14 +1622,18 @@ func (b *Bus) takeReply(ctx context.Context, id, peer, requestID string, since i
 			if matches {
 				if ctx.Err() != nil {
 					b.mu.Unlock()
-					return Msg{}, false, name
+					return Msg{}, false, false, name
 				}
 				b.removeFromInboxLocked(name, []Msg{m})
 				b.rememberAcceptedLocked(name, []Msg{m})
 				b.setReceiptLocked(m.ID, name, Receipt{State: DeliveryAccepted, Driver: "ask", UpdatedAt: now})
 				b.mu.Unlock()
-				return m, true, name
+				return m, true, false, name
 			}
+		}
+		if exitOnGone && peer != "" && peer != "user" && peer != "user-web" && b.byName[peer] == nil {
+			b.mu.Unlock()
+			return Msg{}, false, true, name
 		}
 		ch := b.notify
 		waitDur := deadline.Sub(b.opt.Now())
@@ -1436,7 +1644,7 @@ func (b *Bus) takeReply(ctx context.Context, id, peer, requestID string, since i
 		}
 		b.mu.Unlock()
 		if waitDur <= 0 {
-			return Msg{}, false, name
+			return Msg{}, false, false, name
 		}
 		if timer == nil {
 			timer = time.NewTimer(waitDur)
@@ -1451,7 +1659,7 @@ func (b *Bus) takeReply(ctx context.Context, id, peer, requestID string, since i
 		}
 		select {
 		case <-ctx.Done():
-			return Msg{}, false, name
+			return Msg{}, false, false, name
 		case <-ch:
 		case <-timer.C:
 		}
@@ -1477,8 +1685,10 @@ func (b *Bus) Who() []Session {
 }
 
 // PendingNative returns copies of live sessions that have a native delivery
-// driver configured and at least one unclaimed message waiting in their inbox.
-// When no inbox has pending mail, it returns nil with zero allocations.
+// driver configured and at least one unclaimed message currently eligible for
+// push/wake. When no session has pushable mail, it returns nil with zero
+// allocations (avoiding a 1-second spin across idle inboxes holding only
+// non-waking broadcasts).
 func (b *Bus) PendingNative() []Session {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1491,23 +1701,41 @@ func (b *Bus) PendingNative() []Session {
 		if s.Delivery == nil || s.Delivery.Driver == "" {
 			continue
 		}
+		if s.Control != nil {
+			continue
+		}
 		if len(b.inbox[s.Name]) == 0 {
 			continue
 		}
-		if len(b.unclaimedLocked(s.Name, now)) == 0 {
+		working := b.workingLocked(s, now)
+		if s.Delivery.Driver == "antigravity" && working {
+			continue
+		}
+		unclaimed := b.unclaimedLocked(s.Name, now)
+		if len(unclaimed) == 0 {
+			continue
+		}
+		if !working && !WakesIdlePolicy(unclaimed, s.Name, s.Delivery.Wake) {
 			continue
 		}
 		cp := *cloneSession(s)
-		cp.Working = b.workingLocked(s, now)
+		cp.Working = working
 		out = append(out, cp)
 	}
 	return out
 }
 
+func idleSinceLocked(s *Session) int64 {
+	if s.State == StateIdle && s.StateAt != 0 {
+		return s.StateAt
+	}
+	return s.LastSeen
+}
+
 // Prune evicts idle sessions on demand. When maxIdleSec <= 0, all currently
-// idle sessions are evicted; otherwise only idle sessions with
-// now - LastSeen >= maxIdleSec are evicted. Returns the number of idle
-// sessions evicted.
+// idle sessions are evicted; otherwise only idle sessions idle for at least
+// maxIdleSec (measured from StateAt when idle, else LastSeen) are evicted.
+// Returns the number of idle sessions evicted.
 func (b *Bus) Prune(maxIdleSec int64) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1517,7 +1745,7 @@ func (b *Bus) Prune(maxIdleSec int64) int {
 		if b.workingLocked(s, now) {
 			continue
 		}
-		if maxIdleSec <= 0 || now-s.LastSeen >= maxIdleSec {
+		if maxIdleSec <= 0 || now-idleSinceLocked(s) >= maxIdleSec {
 			b.removeLocked(s)
 			pruned++
 		}
@@ -1783,6 +2011,22 @@ func (b *Bus) LastPeer(id, peer string) (Msg, bool) {
 	return m, ok
 }
 
+// SessionByName returns a snapshot copy of one live session by canonical name.
+func (b *Bus) SessionByName(name string) (*Session, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.reapLocked(false)
+	s := b.byName[strings.ToLower(strings.TrimSpace(name))]
+	if s == nil {
+		return nil, false
+	}
+	now := b.now()
+	cp := cloneSession(s)
+	cp.Working = b.workingLocked(s, now)
+	cp.Capabilities = CapabilitiesFor(*cp)
+	return cp, true
+}
+
 // ReplyTarget is LastPeer with a diagnosis for the miss, so the caller can say
 // why there is nothing to answer instead of a blanket "no recent peer message":
 // the sender has left the bus, or the newest message is this session's own
@@ -1796,12 +2040,22 @@ func (b *Bus) ReplyTarget(id, peer string) (Msg, bool, string) {
 	if s == nil {
 		return Msg{}, false, ReplyNone
 	}
+	name := s.Name
+	now := b.now()
 	if rawPeer != "" && peer != "user" && peer != "user-web" && b.byName[peer] == nil {
-		if res, err := b.resolveTargetLocked(rawPeer); err == nil && res.Session != nil {
-			peer = strings.ToLower(res.Session.Name)
+		normPeer := NormName(rawPeer)
+		// A recently departed bus name must never fall through to fuzzy title
+		// matching (which can resolve to self or an unrelated session whose
+		// title happens to quote that peer's name).
+		if normPeer != "" && b.tomb[normPeer] > now {
+			peer = normPeer
+		} else if res, err := b.resolveTargetLocked(rawPeer); err == nil && res.Session != nil {
+			resolvedName := strings.ToLower(res.Session.Name)
+			if resolvedName != name || normPeer == name {
+				peer = resolvedName
+			}
 		}
 	}
-	name := s.Name
 	// A reply target can come from three places: already-delivered mail
 	// (mine), mail the agent only peeked at (still in the inbox), or the
 	// persisted global history after a daemon restart (recent). The newest
@@ -1810,13 +2064,35 @@ func (b *Bus) ReplyTarget(id, peer string) (Msg, bool, string) {
 	live := func(m Msg) bool {
 		return m.From == "user" || m.From == "user-web" || b.byName[m.From] != nil
 	}
-	var best, newest Msg
-	var found, any bool
-	consider := func(m Msg) {
+	// Verify that a broadcast in global history actually reached this session
+	// (cross-repo broadcasts carry To=="all" in recent, but must not leak into
+	// unrelated repos as reply targets).
+	reachedMe := func(m Msg, fromGlobal bool) bool {
+		if m.To == name {
+			return true
+		}
+		if m.To != "all" {
+			return false
+		}
+		if !fromGlobal {
+			return true
+		}
+		if recs := b.receipts[m.ID]; len(recs) > 0 {
+			_, ok := recs[name]
+			return ok
+		}
+		if m.Context != nil && m.Context.Repo != "" && s.Repo != "" {
+			return pathutil.Equal(m.Context.Repo, s.Repo)
+		}
+		return true
+	}
+	var bestDirect, bestBroadcast, newest Msg
+	var foundDirect, foundBroadcast, any bool
+	consider := func(m Msg, fromGlobal bool) {
 		if m.From == "" {
 			return
 		}
-		if m.To != name && m.To != "all" {
+		if !reachedMe(m, fromGlobal) {
 			return
 		}
 		if peer != "" && strings.ToLower(m.From) != peer {
@@ -1826,25 +2102,51 @@ func (b *Bus) ReplyTarget(id, peer string) (Msg, bool, string) {
 			newest, any = m, true
 		}
 		// Own messages are never a reply target; they only explain a miss.
-		if m.From != name && live(m) && (!found || msgAfter(m, best)) {
-			best, found = m, true
+		if m.From == name || !live(m) {
+			return
+		}
+		if m.To == name {
+			if !foundDirect || msgAfter(m, bestDirect) {
+				bestDirect, foundDirect = m, true
+			}
+		} else {
+			if !foundBroadcast || msgAfter(m, bestBroadcast) {
+				bestBroadcast, foundBroadcast = m, true
+			}
 		}
 	}
 	for _, m := range b.recent {
-		consider(m)
+		consider(m, true)
 	}
 	for _, m := range b.mine[name] {
-		consider(m)
+		consider(m, false)
 	}
 	for _, m := range b.inbox[name] {
-		consider(m)
+		consider(m, false)
 	}
-	if found {
-		return best, true, ReplyNone
+	// When no explicit --to is given, do not let a one-way broadcast notice
+	// hijack a reply intended for a direct peer message.
+	if foundDirect && foundBroadcast {
+		if peer == "" && bestBroadcast.Kind == KindNotice {
+			return bestDirect, true, ReplyNone
+		}
+		if msgAfter(bestBroadcast, bestDirect) {
+			return bestBroadcast, true, ReplyNone
+		}
+		return bestDirect, true, ReplyNone
+	}
+	if foundDirect {
+		return bestDirect, true, ReplyNone
+	}
+	if foundBroadcast {
+		return bestBroadcast, true, ReplyNone
 	}
 	if !any {
 		if peer != "" && peer == name {
 			return Msg{}, false, ReplySelf
+		}
+		if peer != "" && b.tomb[peer] > now {
+			return Msg{}, false, ReplyGone
 		}
 		return Msg{}, false, ReplyNone
 	}
@@ -1918,6 +2220,23 @@ func (b *Bus) setReceiptLocked(id, name string, r Receipt) {
 		b.receipts[id] = map[string]Receipt{}
 	}
 	b.receipts[id][name] = r
+}
+
+func (b *Bus) markReceiptIfPendingLocked(id, name, state, errMsg string, now int64) {
+	recs := b.receipts[id]
+	if recs == nil {
+		return
+	}
+	cur, ok := recs[name]
+	if !ok || cur.State == DeliveryAccepted {
+		return
+	}
+	cur.State = state
+	if errMsg != "" {
+		cur.Error = Trunc(errMsg, 240)
+	}
+	cur.UpdatedAt = now
+	recs[name] = cur
 }
 
 func (b *Bus) appendRecentLocked(m Msg) {
@@ -2036,7 +2355,7 @@ func (b *Bus) reapLocked(force bool) int {
 		if (s.Depth > 0 || s.ParentID != "") && b.opt.SubagentIdleTTLSeconds > 0 {
 			idleTTL = b.opt.SubagentIdleTTLSeconds
 		}
-		if alive && s.State == StateIdle && idleTTL > 0 && now-s.LastSeen >= idleTTL {
+		if alive && s.State == StateIdle && idleTTL > 0 && now-idleSinceLocked(s) >= idleTTL {
 			alive = false
 			reapedIdle++
 		}
@@ -2049,11 +2368,19 @@ func (b *Bus) reapLocked(force bool) int {
 			delete(b.tomb, n)
 		}
 	}
+	for id, rec := range b.reclaim {
+		if rec.Expires <= now {
+			delete(b.reclaim, id)
+		}
+	}
 	for name, q := range b.inbox {
 		kept := q[:0]
 		for _, m := range q {
 			if now-m.Ts < b.opt.MsgTTLSeconds {
 				kept = append(kept, m)
+			} else {
+				b.markReceiptIfPendingLocked(m.ID, name, DeliveryExpired, "message TTL exceeded before delivery", now)
+				delete(b.claims[name], m.ID)
 			}
 		}
 		if len(kept) == 0 && len(q) > 0 {
@@ -2097,6 +2424,10 @@ func (b *Bus) reapLocked(force bool) int {
 }
 
 func (b *Bus) removeLocked(s *Session) {
+	now := b.now()
+	for _, m := range b.inbox[s.Name] {
+		b.markReceiptIfPendingLocked(m.ID, s.Name, DeliveryUndelivered, "session left before delivery", now)
+	}
 	delete(b.sess, s.ID)
 	if cur := b.byName[s.Name]; cur == s {
 		delete(b.byName, s.Name)
@@ -2106,10 +2437,12 @@ func (b *Bus) removeLocked(s *Session) {
 	delete(b.claims, s.Name)
 	delete(b.rates, s.Name)
 	b.clearTouchesLocked(s.ID)
-	for _, recipients := range b.receipts {
-		delete(recipients, s.Name)
+	exp := now + b.opt.TombTTLSeconds
+	b.tomb[s.Name] = exp
+	if b.reclaim == nil {
+		b.reclaim = map[string]ReclaimEntry{}
 	}
-	b.tomb[s.Name] = b.now() + b.opt.TombTTLSeconds
+	b.reclaim[s.ID] = ReclaimEntry{Name: s.Name, Expires: exp}
 	b.notifyLocked()
 }
 
@@ -2173,12 +2506,22 @@ func (b *Bus) pickNameLocked(want, selfID, parentID string) (string, string, err
 	return "", "", fmt.Errorf("%w: %q variants exhausted (agentbus who)", ErrNameTaken, want)
 }
 
+func trimHarnessSIDPrefix(raw string) string {
+	low := strings.ToLower(raw)
+	for _, pfx := range []string{"session_", "sess_"} {
+		if strings.HasPrefix(low, pfx) && len(raw) >= len(pfx)+4 {
+			return raw[len(pfx):]
+		}
+	}
+	return raw
+}
+
 func shortToken4(id string) string {
 	s := strings.TrimSpace(id)
 	if s == "" || strings.HasPrefix(strings.ToLower(s), "pid:") {
 		return ""
 	}
-	s = stripSID(s)
+	s = trimHarnessSIDPrefix(stripSID(s))
 	var bd strings.Builder
 	for _, r := range strings.ToLower(s) {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
@@ -2291,12 +2634,19 @@ func stripSID(id string) string {
 	return id
 }
 
-func shortSID(id string) string {
-	raw := stripSID(id)
+// ShortSID returns a compact 8-character display ID for a session key.
+// Common harness prefixes ("session_", "sess_") are stripped before slicing so
+// Kimi and ZCode sessions do not all collapse to "session_" or "sess_xxx".
+func ShortSID(id string) string {
+	raw := trimHarnessSIDPrefix(stripSID(id))
 	if len(raw) > 8 {
 		return raw[:8]
 	}
 	return raw
+}
+
+func shortSID(id string) string {
+	return ShortSID(id)
 }
 
 func sameSessionID(a, b string) bool {
@@ -2326,10 +2676,15 @@ func matchIDQuery(id, q string) (exact bool, prefix bool) {
 	if sid == "" || sq == "" {
 		return false, false
 	}
-	if sid == sq {
+	coreID := strings.ToLower(trimHarnessSIDPrefix(sid))
+	coreQ := strings.ToLower(trimHarnessSIDPrefix(sq))
+	if sid == sq || (coreID != "" && (coreID == sq || coreID == coreQ)) {
 		return true, true
 	}
-	if len(sq) >= 4 && strings.HasPrefix(sid, sq) {
+	if len(sq) >= 4 && (strings.HasPrefix(sid, sq) || (coreID != sid && strings.HasPrefix(coreID, sq))) {
+		return false, true
+	}
+	if coreQ != sq && len(coreQ) >= 4 && strings.HasPrefix(coreID, coreQ) {
 		return false, true
 	}
 	return false, false
@@ -2555,6 +2910,16 @@ func (b *Bus) resolveTargetLocked(to string) (ResolveResult, error) {
 			}
 		}
 		return ResolveResult{}, fmt.Errorf("%w: native name %q matches multiple sessions; specify one of: %s", ErrAmbiguousTarget, raw, strings.Join(opts, "; "))
+	}
+
+	// Before falling through to fuzzy title matching, check whether raw is a
+	// recently departed bus name (in tomb). Without this guard, messaging an
+	// offline peer can silently misroute to another live session whose title
+	// happens to mention that peer's name (or even back to the sender itself).
+	if isASCII(raw) {
+		if norm := NormName(raw); norm != "" && b.tomb[norm] > b.now() {
+			return ResolveResult{}, fmt.Errorf("%w: %q left the bus recently — message cannot be delivered (agentbus who)", ErrUnknownSession, raw)
+		}
 	}
 
 	// 7. Unambiguous Title match (exact case-insensitive first; then substring if len(q) >= 3 and matches exactly 1 live session).
@@ -3169,6 +3534,12 @@ func (b *Bus) Snapshot() *State {
 	for n, e := range b.tomb {
 		st.Tomb[n] = e
 	}
+	if len(b.reclaim) > 0 {
+		st.Reclaim = make(map[string]ReclaimEntry, len(b.reclaim))
+		for id, rec := range b.reclaim {
+			st.Reclaim[id] = rec
+		}
+	}
 	return st
 }
 
@@ -3183,6 +3554,8 @@ func (b *Bus) Restore(st *State) {
 	b.claims = map[string]map[string]claim{}
 	b.receipts = map[string]map[string]Receipt{}
 	b.tomb = map[string]int64{}
+	b.reclaim = map[string]ReclaimEntry{}
+	b.agyCreds = map[string]agyHostCred{}
 	b.rates = map[string][]int64{}
 	b.dup = map[string]dupEntry{}
 	b.touches = nil
@@ -3192,26 +3565,57 @@ func (b *Bus) Restore(st *State) {
 		b.mine[n] = append([]Msg(nil), q...)
 	}
 	b.seq = st.Seq
+	for _, s := range st.Sessions {
+		cp := cloneSession(s)
+		if isSyntheticBusTitle(cp.Title) {
+			cp.Title = ""
+		}
+		b.sess[cp.ID] = cp
+		b.byName[cp.Name] = cp
+	}
+	inInbox := map[string]map[string]bool{}
+	for n, q := range st.Inboxes {
+		if len(q) > 0 {
+			b.inbox[n] = append([]Msg(nil), q...)
+			mset := make(map[string]bool, len(q))
+			for _, m := range q {
+				mset[m.ID] = true
+			}
+			inInbox[n] = mset
+		}
+	}
+	now := b.now()
 	for id, recipients := range st.Receipts {
 		for name, r := range recipients {
 			if r.State == DeliveryPushing {
 				r.State = DeliveryQueued
 			}
+			// Heal legacy/orphaned "queued" receipts whose unread copy is no
+			// longer in any live inbox (e.g. expired or departed before upgrade).
+			if r.State == DeliveryQueued && !inInbox[name][id] {
+				if b.byName[name] == nil {
+					r.State = DeliveryUndelivered
+					if r.Error == "" {
+						r.Error = "session left before delivery"
+					}
+				} else {
+					r.State = DeliveryExpired
+					if r.Error == "" {
+						r.Error = "message TTL exceeded before delivery"
+					}
+				}
+				if r.UpdatedAt == 0 {
+					r.UpdatedAt = now
+				}
+			}
 			b.setReceiptLocked(id, name, r)
-		}
-	}
-	for _, s := range st.Sessions {
-		cp := cloneSession(s)
-		b.sess[cp.ID] = cp
-		b.byName[cp.Name] = cp
-	}
-	for n, q := range st.Inboxes {
-		if len(q) > 0 {
-			b.inbox[n] = append([]Msg(nil), q...)
 		}
 	}
 	for n, e := range st.Tomb {
 		b.tomb[n] = e
+	}
+	for id, rec := range st.Reclaim {
+		b.reclaim[id] = rec
 	}
 	b.notifyLocked()
 }

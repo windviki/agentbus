@@ -200,16 +200,17 @@ agentbus config [--get|get] <key> | [set] <key> <value> | [--unset|unset] <key>
 agentbus service status|install|uninstall|start|stop|restart
 agentbus hook                              # hook 入口（从 stdin 读 JSON）
 agentbus register [--name bob]             # 手动加入
-agentbus who [-a|--all] [-v|--json]         # 正在工作的会话（--all：含最近 25 个空闲）
+agentbus who|list [-a|--all] [-v|--json]    # 正在工作的会话（--all：含最近 25 个空闲）
+agentbus whoami [--json]                   # 本会话的总线名、SID、状态与投递能力
 agentbus peers [--cwd DIR] [-a|--all] [--json] # you are '<name>' + 按工作区分组的会话
 agentbus state working|idle                # 上报本会话的回合状态（hook 会自动做）
 agentbus announce "fixing auth in wt-auth" # 发布状态
-agentbus send <name|all|--to T> "message"  # --kind chat|request|reply|notice|urgent [--global]
-agentbus receipt <message-id> [--json]     # 逐收件人 queued / pushing / accepted
-agentbus ask <name|--to T> "question" [--wait 60] # 请求-答复；迟到回复会自动注入；--wait 0 = 异步
+agentbus send <target|a,b|all> "message"   # --kind chat|request|reply|notice|urgent [--to T]... [--global] [--working]
+agentbus receipt <message-id> [--json]     # 逐收件人 queued / pushing / accepted / expired / undelivered
+agentbus ask <name|--to T> "question" [--wait 60] [--urgent] # 请求-答复；目标离开立即返回；--wait 0 = 异步
 agentbus reply "message" [--to <name>]     # 回复最近一条对端消息
-agentbus notify <name|all|--to T> "info"   # 单向通知 [--global]
-agentbus inbox [--wait 60] [--peek]        # 补看收件箱（hook 会自动投递）
+agentbus notify <target|a,b|all> "info"    # 单向通知 [--to T]... [--global] [--working]
+agentbus inbox [--wait 60] [--peek] [--history] # 补看收件箱（hook 会自动投递）
 agentbus <command> --help                  # 查看单个命令的用法、flag 与示例
 agentbus prune [--idle 0]                  # 清理陈旧空闲会话
 agentbus primer                            # 打印会话契约

@@ -270,40 +270,58 @@ func dispatchTestBus(b *bus.Bus, r *proto.Request) proto.Response {
 		if from == "" {
 			from = "user"
 		}
-		m, n, skipped, dup, res, err := b.SendScopedDetailed(from, r.To, r.Body, r.Kind, r.ReplyTo, r.Repo, r.Global)
+		sr, err := b.SendWithOptions(from, r.To, r.Body, r.Kind, r.ReplyTo, bus.SendOptions{
+			Repo:        r.Repo,
+			Global:      r.Global,
+			WorkingOnly: r.WorkingOnly,
+		})
 		if err != nil {
 			return proto.Response{Error: err.Error()}
 		}
-		resp.MsgID, resp.Recipients, resp.Skipped, resp.Dup = m.ID, n, skipped, dup
-		if m.To != "" && m.To != "all" {
-			resp.Peer = m.To
+		resp.MsgID, resp.Recipients, resp.Skipped, resp.Dup = sr.Msg.ID, sr.Recipients, sr.Skipped, sr.Dup
+		resp.WorkingRecipients, resp.IdleRecipients = sr.WorkingRecipients, sr.IdleRecipients
+		if sr.Msg.To != "" && sr.Msg.To != "all" {
+			resp.Peer = sr.Msg.To
 		}
-		if res != nil && res.Relayed {
-			resp.RelayedVia = res.Session.Name
-			resp.RelayedTarget = res.RelayTarget
-			resp.RelayedNativeID = res.RelayNativeID
+		if sr.Resolved != nil && sr.Resolved.Relayed {
+			resp.RelayedVia = sr.Resolved.Session.Name
+			resp.RelayedTarget = sr.Resolved.RelayTarget
+			resp.RelayedNativeID = sr.Resolved.RelayNativeID
+		}
+		if sr.Target != nil && sr.Target.State == bus.StateIdle && sr.Target.Delivery == nil {
+			resp.DeliveryWarning = fmt.Sprintf("'%s' is idle (%s, no native wake)", sr.Target.Name, sr.Target.Agent)
 		}
 	case "ask":
 		name, ok := b.NameOf(r.ID)
 		if !ok {
 			return proto.Response{Error: "unknown session"}
 		}
-		m, _, _, res, err := b.SendDetailed(name, r.To, r.Body, bus.KindRequest, "")
+		askKind := r.Kind
+		if askKind == "" {
+			askKind = bus.KindRequest
+		}
+		sr, err := b.SendWithOptions(name, r.To, r.Body, askKind, "", bus.SendOptions{})
 		if err != nil {
 			return proto.Response{Error: err.Error()}
 		}
-		resp.MsgID = m.ID
-		if m.To != "" && m.To != "all" {
-			resp.Peer = m.To
+		resp.MsgID, resp.Dup = sr.Msg.ID, sr.Dup
+		if sr.Msg.To != "" && sr.Msg.To != "all" {
+			resp.Peer = sr.Msg.To
 		}
-		if res != nil && res.Relayed {
-			resp.RelayedVia = res.Session.Name
-			resp.RelayedTarget = res.RelayTarget
-			resp.RelayedNativeID = res.RelayNativeID
+		if sr.Resolved != nil && sr.Resolved.Relayed {
+			resp.RelayedVia = sr.Resolved.Session.Name
+			resp.RelayedTarget = sr.Resolved.RelayTarget
+			resp.RelayedNativeID = sr.Resolved.RelayNativeID
+		}
+		if sr.Target != nil && sr.Target.State == bus.StateIdle && sr.Target.Delivery == nil {
+			resp.DeliveryWarning = fmt.Sprintf("'%s' is idle (%s, no native wake)", sr.Target.Name, sr.Target.Agent)
 		}
 		if r.WaitMs > 0 {
-			if reply, got, _ := b.TakeReply(r.ID, m.To, m.ID, time.Duration(r.WaitMs)*time.Millisecond); got {
+			reply, got, gone, _ := b.TakeReplyOrGone(nil, r.ID, sr.Msg.To, sr.Msg.ID, sr.Msg.Ts, time.Duration(r.WaitMs)*time.Millisecond)
+			if got {
 				resp.Messages = []bus.Msg{reply}
+			} else if gone {
+				resp.TargetGone = true
 			}
 		}
 	case "reply":
@@ -941,6 +959,94 @@ func TestMCPPeersCapsSameWorkspaceIdleAndInboxAgoWords(t *testing.T) {
 	emptyText, isErr := r.callTool(mustMarshal(t, map[string]any{"name": "agentbus_inbox", "arguments": map[string]any{}}))
 	if isErr || !strings.Contains(emptyText, "last delivered ") || !strings.Contains(emptyText, "ago: [chat] worker-one→") {
 		t.Fatalf("empty inbox missing readable ago phrasing:\n%s", emptyText)
+	}
+}
+
+func TestMCPWorkingOnlyUrgentAskDiagnosticsAndShortSID(t *testing.T) {
+	home, b := startTestBusServer(t)
+	cwd := t.TempDir()
+
+	w, _, err := b.Register("sid:session_11223344-5566", "kimi-work", "kimi", cwd, "main", 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = b.SetState(w.ID, bus.StateWorking)
+
+	z, _, err := b.Register("sid:sess_99887766-5544", "zcode-idle", "zcode", cwd, "main", 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = b.SetState(z.ID, bus.StateIdle)
+
+	r := &runner{
+		home:   home,
+		getenv: envLookup(map[string]string{"AGENTBUS_SESSION_ID": "mcp-diag"}),
+		detect: func() procinfo.Agent { return procinfo.Agent{} },
+		getpid: func() int { return 5556 },
+		getwd:  func() (string, error) { return cwd, nil },
+	}
+
+	// agentbus_who strips session_/sess_ prefixes from SID display.
+	whoText, isErr := r.callTool(mustMarshal(t, map[string]any{
+		"name":      "agentbus_who",
+		"arguments": map[string]any{"all": true},
+	}))
+	if isErr || !strings.Contains(whoText, "11223344") || !strings.Contains(whoText, "99887766") || strings.Contains(whoText, "session_") || strings.Contains(whoText, "sess_") {
+		t.Fatalf("agentbus_who shortSID unexpected:\n%s", whoText)
+	}
+
+	// agentbus_send with working_only=true skips idle zcode-idle.
+	text, isErr := r.callTool(mustMarshal(t, map[string]any{
+		"name": "agentbus_send",
+		"arguments": map[string]any{
+			"to":           "all",
+			"body":         "working only ping",
+			"kind":         "notice",
+			"global":       true,
+			"working_only": true,
+		},
+	}))
+	if isErr || !strings.Contains(text, "1 recipient(s)") {
+		t.Fatalf("agentbus_send(working_only) = (%q, %v)", text, isErr)
+	}
+
+	// agentbus_ask with urgent=true sends kind=urgent and surfaces delivery warning.
+	text, isErr = r.callTool(mustMarshal(t, map[string]any{
+		"name": "agentbus_ask",
+		"arguments": map[string]any{
+			"to":           "zcode-idle",
+			"body":         "urgent mcp check",
+			"wait_seconds": 0,
+			"urgent":       true,
+		},
+	}))
+	if isErr || !strings.Contains(text, "no native wake") {
+		t.Fatalf("agentbus_ask(urgent, wait=0) = (%q, %v)", text, isErr)
+	}
+	zMsgs, _, err := b.Poll(z.ID, true, 0)
+	if err != nil || len(zMsgs) != 1 || zMsgs[0].Kind != bus.KindUrgent {
+		t.Fatalf("expected kind=urgent for zcode-idle, got %+v (err=%v)", zMsgs, err)
+	}
+
+	// agentbus_ask returns TargetGone promptly when peer leaves while waiting.
+	go func() {
+		time.Sleep(80 * time.Millisecond)
+		b.Leave(w.ID)
+	}()
+	start := time.Now()
+	text, isErr = r.callTool(mustMarshal(t, map[string]any{
+		"name": "agentbus_ask",
+		"arguments": map[string]any{
+			"to":           "kimi-work",
+			"body":         "are you still there?",
+			"wait_seconds": 5,
+		},
+	}))
+	if isErr || !strings.Contains(text, "left the bus") {
+		t.Fatalf("agentbus_ask(target gone) = (%q, %v)", text, isErr)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("agentbus_ask did not fast-exit on target leave (%s)", time.Since(start))
 	}
 }
 

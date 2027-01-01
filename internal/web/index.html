@@ -2593,6 +2593,8 @@ function deliveryState(m) {
   if (!receipts.length) return "";
   const accepted = receipts.filter((r) => r.state === "accepted").length;
   const pushing = receipts.filter((r) => r.state === "pushing").length;
+  const expired = receipts.filter((r) => r.state === "expired").length;
+  const undelivered = receipts.filter((r) => r.state === "undelivered").length;
   const failed = receipts.filter((r) => r.state === "queued" && r.error);
   const title = receipts.map((r) => `${r.driver || "hook"}: ${r.state}${r.error ? " · " + r.error : ""}`).join("\n");
   let icon = IC.clock;
@@ -2608,6 +2610,18 @@ function deliveryState(m) {
   } else if (accepted) {
     icon = IC.arrowUpRight;
     text = `部分接收 ${accepted}/${receipts.length}`;
+  } else if (undelivered === receipts.length) {
+    icon = IC.clock;
+    text = "未送达 · 对方已离开";
+    cls = "none";
+  } else if (expired === receipts.length) {
+    icon = IC.clock;
+    text = "已过期未读";
+    cls = "none";
+  } else if (expired || undelivered) {
+    icon = IC.clock;
+    text = `未送达 ${expired + undelivered}/${receipts.length}`;
+    cls = "none";
   } else if (failed.length) {
     icon = IC.clock;
     text = "投递重试中";
