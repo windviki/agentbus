@@ -6,6 +6,61 @@ All notable user-visible changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] - 2027-01-01
+
+### Added
+
+- Added immediate delivery diagnostics (`delivery_warning`, `target_state`,
+  `target_can_wake`, `target_control`, `target_gone`, `push_error`,
+  `working_recipients`, `idle_recipients`) on `send`, `notify`, and `ask`
+  (CLI and MCP) so callers are immediately told when a target is paused
+  (`HOLD`), idle on a harness without native wake, muted by `AGENTBUS_WAKE`,
+  or when a broadcast hits zero working sessions.
+- Added `agentbus ask --urgent` / `--kind request|urgent` (plus MCP
+  `agentbus_ask(urgent=true)` and DSH `agentbus_ask(urgent=true)`), and
+  prompt early exit (`TargetGone`) when the target session leaves mid-wait.
+- Added multi-target fan-out (`alice,bob` or repeatable `--to`, preserving
+  commas inside `title:` / `repo:` selectors) and `--working` (MCP/DSH
+  `working_only`) on `send` and `notify` to skip idle sessions on broadcast.
+- Added `agentbus whoami`, `agentbus list` / `ls` alias for `who`, and
+  `agentbus inbox --history` / `--all` to inspect recently delivered mail.
+- Added terminal receipt states `expired` (6h TTL or 200-message inbox cap
+  eviction) and `undelivered` (recipient left or was reaped before delivery),
+  rendered in `agentbus receipt` and the Web Dashboard.
+
+### Changed
+
+- Changed `ShortSID` display and `sid:` lookup to strip common harness prefixes
+  (`session_`, `sess_`) so Kimi and ZCode sessions show distinct 8-character
+  IDs instead of collapsing to `(session_)` / `(sess_...)`.
+- Changed native push retry scheduling from a fixed 2s loop to exponential
+  backoff (`2s` → `4s` → `8s` → `16s` → `32s` → `60s` cap), cleared
+  automatically on state/delivery refreshes and sibling token hydration.
+
+### Fixed
+
+- Fixed Kimi `SessionEnd` → wake name-flip cascade breaking reply correlation:
+  the same session ID re-registering within 1h now reclaims its original bus
+  name instead of receiving a new random name.
+- Fixed polluted `[agentbus]` / `<hook_result` Kimi titles and tombstoned peer
+  names falling through to fuzzy title matching (which could misroute messages
+  to an unrelated session or back to the sender).
+- Fixed daemon-internal native push claim probes refreshing `LastSeen` every
+  second and defeating 24h `IdleTTL` / `prune`: `PendingNative` now skips
+  held/non-wakeable idle inboxes, internal claims do not touch `LastSeen`, and
+  idle expiry measures from `StateAt`.
+- Fixed Antigravity post-restart missing CSRF tokens by hydrating sibling
+  sessions on the same loopback Language Server in memory (never persisted)
+  and clearing their retry backoff immediately; also fixed `poll`/`state`
+  flush ordering, attached native `Delivery` on `register`, rejected leading
+  `-` conversation IDs, and added forgotten-session recovery on Kimi /
+  Antigravity `PreToolUse` and `Stop` hooks.
+- Fixed `ReplyTarget` leaking cross-repo broadcasts from global history and
+  allowing one-way broadcast `notice`s to hijack replies to direct requests.
+- Fixed deferred poll commit (`CompleteClaim`) racing immediate follow-up
+  `mine` / `reply` / `poll` / `receipt` calls on fast clients, and healed
+  orphaned legacy `queued` receipts on `Restore`.
+
 ## [0.9.0] - 2026-12-31
 
 ### Added
