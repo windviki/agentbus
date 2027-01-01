@@ -32,6 +32,8 @@ release workflow runs the same script.
 ## Local rehearsal
 
 ```bash
+python3 scripts/check-docs.py
+go vet ./...
 go test -race ./...
 ./test/setup.sh
 ./test/e2e.sh
@@ -122,6 +124,7 @@ npm deprecate @aixyzstudio/agentbus-cli@0.2.0 "broken binary; use 0.2.1"
 ## Checklist
 
 - [ ] `CHANGELOG.md` contains the new version
+- [ ] `python3 scripts/check-docs.py` passes
 - [ ] npm token has `@aixyzstudio` publish rights
 - [ ] `go test -race ./...`, `./test/setup.sh`, `./test/e2e.sh` pass
 - [ ] `./scripts/test-npm.sh` passes

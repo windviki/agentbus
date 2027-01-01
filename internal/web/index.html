@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="color-scheme" content="dark light">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2314161a'/%3E%3Cpath d='M7 11h12M7 16h18M7 21h9' stroke='%23eef0f4' stroke-width='2.4' stroke-linecap='round'/%3E%3Ccircle cx='23' cy='11' r='2.4' fill='%2338c172'/%3E%3Ccircle cx='20' cy='21' r='2.4' fill='%235899fa'/%3E%3C/svg%3E">
 <title>agentbus</title>
@@ -126,7 +126,10 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
   }
 
   *, *::before, *::after { box-sizing: border-box; }
-  html, body { height: 100%; margin: 0; }
+  html, body {
+    height: 100%; width: 100%; max-width: 100%; margin: 0;
+    overflow: hidden; overscroll-behavior: none;
+  }
   body {
     background: var(--bg);
     color: var(--fg);
@@ -136,7 +139,7 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
     overflow: hidden;
   }
   button, input, select, textarea { font: inherit; color: inherit; }
-  button { cursor: pointer; touch-action: manipulation; }
+  button { cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
   a { color: var(--acc); text-decoration: none; }
   a:hover { text-decoration: underline; }
   :focus-visible {
@@ -149,6 +152,7 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
     position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
     overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0;
   }
+  .hidden { display: none !important; }
   .ic {
     width: 15px; height: 15px; flex: 0 0 auto; display: inline-block;
     vertical-align: -0.18em; fill: none; stroke: currentColor;
@@ -169,7 +173,8 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
   .app {
     display: flex; flex-direction: column;
     height: 100vh; height: 100dvh;
-    width: 100%;
+    width: 100%; max-width: 100%;
+    overflow: hidden;
   }
 
   /* ---- top header ------------------------------------------------------- */
@@ -180,6 +185,7 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
     background: var(--bg-sidebar);
     border-bottom: 1px solid var(--border);
     position: relative; z-index: 30;
+    max-width: 100%; overflow: hidden;
   }
   .menu-btn {
     display: none;
@@ -283,20 +289,54 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
 
   /* ---- workspace grid --------------------------------------------------- */
   .shell {
-    flex: 1; min-height: 0;
+    flex: 1; min-height: 0; min-width: 0;
     display: grid; grid-template-columns: 296px minmax(0, 1fr);
     position: relative;
+    overflow: hidden;
   }
   .drawer-scrim {
-    display: none; position: fixed; inset: 48px 0 0 0;
-    background: var(--scrim); z-index: 24;
+    display: none; position: fixed; inset: 0;
+    background: var(--scrim); z-index: 35;
   }
+  .drawer-close {
+    display: none;
+    align-items: center; justify-content: center;
+    width: 30px; height: 30px; border-radius: 6px;
+    border: 1px solid var(--border); background: transparent; color: var(--fg-2);
+    flex: 0 0 auto;
+  }
+  .drawer-close:hover { background: var(--bg-hover); color: var(--fg); }
 
   /* ---- sidebar ---------------------------------------------------------- */
   aside.sidebar {
     background: var(--bg-sidebar);
     border-right: 1px solid var(--border);
-    display: flex; flex-direction: column; min-height: 0;
+    display: flex; flex-direction: column; min-height: 0; min-width: 0;
+  }
+  .sidebar-foot {
+    display: none;
+    flex: 0 0 auto;
+    padding: 10px 12px max(12px, env(safe-area-inset-bottom));
+    border-top: 1px solid var(--border);
+    background: var(--bg-sidebar);
+    gap: 8px;
+    flex-direction: column;
+  }
+  .sidebar-ident {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 12px; color: var(--fg-muted);
+  }
+  .sidebar-ident span { white-space: nowrap; flex: 0 0 auto; }
+  .sidebar-ident input {
+    flex: 1; min-width: 0; height: 34px; padding: 0 9px;
+    background: var(--bg); color: var(--fg);
+    border: 1px solid var(--border); border-radius: 6px;
+    font-family: var(--mono); font-size: 16px; outline: none;
+  }
+  .sidebar-ident input:focus { border-color: var(--acc); }
+  .sidebar-meta-line {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-family: var(--mono); font-size: 11px; color: var(--fg-muted);
   }
   .sidebar-top {
     padding: 10px 10px 8px;
@@ -357,7 +397,9 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
   .search-clear.hidden { display: none; }
 
   #roster {
-    flex: 1; overflow-y: auto; padding: 8px 8px 14px;
+    flex: 1; min-width: 0; overflow-y: auto; overflow-x: hidden;
+    padding: 8px 8px 14px;
+    -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
   }
 
   .conv {
@@ -496,12 +538,12 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
   }
   .member-status.empty { color: var(--fg-muted); font-style: italic; font-size: 11.5px; }
   .member-sub {
-    display: flex; align-items: center; gap: 6px; margin-top: 2px;
+    display: flex; align-items: center; flex-wrap: wrap; gap: 4px 5px; margin-top: 3px;
     color: var(--fg-muted); font-size: 11px; font-family: var(--mono); min-width: 0;
   }
   .member-sub:empty { display: none; }
   .member-sub .branch {
-    color: var(--acc); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    color: var(--acc); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%;
   }
   .member-sub .driver {
     display: inline-flex; align-items: center; gap: 2px; color: var(--fg-muted); white-space: nowrap;
@@ -553,7 +595,8 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
 
   /* ---- main chat pane --------------------------------------------------- */
   section.chat {
-    display: flex; flex-direction: column; min-height: 0;
+    display: flex; flex-direction: column; min-height: 0; min-width: 0;
+    overflow: hidden;
     background: var(--bg);
   }
 
@@ -563,21 +606,32 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
     min-height: 52px; padding: 8px 18px;
     border-bottom: 1px solid var(--border);
     background: var(--bg);
+    min-width: 0; max-width: 100%;
+  }
+  .chat-head-main {
+    display: flex; align-items: center; gap: 10px;
+    min-width: 0; flex: 1 1 200px;
+  }
+  .chat-head-actions {
+    display: none; align-items: center; gap: 4px; flex: 0 0 auto;
   }
   .backbtn {
     display: inline-flex; align-items: center; justify-content: center;
-    width: 28px; height: 28px; border-radius: 6px;
+    width: 28px; height: 28px; border-radius: 6px; flex: 0 0 auto;
     border: 1px solid var(--border); background: transparent; color: var(--fg-2);
     transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
   }
   .backbtn:hover { background: var(--bg-hover); color: var(--fg); }
   .backbtn.hidden { display: none; }
 
-  .chat-title { min-width: 0; flex: 1 1 160px; }
+  .chat-title { min-width: 0; flex: 1 1 0; overflow: hidden; }
   .chat-title h2 {
     margin: 0; font-size: 14.5px; font-weight: 650; letter-spacing: -0.01em;
-    display: flex; align-items: center; gap: 7px;
+    display: flex; align-items: center; gap: 6px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .chat-title h2 .title-primary {
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
   }
   .chat-title .sub {
     color: var(--fg-muted); font-size: 12px; margin-top: 1px;
@@ -646,17 +700,40 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
     font-size: 13px; font-weight: 600; color: var(--fg); line-height: 1.4; word-break: break-word;
   }
   .strip-relay-banner {
-    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-    padding: 6px 10px; border-radius: 6px;
+    display: flex; align-items: flex-start; gap: 8px;
+    padding: 6px 10px; border-radius: 6px; max-width: 100%;
     background: var(--purple-soft); border: 1px solid var(--purple-border);
-    color: var(--purple); font-size: 12.5px; font-weight: 550;
+    color: var(--purple); font-size: 12.5px; font-weight: 550; line-height: 1.45;
   }
+  .strip-relay-banner .ic { margin-top: 2px; flex: 0 0 auto; }
+  .strip-relay-banner span { flex: 1; min-width: 0; word-break: break-word; overflow-wrap: anywhere; }
+  .strip-summary-bar {
+    display: none;
+    align-items: center; gap: 8px;
+    width: 100%; min-width: 0; padding: 0; border: 0;
+    background: transparent; text-align: left; color: var(--fg-2);
+    font-size: 12px; line-height: 1.35;
+  }
+  .strip-summary-text {
+    flex: 1; min-width: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .strip-summary-bar.relay-bar-compact .strip-summary-text { color: var(--purple); font-weight: 550; }
+  .strip-summary-toggle {
+    flex: 0 0 auto; display: inline-flex; align-items: center; gap: 3px;
+    font-size: 11px; font-weight: 550; color: var(--acc); white-space: nowrap;
+  }
+  .strip-details {
+    display: flex; flex-direction: column; gap: 6px; min-width: 0;
+  }
+  .strip-collapse-chip { display: none; }
 
   /* ---- message feed (left-aligned developer stream) --------------------- */
-  .feed-wrap { position: relative; flex: 1; min-height: 0; display: flex; }
+  .feed-wrap { position: relative; flex: 1; min-height: 0; min-width: 0; display: flex; overflow: hidden; }
   #feed {
-    flex: 1; overflow-y: auto; padding: 12px 0 18px;
+    flex: 1; min-width: 0; overflow-y: auto; overflow-x: hidden; padding: 12px 0 18px;
     scroll-behavior: auto;
+    -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
   }
   .jump {
     position: absolute; right: 20px; bottom: 14px; z-index: 5;
@@ -752,16 +829,16 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
 
   .quote {
     display: flex; flex-direction: column; gap: 1px;
-    width: fit-content; max-width: 100%; text-align: left;
+    width: fit-content; max-width: 100%; min-width: 0; text-align: left;
     border: 0; border-left: 2px solid var(--purple);
     background: var(--bg-sidebar); border-radius: 0 5px 5px 0;
     padding: 4px 10px; margin: 3px 0 5px;
-    color: var(--fg-2); font-size: 12px;
+    color: var(--fg-2); font-size: 12px; overflow: hidden;
     transition: background var(--dur-fast) var(--ease);
   }
   .quote:hover { background: var(--bg-elev); }
-  .quote b { color: var(--purple); font-size: 11.5px; font-weight: 600; display: inline-flex; align-items: center; gap: 4px; }
-  .quote span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 640px; }
+  .quote b { color: var(--purple); font-size: 11.5px; font-weight: 600; display: inline-flex; align-items: center; gap: 4px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .quote span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: min(640px, 100%); min-width: 0; }
 
   .msg-body {
     white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere;
@@ -775,7 +852,8 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
   .msg-body pre.code-block {
     margin: 6px 0; padding: 9px 12px;
     background: var(--bg-code); border: 1px solid var(--border);
-    border-radius: 6px; overflow-x: auto;
+    border-radius: 6px; overflow-x: auto; max-width: 100%;
+    -webkit-overflow-scrolling: touch;
     font-family: var(--mono); font-size: 12.25px; line-height: 1.5;
     white-space: pre;
   }
@@ -936,6 +1014,9 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
   }
   .relaybar button:hover { background: var(--bg-hover); }
 
+  .composer-entry {
+    display: contents;
+  }
   .composer-input-wrap {
     padding: 8px 12px 6px;
   }
@@ -1042,8 +1123,9 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .modal-body {
-    flex: 1; overflow-y: auto; padding: 14px 16px;
+    flex: 1; overflow-y: auto; overflow-x: hidden; padding: 14px 16px;
     display: flex; flex-direction: column; gap: 14px;
+    -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
   }
   .cfg-group {
     background: var(--bg); border: 1px solid var(--border);
@@ -1134,6 +1216,7 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
     font-family: var(--mono); font-size: 11px; color: var(--fg-muted);
     background: var(--bg-code); border: 1px solid var(--border);
     border-radius: 6px; padding: 8px 10px; line-height: 1.55;
+    overflow-wrap: anywhere; word-break: break-word;
   }
   .cfg-banner {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -1208,6 +1291,7 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
   }
   .host-card {
     display: flex; flex-direction: column; gap: 3px; text-align: left;
+    min-width: 0;
     padding: 8px 10px; border-radius: 7px;
     border: 1px solid var(--border); background: var(--bg-sidebar);
     transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
@@ -1230,20 +1314,30 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
   /* ---- responsive ------------------------------------------------------- */
   @media (hover: none) {
     .msg-actions {
-      position: static; margin-top: 6px; width: fit-content;
+      position: static; grid-column: 2;
+      margin-top: 4px; width: fit-content; max-width: 100%;
       opacity: 1; pointer-events: auto;
+      background: transparent; border: 0; box-shadow: none;
+      padding: 0; gap: 2px; flex-wrap: wrap;
     }
+    .msg-actions button {
+      height: 26px; padding: 0 7px; color: var(--fg-muted);
+      border-radius: 5px;
+    }
+    .msg-actions button:active { background: var(--bg-active); color: var(--fg); }
     .gutter-time { opacity: 0.7; }
   }
 
   @media (max-width: 900px) {
     .menu-btn { display: inline-flex; }
-    .shell { grid-template-columns: 1fr; }
+    .drawer-close { display: inline-flex; }
+    .shell { grid-template-columns: minmax(0, 1fr); }
     aside.sidebar {
-      position: fixed; top: 48px; bottom: 0; left: 0; width: min(310px, 86vw);
-      z-index: 26; transform: translateX(-100%);
+      position: fixed; top: 0; bottom: 0; left: 0; width: min(320px, 86vw);
+      z-index: 40; transform: translateX(-100%);
       transition: transform var(--dur-med) var(--ease);
       box-shadow: var(--shadow-md);
+      padding-top: env(safe-area-inset-top);
     }
     body.drawer-open aside.sidebar { transform: translateX(0); }
     body.drawer-open .drawer-scrim { display: block; }
@@ -1252,30 +1346,185 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
   }
 
   @media (max-width: 640px) {
-    header.topbar { padding: 0 10px; gap: 6px; }
-    .brand { flex: 0 0 auto; }
-    .brand h1 { font-size: 13.5px; }
+    header.topbar {
+      flex: 0 0 46px;
+      padding: 0 max(10px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left));
+      gap: 6px;
+    }
+    .menu-btn { width: 34px; height: 34px; flex: 0 0 auto; }
+    .brand { flex: 0 1 auto; gap: 6px; }
+    .brand-mark { width: 22px; height: 22px; border-radius: 5px; }
+    .brand h1 { font-size: 13.5px; gap: 5px; }
     .ver-tag { display: none; }
-    .pending-alert { padding: 0 7px; font-size: 11.5px; height: 24px; gap: 4px; }
+    .pending-alert { padding: 0 7px; font-size: 11.5px; height: 24px; gap: 4px; flex: 0 0 auto; }
     .pending-alert .pending-lbl { display: none; }
-    .topbar-right { gap: 5px; }
-    .conn-btn { padding: 0 6px; }
+    .topbar-right { gap: 4px; flex: 0 0 auto; }
+    .conn-btn { width: 26px; height: 32px; padding: 0; justify-content: center; }
     #connText { display: none; }
-    .ident-wrap { padding: 0 4px; }
-    .ident-wrap .label { display: none; }
-    .ident-wrap input { width: 62px; font-size: 11.5px; }
+    .ident-wrap { display: none; }
+    .sidebar-foot { display: flex; }
+    .theme-seg { padding: 0; border: 0; background: transparent; gap: 0; }
     .theme-seg .lbl { display: none; }
-    .theme-seg button { padding: 0 6px; }
+    .theme-seg button {
+      width: 32px; height: 32px; padding: 0; justify-content: center;
+      border-radius: 6px; border: 1px solid var(--border);
+      background: transparent; color: var(--fg-2);
+    }
+    .theme-seg button.active { display: none; }
+    .spawn-btn {
+      width: 32px; height: 32px; padding: 0; justify-content: center;
+      border-radius: 6px;
+    }
+    .spawn-btn .lbl { display: none; }
+    .icon-btn { width: 32px; height: 32px; }
     #helpBtn { display: none; }
-    .chat-head { padding: 8px 12px; gap: 8px; }
-    .chat-tools { width: 100%; margin-left: 0; }
-    .feed-search { flex: 1; width: auto; min-width: 108px; }
-    .filters { overflow-x: auto; max-width: 100%; }
-    .session-strip { padding: 8px 12px; }
-    .msg { padding: 8px 12px; grid-template-columns: 30px minmax(0, 1fr); gap: 8px; }
-    .composer-outer { padding: 8px 10px 10px; }
-    #body { font-size: 16px; } /* prevents iOS auto-zoom */
+
+    /* Sidebar touch & anti-zoom */
+    .sidebar-top { padding: 10px 10px 8px; }
+    .search-box input { height: 36px; font-size: 16px; }
+    .search-box input::placeholder,
+    .cfg-input::placeholder,
+    .spawn-textarea::placeholder,
+    #body::placeholder { font-size: 13.5px; }
+    .member { padding: 9px 8px; }
+    .member.child { padding: 7px 7px; }
+    .ws-head { padding: 6px 6px; }
+
+    /* Compact chat header with collapsible search */
+    .chat-head {
+      padding: 6px 10px; gap: 6px; min-height: 44px;
+    }
+    .chat-head-main { gap: 8px; flex: 1 1 100%; }
+    .chat-head-actions { display: inline-flex; }
+    .backbtn { width: 32px; height: 32px; }
+    #threadAvatar { width: 26px; height: 26px; border-radius: 6px; font-size: 10px; }
+    .chat-title h2 { font-size: 14px; gap: 5px; }
+    .chat-title .sub { font-size: 11.5px; }
+    .chat-tools {
+      width: 100%; margin-left: 0; gap: 6px;
+      flex-direction: column; align-items: stretch;
+    }
+    .chat-tools:empty { display: none; }
+    body:not(.feed-search-open) .chat-tools.no-filters { display: none; }
+    .feed-search {
+      display: none; width: 100%; min-width: 0;
+    }
+    body.feed-search-open .feed-search { display: flex; }
+    .feed-search input { height: 34px; font-size: 16px; }
+    .filters {
+      width: 100%; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+      padding: 2px; gap: 2px;
+    }
+    .filters button {
+      justify-content: center; height: 28px; padding: 0 4px; font-size: 11.5px; gap: 3px;
+    }
+    .filters button b { font-size: 10.5px; }
+
+    /* Collapsible session strip on mobile portrait */
+    .session-strip { padding: 6px 10px; gap: 6px; }
+    .strip-summary-bar { display: flex; }
+    .session-strip:not(.expanded) .strip-details { display: none; }
+    .session-strip.expanded .strip-summary-bar { display: none; }
+    .session-strip.expanded .strip-collapse-chip { display: inline-flex; }
+    .strip-ctrl-banner { margin-bottom: 0; padding: 6px 8px; font-size: 11.5px; }
+    .strip-ctrl-banner span { min-width: 0; }
+    .strip-meta { gap: 6px; }
+    .meta-chip { padding: 3px 8px; font-size: 11px; }
+    .meta-chip.btn { min-height: 28px; }
+
+    /* Feed & messages */
+    #feed { padding: 8px 0 14px; }
+    .day { margin: 10px 10px 8px; }
+    .msg {
+      padding: 7px 10px; grid-template-columns: 28px minmax(0, 1fr); gap: 8px;
+    }
+    .msg-gutter .avatar { width: 26px; height: 26px; border-radius: 6px; font-size: 10px; }
+    .msg-meta { gap: 3px 5px; }
+    .msg-body { font-size: 14px; line-height: 1.56; }
+    .msg-actions {
+      position: static; grid-column: 2;
+      margin-top: 4px; width: fit-content; max-width: 100%;
+      opacity: 1; pointer-events: auto;
+      background: transparent; border: 0; box-shadow: none;
+      padding: 0; gap: 2px; flex-wrap: wrap;
+    }
+    .msg-actions button {
+      height: 26px; padding: 0 7px; color: var(--fg-muted);
+      border-radius: 5px;
+    }
+    .jump { right: 12px; bottom: 10px; height: 34px; border-radius: 99px; padding: 0 14px; }
+
+    /* Compact mobile composer */
+    .composer-outer {
+      padding: 6px 8px max(8px, env(safe-area-inset-bottom));
+    }
+    .composer-box { border-radius: 10px; }
+    .composer-bar {
+      padding: 5px 7px; gap: 5px;
+      flex-direction: column; align-items: stretch;
+    }
+    .send-to {
+      width: 100%; padding: 2px 6px 2px 4px; gap: 5px;
+    }
+    .send-to .label { display: none; }
+    #target {
+      flex: 1; min-width: 0; width: 100%; max-width: 100%;
+      font-size: 13px; padding: 3px 0;
+    }
+    .kind-seg {
+      width: 100%; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+      padding: 2px; gap: 2px;
+    }
+    .kind-seg button {
+      height: 26px; padding: 0 2px; font-size: 11px;
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+    .relaybar, .replybar { padding: 5px 8px; font-size: 11.5px; gap: 6px; }
+    .composer-entry {
+      display: flex; align-items: flex-end; gap: 6px;
+      padding: 5px 7px;
+    }
+    .composer-input-wrap { flex: 1; min-width: 0; padding: 0; }
+    #body {
+      font-size: 16px; line-height: 1.4;
+      min-height: 34px; max-height: 120px;
+      padding: 5px 3px;
+    }
+    .composer-foot {
+      flex: 0 0 auto; padding: 0; gap: 4px; align-items: center;
+    }
     .hintline { display: none; }
+    .char-count { font-size: 10.5px; }
+    #send {
+      height: 34px; padding: 0 12px; border-radius: 7px;
+      font-size: 13px; gap: 4px;
+    }
+    .note-bar { margin-top: 5px; padding: 5px 8px; font-size: 11.5px; }
+
+    /* Bottom-sheet modals on mobile portrait */
+    .modal-backdrop {
+      padding: 0; align-items: flex-end;
+    }
+    .modal {
+      width: 100%; max-width: 100%;
+      max-height: 92vh; max-height: 92dvh;
+      border-radius: 14px 14px 0 0;
+      border-left: 0; border-right: 0; border-bottom: 0;
+    }
+    .modal-head { padding: 12px 14px 10px; }
+    .modal-head h3 { font-size: 14.5px; }
+    .modal-body { padding: 12px 14px; gap: 11px; }
+    .cfg-group { padding: 11px 12px; gap: 10px; min-width: 0; }
+    .cfg-group-title { flex-wrap: wrap; }
+    .cfg-grid { grid-template-columns: 1fr !important; gap: 10px; }
+    .cfg-input { height: 38px; font-size: 16px; }
+    .spawn-textarea { font-size: 16px; min-height: 76px; }
+    .host-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+    .modal-foot {
+      padding: 10px 14px max(12px, env(safe-area-inset-bottom));
+      gap: 8px; flex-wrap: wrap;
+    }
+    .btn-sec, .btn-pri { height: 36px; padding: 0 14px; font-size: 13px; }
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -1326,7 +1575,7 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
         </button>
       </div>
 
-      <button id="spawnBtn" class="spawn-btn" type="button" aria-haspopup="dialog" aria-expanded="false" title="在活宿主内新开会话 (Alt+N)">
+      <button id="spawnBtn" class="spawn-btn" type="button" aria-label="新建会话" aria-haspopup="dialog" aria-expanded="false" title="在活宿主内新开会话 (Alt+N)">
         <svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
         <span class="lbl">新建会话</span>
       </button>
@@ -1352,6 +1601,9 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
             <span class="dot" aria-hidden="true"></span>
             <span id="workingOnlyLabel">仅进行中</span>
           </button>
+          <button id="drawerClose" class="drawer-close" type="button" aria-label="收起会话列表">
+            <svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
         </div>
         <div class="search-box">
           <svg class="ic sm search-ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
@@ -1362,21 +1614,41 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
         </div>
       </div>
       <div id="roster"><div class="empty"><p>正在连接本地总线…</p></div></div>
+      <div id="sidebarFoot" class="sidebar-foot">
+        <label class="sidebar-ident" for="identMobile">
+          <span>发送身份</span>
+          <input id="identMobile" value="user-web" spellcheck="false" autocomplete="off" aria-label="我的发送身份">
+        </label>
+        <div class="sidebar-meta-line">
+          <span id="sidebarConnText">live</span>
+          <span id="sidebarVerUp" class="num"></span>
+        </div>
+      </div>
     </aside>
 
     <section class="chat" aria-label="消息流">
       <div class="chat-head" id="threadHead">
-        <button class="backbtn hidden" id="backAll" type="button" aria-label="返回全部消息" title="返回全部消息 (Esc)">
-          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
-        </button>
-        <span class="avatar hub" id="threadAvatar" aria-hidden="true">
-          <svg class="ic" viewBox="0 0 24 24"><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/></svg>
-        </span>
-        <div class="chat-title">
-          <h2 id="threadTitle">消息流</h2>
-          <div class="sub" id="threadSub">所有会话 · 最新消息在最下方</div>
+        <div class="chat-head-main">
+          <button class="backbtn hidden" id="backAll" type="button" aria-label="返回全部消息" title="返回全部消息 (Esc)">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+          </button>
+          <span class="avatar hub" id="threadAvatar" aria-hidden="true">
+            <svg class="ic" viewBox="0 0 24 24"><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/></svg>
+          </span>
+          <div class="chat-title">
+            <h2 id="threadTitle">消息流</h2>
+            <div class="sub" id="threadSub">所有会话 · 最新消息在最下方</div>
+          </div>
+          <div class="chat-head-actions">
+            <button id="stripToggle" class="icon-btn hidden" type="button" aria-label="展开或收起会话详情" aria-expanded="false" title="会话详情与控制">
+              <svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg>
+            </button>
+            <button id="feedSearchToggle" class="icon-btn" type="button" aria-label="搜索消息" aria-expanded="false" title="搜索消息">
+              <svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            </button>
+          </div>
         </div>
-        <div class="chat-tools">
+        <div class="chat-tools" id="chatTools">
           <div class="search-box feed-search">
             <svg class="ic sm search-ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
             <input id="feedSearch" type="search" placeholder="搜索消息…" autocomplete="off" aria-label="搜索消息" title="搜索消息 (快捷键 /)">
@@ -1441,17 +1713,19 @@ if(!location.pathname.endsWith("/")&&!/\.[^/]+$/.test(location.pathname))locatio
             </button>
           </div>
 
-          <div class="composer-input-wrap">
-            <textarea id="body" placeholder="写消息…  Enter 发送，Shift+Enter 换行" rows="2" aria-label="消息内容"></textarea>
-          </div>
+          <div class="composer-entry">
+            <div class="composer-input-wrap">
+              <textarea id="body" placeholder="写消息…  Enter 发送，Shift+Enter 换行" rows="2" aria-label="消息内容"></textarea>
+            </div>
 
-          <div class="composer-foot">
-            <div id="hint" class="hintline">Enter 发送 · Shift+Enter 换行</div>
-            <span id="charCount" class="char-count num hidden"></span>
-            <button id="send" type="button">
-              <span>发送</span>
-              <svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
-            </button>
+            <div class="composer-foot">
+              <div id="hint" class="hintline">Enter 发送 · Shift+Enter 换行</div>
+              <span id="charCount" class="char-count num hidden"></span>
+              <button id="send" type="button">
+                <span>发送</span>
+                <svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -1803,6 +2077,11 @@ let sending = false;
 let feedKey = "";
 let feedSig = "";
 let feedInit = false;
+let stripExpanded = false;
+let feedSearchOpen = false;
+
+const isMobileLayout = () => !!(window.matchMedia && window.matchMedia("(max-width: 640px)").matches);
+const isMobileTouch = () => !!(window.matchMedia && (window.matchMedia("(pointer: coarse)").matches || (isMobileLayout() && navigator.maxTouchPoints > 0)));
 
 const isHuman = (name) => name === "user" || name === "user-web";
 const isHumanTarget = (m) => m.to === "user" || m.to === "user-web";
@@ -2068,6 +2347,8 @@ function renderHeader() {
   const up = fmtUptime(state.uptime);
   $("connUp").textContent = up ? "· " + up : "";
   $("conn").title = `daemon ${state.version ? "v" + state.version : ""} · 运行 ${up || "—"} · 点击立即刷新`;
+  const sbMeta = $("sidebarVerUp");
+  if (sbMeta) sbMeta.textContent = [state.version ? "v" + state.version : "", up].filter(Boolean).join(" · ");
   document.title = (pendingTotal ? `(${pendingTotal}) ` : "") + "agentbus";
 }
 
@@ -2364,11 +2645,11 @@ function delegateRow(coord, d) {
       <span class="member-body">
         <span class="member-top">
           <b>@${esc(d.name)}</b>
-          ${sidShort ? `<span class="sid-badge" role="button" tabindex="-1" data-copy-sid="${escA(sidShort)}" title="点击复制短 ID (${escA(stripSid(d.native_id))})">${esc(sidShort)}</span>` : ""}
-          ${d.role ? `<span class="agent-tag">${esc(d.role)}</span>` : ""}
           ${st ? `<span class="seen num ${isRunning ? "working" : ""}">${esc(st)}</span>` : ""}
         </span>
         <span class="member-sub">
+          ${sidShort ? `<span class="sid-badge" role="button" tabindex="-1" data-copy-sid="${escA(sidShort)}" title="点击复制短 ID (${escA(stripSid(d.native_id))})">${esc(sidShort)}</span>` : ""}
+          ${d.role ? `<span class="agent-tag">${esc(d.role)}</span>` : ""}
           <span class="relay-pill">swarm · via ${esc(coord.name)}</span>
         </span>
       </span>
@@ -2390,6 +2671,10 @@ function memberRow(s, showBranch, isChild) {
     ? `<div class="member-status" title="${escA(s.status)}">${esc(s.status)}</div>`
     : (!primaryTitle ? `<div class="member-status empty">无状态公告</div>` : "");
   const bits = [];
+  bits.push(`<span class="agent-tag">${esc(s.agent || "?")}</span>`);
+  if (sidShort) {
+    bits.push(`<span class="sid-badge" role="button" tabindex="-1" data-copy-sid="${escA(sidShort)}" title="点击复制短 ID (${escA(sidFull)})">${esc(sidShort)}</span>`);
+  }
   if (s.group) {
     bits.push(`<span class="group-pill" title="分组 / Swarm: ${escA(s.group)}">${esc(s.group)}</span>`);
   }
@@ -2417,8 +2702,6 @@ function memberRow(s, showBranch, isChild) {
       <span class="member-body">
         <span class="member-top">
           <b>${esc(s.name)}</b>
-          ${sidShort ? `<span class="sid-badge" role="button" tabindex="-1" data-copy-sid="${escA(sidShort)}" title="点击复制短 ID (${escA(sidFull)})">${esc(sidShort)}</span>` : ""}
-          <span class="agent-tag">${esc(s.agent || "?")}</span>
           <span class="seen num ${working ? "working" : ""}" title="${working ? "正在执行任务" : "空闲（可被定向 request 唤醒）"}">${esc(activity)}</span>
         </span>
         ${titleHTML}
@@ -2430,11 +2713,37 @@ function memberRow(s, showBranch, isChild) {
 }
 
 /* ---- thread header & session strip --------------------------------------- */
+function syncStripToggleUI(hasStrip) {
+  const btn = $("stripToggle");
+  if (!btn) return;
+  btn.classList.toggle("hidden", !hasStrip);
+  btn.classList.toggle("active", hasStrip && stripExpanded);
+  btn.setAttribute("aria-expanded", hasStrip && stripExpanded ? "true" : "false");
+  $("sessionStrip").classList.toggle("expanded", hasStrip && stripExpanded);
+}
+
+function setStripExpanded(next) {
+  stripExpanded = !!next;
+  syncStripToggleUI(!$("sessionStrip").classList.contains("hidden"));
+}
+
+function syncFeedSearchUI() {
+  const open = feedSearchOpen || !!feedQuery.trim();
+  document.body.classList.toggle("feed-search-open", open);
+  const btn = $("feedSearchToggle");
+  if (btn) {
+    btn.classList.toggle("active", open);
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+}
+
 function renderThreadHead() {
   const relay = view !== "all" ? parseRelayTarget(view) : null;
   const member = view !== "all" ? (relay ? relay.coord : liveByName.get(view)) : null;
   $("backAll").classList.toggle("hidden", view === "all");
   $("filters").classList.toggle("hidden", view !== "all");
+  $("chatTools").classList.toggle("no-filters", view !== "all");
+  const compact = isMobileLayout();
   const av = $("threadAvatar");
   if (view === "all") {
     av.className = "avatar hub";
@@ -2443,20 +2752,22 @@ function renderThreadHead() {
     $("threadTitle").textContent = "消息流";
     const workingCount = state.sessions.filter((s) => s.working).length;
     $("threadSub").textContent = state.sessions.length
-      ? `${state.sessions.length} 个在线会话（${workingCount} 个进行中）· 最新消息在最下方`
-      : "所有会话 · 最新消息在最下方";
+      ? (compact
+        ? `${state.sessions.length} 个在线会话 · ${workingCount} 进行中`
+        : `${state.sessions.length} 个在线会话（${workingCount} 个进行中）· 最新消息在最下方`)
+      : (compact ? "所有会话" : "所有会话 · 最新消息在最下方");
   } else if (relay) {
     av.className = "avatar";
     av.style.setProperty("--av-h", 272);
     av.textContent = "@";
     const dSid = relay.delegate ? shortSid(relay.delegate.native_id) : "";
-    $("threadTitle").innerHTML = `${esc("@" + relay.delName)}${dSid ? ` <span class="sid-badge" role="button" tabindex="-1" data-copy-sid="${escA(dSid)}" title="点击复制短 ID">${esc(dSid)}</span>` : ""} <span class="relay-pill">swarm · via ${esc(relay.coordName)}</span>`;
+    $("threadTitle").innerHTML = `<span class="title-primary">${esc("@" + relay.delName)}</span>${dSid ? ` <span class="sid-badge" role="button" tabindex="-1" data-copy-sid="${escA(dSid)}" title="点击复制短 ID">${esc(dSid)}</span>` : ""}${compact ? "" : ` <span class="relay-pill">swarm · via ${esc(relay.coordName)}</span>`}`;
     if (relay.coord) {
       const bits = [
         relay.delegate?.role || "swarm worker",
         relay.delegate?.state ? relay.delegate.state.toLowerCase() : "",
-        `协调者 ${relay.coord.name}`,
-        relay.coord.group || "",
+        `via ${relay.coord.name}`,
+        compact ? "" : (relay.coord.group || ""),
       ].filter(Boolean);
       $("threadSub").textContent = bits.join(" · ");
     } else {
@@ -2469,15 +2780,16 @@ function renderThreadHead() {
     if (member) {
       const sidShort = shortSid(member.id);
       const label = member.title || (member.native_name && member.native_name.toLowerCase() !== member.name.toLowerCase() ? member.native_name : "");
-      $("threadTitle").innerHTML = `${esc(member.name)}${label ? `<span class="title-sep">·</span><span class="title-human" title="${escA(label)}">${esc(label)}</span>` : ""}${sidShort ? `<span class="sid-badge" role="button" tabindex="-1" data-copy-sid="${escA(sidShort)}" title="点击复制短 ID (${escA(stripSid(member.id))})">${esc(sidShort)}</span>` : ""}`;
+      $("threadTitle").innerHTML = `<span class="title-primary">${esc(member.name)}</span>${!compact && label ? `<span class="title-sep">·</span><span class="title-human" title="${escA(label)}">${esc(label)}</span>` : ""}${sidShort ? `<span class="sid-badge" role="button" tabindex="-1" data-copy-sid="${escA(sidShort)}" title="点击复制短 ID (${escA(stripSid(member.id))})">${esc(sidShort)}</span>` : ""}`;
       const stateLabel = (member.working ? "进行中 " : (member.waiting ? "等待中 " : "空闲 ")) + ago(member.state_at || member.last_seen || 0, state.now);
-      $("threadSub").textContent = [member.agent || "agent", stateLabel, member.branch || "", member.group || ""].filter(Boolean).join(" · ");
+      $("threadSub").textContent = [member.agent || "agent", stateLabel, member.branch || "", compact ? "" : (member.group || "")].filter(Boolean).join(" · ");
     } else {
       $("threadTitle").textContent = view;
       $("threadSub").textContent = "该会话当前已离线（仅可查看历史消息）";
     }
   }
   renderSessionStrip(member, relay);
+  syncFeedSearchUI();
   renderFilters();
 }
 
@@ -2486,6 +2798,7 @@ function renderSessionStrip(member, relay) {
   if (view === "all" || (!member && !relay)) {
     el.classList.add("hidden");
     stripSig = "";
+    syncStripToggleUI(false);
     return;
   }
   if (relay) {
@@ -2495,9 +2808,14 @@ function renderSessionStrip(member, relay) {
     const coordSid = relay.coord ? shortSid(relay.coord.id) : "";
     const addr = (coordSid || relay.coordName) + "/" + relay.delName;
     const sig = JSON.stringify(["relay", view, !!relay.coord, d?.native_id, d?.role, d?.state, relay.coord?.group, relay.coord?.title]);
-    if (sig === stripSig && !el.classList.contains("hidden")) return;
+    if (sig === stripSig && !el.classList.contains("hidden")) {
+      syncStripToggleUI(true);
+      return;
+    }
     stripSig = sig;
     el.classList.remove("hidden");
+    const summaryText = `经 ${relay.coordName} 转达给 @${relay.delName}${dSid ? " (" + dSid + ")" : ""}`;
+    const summaryBar = `<button class="strip-summary-bar relay-bar-compact" type="button" data-toggle-strip="1"><span class="strip-summary-text">${esc(summaryText)}</span><span class="strip-summary-toggle">详情 ▾</span></button>`;
     const banner = `<div class="strip-relay-banner">${IC.arrowRight}<span>通过协调者 <b>${esc(relay.coordName)}</b> 转达给 <b>@${esc(relay.delName)}</b>${dSid ? ` (${esc(dSid)})` : ""} · 下方显示协调者消息流并高亮发往该 worker 的转达消息</span></div>`;
     const chips = [];
     if (relay.coord) {
@@ -2510,7 +2828,9 @@ function renderSessionStrip(member, relay) {
     if (d && d.state) chips.push(`<span class="meta-chip">${esc(d.state)}</span>`);
     if (relay.coord && relay.coord.group) chips.push(`<span class="meta-chip relay">swarm: ${esc(relay.coord.group)}</span>`);
     chips.push(`<button class="meta-chip btn" type="button" data-copy-text="${escA(addr)}" title="复制转达地址: ${escA(addr)}">${IC.copy}${esc(addr)}</button>`);
-    el.innerHTML = `${banner}<div class="strip-meta">${chips.join("")}</div>`;
+    chips.push(`<button class="meta-chip btn strip-collapse-chip" type="button" data-toggle-strip="1">收起 ▴</button>`);
+    el.innerHTML = `${summaryBar}<div class="strip-details">${banner}<div class="strip-meta">${chips.join("")}</div></div>`;
+    syncStripToggleUI(true);
     return;
   }
   const stateText = (member.working ? "进行中 " : (member.waiting ? "等待中 " : "空闲 ")) + ago(member.state_at || member.last_seen || 0, state.now);
@@ -2523,7 +2843,10 @@ function renderSessionStrip(member, relay) {
     member.parent_id, parentSess?.name, member.group, member.cwd, member.branch,
     member.delivery?.driver, member.delivery?.wake, stateText,
   ]);
-  if (sig === stripSig && !el.classList.contains("hidden")) return;
+  if (sig === stripSig && !el.classList.contains("hidden")) {
+    syncStripToggleUI(true);
+    return;
+  }
   stripSig = sig;
   el.classList.remove("hidden");
   let ctrlBanner = "";
@@ -2536,6 +2859,8 @@ function renderSessionStrip(member, relay) {
       <button class="meta-chip btn ctrl-resume" type="button" data-ctrl-act="resume" data-ctrl-target="${escA(member.name)}">恢复运行</button>
     </div>`;
   }
+  const summaryText = member.status || member.title || [shortPath(member.cwd || ""), member.delivery?.driver ? "⚡" + member.delivery.driver : ""].filter(Boolean).join(" · ") || "查看会话详情与控制";
+  const summaryBar = `<button class="strip-summary-bar" type="button" data-toggle-strip="1"><span class="strip-summary-text">${esc(summaryText)}</span><span class="strip-summary-toggle">详情与控制 ▾</span></button>`;
   const titleLine = member.title
     ? `<div class="strip-title">${esc(member.title)}</div>`
     : "";
@@ -2582,7 +2907,9 @@ function renderSessionStrip(member, relay) {
     chips.push(`<button class="meta-chip btn ctrl-stop" type="button" data-ctrl-act="stop" data-ctrl-target="${escA(member.name)}" title="${escA(stopTip)}">停止本轮</button>`);
     chips.push(`<button class="meta-chip btn ctrl-hold" type="button" data-ctrl-act="hold" data-ctrl-target="${escA(member.name)}" title="${escA(holdTip)}">暂停</button>`);
   }
-  el.innerHTML = `${ctrlBanner}${titleLine}${statusHTML}<div class="strip-meta">${chips.join("")}</div>`;
+  chips.push(`<button class="meta-chip btn strip-collapse-chip" type="button" data-toggle-strip="1">收起 ▴</button>`);
+  el.innerHTML = `${ctrlBanner}${summaryBar}<div class="strip-details">${titleLine}${statusHTML}<div class="strip-meta">${chips.join("")}</div></div>`;
+  syncStripToggleUI(true);
 }
 
 /* ---- feed ---------------------------------------------------------------- */
@@ -2994,18 +3321,23 @@ function renderComposer() {
   if (replyTo) $("kind").value = "reply";
   else if (!$("kind").value) $("kind").value = "chat";
   const relay = view !== "all" ? parseRelayTarget(view) : null;
+  const suffix = isMobileLayout() ? "" : "  Enter 发送，Shift+Enter 换行";
   $("body").placeholder = view === "all"
-    ? "广播给所有在线会话…  Enter 发送，Shift+Enter 换行"
+    ? `广播给所有在线会话…${suffix}`
     : (relay
-      ? `通过 ${relay.coordName} 转达给 @${relay.delName}…  Enter 发送，Shift+Enter 换行`
-      : `发送给 ${view}…  Enter 发送，Shift+Enter 换行`);
+      ? `通过 ${relay.coordName} 转达给 @${relay.delName}…${suffix}`
+      : `发送给 ${view}…${suffix}`);
   updateHint();
 }
 
 function autoResizeBody() {
   const ta = $("body");
+  const mobile = isMobileLayout();
+  const minH = mobile ? 34 : 44;
+  const maxH = mobile ? 120 : 180;
+  ta.rows = mobile ? 1 : 2;
   ta.style.height = "auto";
-  ta.style.height = Math.min(180, Math.max(44, ta.scrollHeight)) + "px";
+  ta.style.height = Math.min(maxH, Math.max(minH, ta.scrollHeight)) + "px";
   const len = ta.value.length;
   const cc = $("charCount");
   if (len > 1200) {
@@ -3053,10 +3385,12 @@ function closeDrawer() {
 
 function openView(name, focus) {
   const next = name || "all";
+  const changed = next !== view;
   drafts.set(view, $("body").value);
   view = next;
   selected = view === "all" ? "all" : view;
   if (view === "all") filter = "all";
+  if (changed) stripExpanded = false;
   clearReply();
   $("body").value = drafts.get(view) || "";
   autoResizeBody();
@@ -3070,6 +3404,7 @@ function startReply(id, from) {
   drafts.set(view, $("body").value);
   replyTo = id;
   replyFrom = from;
+  if (view !== from) stripExpanded = false;
   view = from;
   selected = from;
   $("body").value = drafts.get(view) || "";
@@ -3209,11 +3544,13 @@ async function refresh() {
       renderAll();
       $("connText").textContent = "live";
       $("conn").className = "conn-btn";
+      if ($("sidebarConnText")) $("sidebarConnText").textContent = "live";
     }
   } catch (e) {
     $("connText").textContent = "重连中…";
     $("connUp").textContent = "";
     $("conn").className = "conn-btn off";
+    if ($("sidebarConnText")) $("sidebarConnText").textContent = "重连中…";
   }
 }
 
@@ -3235,7 +3572,41 @@ $("menuToggle").addEventListener("click", () => {
   const open = document.body.classList.toggle("drawer-open");
   $("menuToggle").setAttribute("aria-expanded", open ? "true" : "false");
 });
+$("drawerClose").addEventListener("click", closeDrawer);
 $("drawerScrim").addEventListener("click", closeDrawer);
+
+// Swipe left on the mobile drawer to close it smoothly.
+(() => {
+  const sb = document.querySelector("aside.sidebar");
+  if (!sb) return;
+  let sx = 0, sy = 0, tracking = false;
+  sb.addEventListener("touchstart", (e) => {
+    if (!document.body.classList.contains("drawer-open") || e.touches.length !== 1) return;
+    sx = e.touches[0].clientX;
+    sy = e.touches[0].clientY;
+    tracking = true;
+  }, { passive: true });
+  sb.addEventListener("touchend", (e) => {
+    if (!tracking || !e.changedTouches.length) return;
+    tracking = false;
+    const dx = e.changedTouches[0].clientX - sx;
+    const dy = e.changedTouches[0].clientY - sy;
+    if (dx < -56 && Math.abs(dx) > Math.abs(dy) * 1.4) closeDrawer();
+  }, { passive: true });
+})();
+
+$("stripToggle").addEventListener("click", () => setStripExpanded(!stripExpanded));
+$("feedSearchToggle").addEventListener("click", () => {
+  if (feedSearchOpen && feedQuery.trim()) {
+    feedQuery = "";
+    $("feedSearch").value = "";
+    $("feedSearchClear").classList.add("hidden");
+    renderFeed(true);
+  }
+  feedSearchOpen = !feedSearchOpen;
+  syncFeedSearchUI();
+  if (feedSearchOpen) $("feedSearch").focus();
+});
 
 function toggleHelp(force) {
   const pop = $("helpPopover");
@@ -3338,6 +3709,9 @@ function toggleSettings(force) {
   $("settingsBtn").setAttribute("aria-expanded", show ? "true" : "false");
   if (show) {
     toggleHelp(false);
+    closeDrawer();
+    const mb = $("settingsModal").querySelector(".modal-body");
+    if (mb) mb.scrollTop = 0;
     loadConfigModal();
   }
 }
@@ -3494,6 +3868,11 @@ $("roster").addEventListener("click", (e) => {
 });
 
 $("sessionStrip").addEventListener("click", (e) => {
+  const toggleBtn = e.target.closest("[data-toggle-strip]");
+  if (toggleBtn) {
+    setStripExpanded(!stripExpanded);
+    return;
+  }
   const ctrlBtn = e.target.closest("[data-ctrl-act]");
   if (ctrlBtn) {
     runSessionControl(ctrlBtn.dataset.ctrlTarget, ctrlBtn.dataset.ctrlAct);
@@ -3605,9 +3984,12 @@ function toggleSpawnModal(force) {
   if (show) {
     toggleHelp(false);
     toggleSettings(false);
+    closeDrawer();
     showSpawnBanner("", "ok");
     renderSpawnModalHosts();
-    $("spawnPromptInput").focus();
+    const mb = $("spawnModal").querySelector(".modal-body");
+    if (mb) mb.scrollTop = 0;
+    if (!isMobileTouch() && !isMobileLayout()) $("spawnPromptInput").focus();
   }
 }
 
@@ -3692,6 +4074,7 @@ $("filters").addEventListener("click", (e) => {
 $("pendingpill").addEventListener("click", () => {
   drafts.set(view, $("body").value);
   view = "all"; filter = "pending"; selected = "all";
+  stripExpanded = false;
   $("body").value = drafts.get(view) || "";
   autoResizeBody();
   closeDrawer();
@@ -3709,12 +4092,13 @@ $("target").addEventListener("change", () => {
   const v = $("target").value;
   if (replyTo && v !== replyFrom) { clearReply(); setKind("chat"); }
   drafts.set(view, $("body").value);
+  if (v !== view) stripExpanded = false;
   selected = v;
   view = v;
   $("body").value = drafts.get(view) || "";
   autoResizeBody();
   renderAll();
-  $("body").focus();
+  if (!isMobileTouch()) $("body").focus();
 });
 
 $("kindSeg").addEventListener("click", (e) => {
@@ -3753,20 +4137,32 @@ $("body").addEventListener("keydown", (e) => {
   }
   if (e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
     if (e.isComposing || e.keyCode === 229) return;
+    if (isMobileTouch()) return;
     e.preventDefault();
     send();
   }
 });
 
-$("ident").addEventListener("change", () => {
-  const v = $("ident").value.trim() || "user-web";
+function setIdentityValue(raw) {
+  const v = String(raw || "").trim() || "user-web";
   $("ident").value = v;
+  if ($("identMobile")) $("identMobile").value = v;
   try { localStorage.setItem("ab-identity", v); } catch (e) {}
-});
+}
+$("ident").addEventListener("change", () => setIdentityValue($("ident").value));
+if ($("identMobile")) {
+  $("identMobile").addEventListener("change", () => setIdentityValue($("identMobile").value));
+}
 try {
   const saved = localStorage.getItem("ab-identity");
-  if (saved) $("ident").value = saved;
+  if (saved) setIdentityValue(saved);
 } catch (e) {}
+
+window.addEventListener("resize", () => {
+  renderThreadHead();
+  renderComposer();
+  autoResizeBody();
+});
 
 // Global keyboard shortcuts
 document.addEventListener("keydown", (e) => {
@@ -3800,8 +4196,9 @@ document.addEventListener("keydown", (e) => {
     if (!$("settingsBackdrop").classList.contains("hidden")) { toggleSettings(false); return; }
     if (!$("helpPopover").classList.contains("hidden")) { toggleHelp(false); return; }
     if (document.body.classList.contains("drawer-open")) { closeDrawer(); return; }
-    if (document.activeElement === $("feedSearch") && feedQuery) {
-      feedQuery = ""; $("feedSearch").value = ""; $("feedSearchClear").classList.add("hidden"); renderFeed(true); return;
+    if (document.activeElement === $("feedSearch") && (feedQuery || feedSearchOpen)) {
+      feedQuery = ""; $("feedSearch").value = ""; $("feedSearchClear").classList.add("hidden");
+      feedSearchOpen = false; syncFeedSearchUI(); renderFeed(true); return;
     }
     if (document.activeElement === $("rosterSearch") && rosterQuery) {
       rosterQuery = ""; $("rosterSearch").value = ""; $("rosterSearchClear").classList.add("hidden"); renderSidebar(true); return;
@@ -3812,6 +4209,8 @@ document.addEventListener("keydown", (e) => {
   }
   if (!typing && e.key === "/") {
     e.preventDefault();
+    feedSearchOpen = true;
+    syncFeedSearchUI();
     $("feedSearch").focus();
     return;
   }
@@ -3823,6 +4222,7 @@ document.addEventListener("keydown", (e) => {
 
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 
+autoResizeBody();
 refresh();
 setInterval(refresh, 2000);
 </script>

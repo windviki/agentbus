@@ -78,7 +78,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Yes
 
 The PowerShell installer builds `agentbus.exe` under
 `%LOCALAPPDATA%\Programs\agentbus\bin`, adds it to the persistent user `PATH`,
-and passes `-Agents`, `-Yes`, `-DryRun`, `-Uninstall`, `-NoSkill` and `-Json`
+and passes `-Agents`, `-Yes`, `-DryRun`, `-Uninstall`, `-NoSkill`,
+`-NoAutostart` and `-Json`
 through to setup. `-NoPath` leaves the user `PATH` untouched. Open a new
 terminal and restart your agents so their processes inherit the updated `PATH`.
 
@@ -140,7 +141,7 @@ untouched. That also means it is safe to run after an upgrade.
 |---|---|---|
 | Claude Code | `$CLAUDE_CONFIG_DIR/settings.json` (default `~/.claude/settings.json`) | native inbox + SessionStart, prompt, Pre/PostToolUse(+Failure), PreCompact, Stop(Failure), SessionEnd |
 | ZCode | `~/.zcode/cli/config.json` | six lifecycle events; sets `hooks.enabled: true`; no SessionEnd |
-| Kimi Code | `$KIMI_CODE_HOME/config.toml`, `$KIMI_CODE_HOME/AGENTS.md`, skill (default `~/.kimi-code`) | Server API + nine lifecycle events; managed TOML and instruction blocks |
+| Kimi Code | `$KIMI_CODE_HOME/config.toml`, `$KIMI_CODE_HOME/AGENTS.md`, skill (default `~/.kimi-code`) | Server API + ten lifecycle events (incl. `PreToolUse` command correlation); managed TOML and instruction blocks |
 | DSH | `~/.agentbus/integrations/dsh-plugin`, DSH web profile | native plugin + long-poll watcher; registers with `dsh plugin --profile web add` when available |
 | Codex | `$CODEX_HOME/hooks.json` | lifecycle hooks + async active-turn watcher; review and trust entries in `/hooks` |
 | Antigravity | `~/.gemini/config/plugins/agentbus/` | native plugin (`plugin.json`, `hooks.json`, skill); compatible with `agy plugin list` |

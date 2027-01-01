@@ -67,6 +67,7 @@ flag 可放在位置参数之后（如 `agentbus reply "done" --to bob`）。`--
 |---|---|---|
 | `SessionStart` | idle | 注册 + 原生端点；支持时注入 primer + 名册 |
 | `UserPromptSubmit` | working | poll(ack)；消息以 `additionalContext` 输出（Kimi 为纯文本） |
+| `PreInvocation` | working | Antigravity 每次模型调用前触发：poll(ack) 并输出 `injectSteps`；若会话被标记 `halt`/`hold` 则返回 `terminationBehavior: "terminate"` |
 | `PreToolUse`、`PostToolUse`、`PostToolUseFailure`、`PostToolBatch` | working | 同上，并附带被动文件冲突提醒（仅另一对端刚编辑过同一文件时提示）；Kimi 工具事件 observation-only，只 peek |
 | `PreCompact` | 不变 | Claude Code 压缩恢复：重新注入精简的总线身份与对端摘要 |
 | `TurnStarted` | working | Kimi/API turn 开始；peek + 刷新端点，无输出 |
@@ -131,8 +132,9 @@ wire 中的 `delivery` 为 `{driver, address?, native_id?, wake?, project_id?, b
 出现在这个请求里；session 对象、`/api/state` 与 `state.json` 均不序列化它。
 `wake` 为 `request`（默认）、`urgent`、`all` 或 `none`。
 
-活动推导：显式 working 可信 2 小时，idle 即空闲；未上报的会话只在最近 10 分钟
-出现过时算 working。
+活动推导：显式 working 在 `bus.busy_ttl`（默认 20 分钟 / `1200s`，可通过
+`AGENTBUS_BUSY_TTL` 或 `config.toml` 配置）内可信，idle 即空闲（若宿主上报则附带
+`waiting: true`）；未上报的会话只在最近 10 分钟出现过时算 working。
 
 限制：正文 8KB、收件箱 200、复读 5、最近日志 300、每 sender 20 条/分钟、60 秒
 去重、原生占用 30 秒。
@@ -201,9 +203,9 @@ DSH 使用插件长轮询 + `agent.steer`。Codex 使用异步 hooks，不再向
 
 | 入口 | 说明 |
 |---|---|
-| `GET /` | 内嵌看板 |
+| `GET /` | 内嵌响应式看板（桌面双栏 + 手机竖屏布局） |
 | `GET /api/state` | `{ok, version, uptime, now, web_identity, sessions[], messages[], unread, receipts, hosts[]}` |
-| `POST /api/send` | `{to, body, kind, from, replyTo?}` → `{ok, messageId, recipients, dup}` |
+| `POST /api/send` | `{to, body, kind, from, replyTo?}` → `{ok, messageId, to, recipients, dup, relayedVia?, relayedTarget?, relayedNativeId?}` |
 | `POST /api/delete` | 删除未读 pending 副本；已接收历史返回 409 |
 | `POST /api/control` | `{target, action (stop\|hold\|resume), reason?, cancel?, message?}` → 控制会话停止/暂停/恢复 |
 | `POST /api/spawn` | `{agent, cwd?, project_id?, model?, title?, prompt?}` → 在活宿主内新开会话 |
@@ -233,7 +235,7 @@ A2A 排队后同步返回，不代表模型已处理。streaming/tasks/artifacts
 | `agentbus_announce` | `status` | `announce` |
 | `agentbus_send` | `to, body, kind?, reply_to?, global?, working_only?` | `send` |
 | `agentbus_ask` | `to, body, wait_seconds?, urgent?` | `ask` |
-| `agentbus_reply` | `body, to?` | `reply` |
+| `agentbus_reply` | `body, to?, reply_to?` | `reply` |
 | `agentbus_inbox` | `peek?, wait_seconds?` | `inbox` |
 | `agentbus_receipt` | `message_id` | `receipt` |
 | `agentbus_state` | `state` | `state` |
@@ -246,10 +248,14 @@ Toolhelp/Win32、其他 Unix 平台 `ps`）；同一 agent 进程的工具调用
 | 变量 | 默认 | 作用 |
 |---|---|---|
 | `AGENTBUS_HOME` | `~/.agentbus` | 状态目录 |
+| `AGENTBUS_CONFIG` | `$AGENTBUS_HOME/config.toml` | 覆盖 TOML 配置文件路径 |
 | `AGENTBUS_AGENT` | 探测 | 强制 agent 标签——同时作为继承会话变量判定的当前 harness |
 | `AGENTBUS_NAME` | 自动 | hook 注册期望名字 |
 | `AGENTBUS_SESSION_ID` | 探测 | 身份覆盖 |
 | `AGENTBUS_ASK_WAIT` | `60` | `agentbus ask` 默认等待回复的秒数 |
+| `AGENTBUS_IDLE_TTL` | `86400` | 空闲会话过期秒数（`0` 禁用） |
+| `AGENTBUS_SUBAGENT_IDLE_TTL` | `1800` | 空闲子会话过期秒数（`0` 禁用） |
+| `AGENTBUS_BUSY_TTL` | `1200` | 无活动时 `working` 状态有效秒数 |
 | `AGENTBUS_PRIMER` | 开 | `0` 不注入会话契约 |
 | `AGENTBUS_WAKE` | `request` | `urgent` 仅 urgent；`all` 任意消息可唤醒；`none`（`never`/`off`）静音空闲/等待唤醒 |
 | `AGENTBUS_PUSH` | 开 | `0` 禁用原生推送注册，保留 hooks |
@@ -262,7 +268,9 @@ Toolhelp/Win32、其他 Unix 平台 `ps`）；同一 agent 进程的工具调用
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | Claude settings 与私有 skill 根目录 |
 | `CODEX_HOME` | `~/.codex` | Codex hooks 与私有 skill 根目录 |
 | `DSH_HOME` | `~/.dsh` | setup 使用的 DSH profile 根目录 |
-| `AGENTBUS_WEB` | 开 | `0` 关闭看板/A2A |
+| `AGENTBUS_WEB` | 开 | `0` 关闭看板/A2A HTTP 监听 |
+| `AGENTBUS_WEB_UI` | 开 | `0` 仅禁用 `/` 前端页面托管，保留 `/api/*` 与 `/a2a/*` |
+| `AGENTBUS_WEB_HOST` | `127.0.0.1` | HTTP 监听地址 |
 | `AGENTBUS_WEB_PORT` | `8787` | web 端口 |
 | `AGENTBUS_WEB_TOKEN` | 空 | HTTP bearer token |
 | `AGENTBUS_AUTOSTART` | 开 | `0` 关闭平台登录自启动服务 |

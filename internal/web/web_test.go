@@ -949,3 +949,36 @@ func TestIndexIdentityHierarchyRelayAndSubagentTTL(t *testing.T) {
 		t.Error("index.html must not contain radial-gradient(")
 	}
 }
+
+func TestIndexMobilePortraitLayout(t *testing.T) {
+	page := string(indexHTML)
+	for _, want := range []string{
+		`viewport-fit=cover`,
+		`interactive-widget=resizes-content`,
+		`.shell { grid-template-columns: minmax(0, 1fr); }`,
+		`.hidden { display: none !important; }`,
+		`id="drawerClose"`,
+		`id="sidebarFoot"`,
+		`id="identMobile"`,
+		`id="stripToggle"`,
+		`id="feedSearchToggle"`,
+		`class="composer-entry"`,
+		`class="strip-summary-bar`,
+		`data-toggle-strip`,
+		`function isMobileLayout`,
+		`function isMobileTouch`,
+		`env(safe-area-inset-bottom)`,
+	} {
+		// Accept arrow function declarations for isMobileLayout / isMobileTouch.
+		if strings.HasPrefix(want, "function isMobile") {
+			name := strings.TrimPrefix(want, "function ")
+			if !strings.Contains(page, "const "+name+" =") && !strings.Contains(page, want) {
+				t.Errorf("index.html missing mobile helper %q", name)
+			}
+			continue
+		}
+		if !strings.Contains(page, want) {
+			t.Errorf("index.html missing expected mobile portrait token %q", want)
+		}
+	}
+}

@@ -20,7 +20,8 @@ agentbus setup --agents kimi
 
 Kimi 忽略 SessionStart stdout，所以首个 `UserPromptSubmit` 只注入一次工作区名册。
 工具事件是 observation-only：只刷新 presence 与原生配置，不消费 stdout 无法展示
-的消息。
+的消息。此外，`PreToolUse` 会把 Bash 调用即将执行的命令记录在发起会话名下，供
+命令关联身份解析使用（见下文身份说明）。
 
 ## 原生 Server API 投递
 

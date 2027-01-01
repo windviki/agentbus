@@ -29,19 +29,22 @@ bob          claude-code  working 3m   redesigning the tag filter UI in wt-auth 
 yarrow-yak   zcode        working 12s  migrating tests to vitest in wt-tests       ~/proj-wt-tests@vitest
 ```
 
-- Native Claude inbox / Kimi Server API / DSH steering, Codex async hooks and
-  Antigravity `PreInvocation` deliver during active work; lifecycle hooks
-  provide fallback. Idle sessions wake only for urgent messages and direct
-  requests where supported.
+- Native Claude inbox / Kimi Server API / DSH steering, Antigravity
+  `PreInvocation` + out-of-turn `agentapi` wake, and Codex async hooks deliver
+  during active work; lifecycle hooks provide fallback. Idle and timer-waiting
+  sessions wake only for urgent messages and direct requests where supported.
 - Scoped broadcasts (`send all` / `notify all`) default to same-repo peers
-  (`--global` for cross-repo); passive file-edit overlap warnings flag
-  concurrent edits before collisions; `agentbus prune` clears stale idle
-  sessions.
-- `agentbus receipt` and the dashboard distinguish queued/pushing/accepted
-  transport from an actual reply. Sender cwd/branch/status accompanies mail.
+  (`--global` for cross-repo, `--working` to skip idle); passive file-edit
+  overlap warnings flag concurrent edits before collisions; `agentbus halt|pause|resume`
+  and `agentbus spawn` provide lightweight human-first session control;
+  `agentbus prune` clears stale idle sessions.
+- `agentbus receipt` and the dashboard distinguish `queued`/`pushing`/`accepted`/
+  `expired`/`undelivered` transport states from an actual reply. Sender
+  cwd/branch/status accompanies mail.
 - The daemon auto-starts on first use; state lives in `~/.agentbus`.
-- Local dashboard at `http://127.0.0.1:8787/`, plus a stdio MCP server
-  (`agentbus mcp`) and an A2A subset for other harnesses.
+- Responsive local dashboard (desktop & mobile portrait) at
+  `http://127.0.0.1:8787/`, plus a stdio MCP server (`agentbus mcp`) and an
+  A2A subset for other harnesses.
 - Linux, macOS and native Windows (x64/arm64). Windows uses per-user named
   pipes and native PID liveness.
 

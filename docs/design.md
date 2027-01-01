@@ -3,7 +3,7 @@
 ## 1. Goals and non-goals
 
 **Goals**: let AI coding-agent sessions on one machine (Claude Code / ZCode /
-Kimi / DSH / Codex / ...) discover each other, exchange information while work
+Kimi / DSH / Codex / Antigravity / ...) discover each other, exchange information while work
 is in flight, and adjust their current plans before they collide. The user
 should not have to copy messages between terminals or interrupt a peer merely
 to say that another session exists.
@@ -56,16 +56,16 @@ cwd/branch/status. Empty hooks emit nothing.
 ```
 
 - **daemon**: sessions, names, presence, inboxes, claims, receipts, recent log;
-- **CLI**: `who/send/ask/reply/receipt/inbox/log/doctor` and lifecycle entry
+- **CLI**: `who/peers/whoami/send/ask/reply/notify/receipt/inbox/halt/pause/resume/spawn/log/config/service/doctor` and lifecycle entry
   points;
-- **setup**: idempotent wiring for Claude, ZCode, Kimi, DSH and Codex, plus the
-  shared skill;
+- **setup**: idempotent wiring for Claude, ZCode, Kimi, DSH, Codex and Antigravity (`agy`), plus the
+  shared skill and platform auto-start service;
 - **native delivery**: a short claim hides a batch from other consumers while
   the daemon pushes it. Success marks it accepted; failure releases it for the
-  ordinary hook ladder;
+  ordinary hook ladder with exponential retry backoff (`2s..60s`);
 - **web / A2A / MCP**: alternate views of the same bus, not separate message
   stores;
-- **plugin bundles**: package hooks + skill for Claude Code and ZCode.
+- **plugin bundles**: package hooks + skill for Claude Code, ZCode and Antigravity (`agy`).
 
 ## 4. Session identity and lifecycle
 
@@ -88,14 +88,21 @@ Darwin `sysctl` `kern.proc.pid`/`kern.procargs2` on macOS, Toolhelp/Win32 on
 Windows, `ps` on other Unix platforms).
 
 Names are normalized to `[a-z0-9-]{1,32}`; collisions receive `-2`, etc. Linux,
-macOS, and Windows use PID + start-time liveness; PID-less sessions and other
-platforms fall back to a six-hour TTL. Departed names are tombstoned for an hour.
+macOS, and Windows use PID + start-time liveness; idle sessions expire after
+`bus.idle_ttl` (default `24h`, `bus.subagent_idle_ttl` default `30m` for
+subagents), measured from `state_at` (not daemon-internal claim probes).
+Departed names are tombstoned for an hour (blocking bare fuzzy-title
+fallthrough); the same session ID re-registering within that hour reclaims its
+previous bus name.
 
 Presence is separate from activity. `working` means inside a turn; `idle` means
-alive at a prompt. Prompt/tool/turn-start events assert working, Stop/Interrupt/
-StopFailure assert idle. A working assertion older than two hours is considered
-abandoned. `who`, `peers` and the join roster show working sessions by default;
-`--all` includes idle, addressable sessions.
+alive at a prompt (with an optional `waiting` flag when a harness such as
+Antigravity reports `fullyIdle: false` for active `schedule` timers or
+background tasks). Prompt/tool/turn-start events assert working, Stop/Interrupt/
+StopFailure assert idle. A working assertion older than `bus.busy_ttl` (default
+20 minutes / `1200s`) is considered abandoned. `who`, `peers` and the join
+roster show working sessions by default; `--all` includes idle, addressable
+sessions.
 
 ## 5. Message model and delivery
 
@@ -147,33 +154,48 @@ A native push uses this sequence:
 1. atomically claim the currently visible batch for up to 30 seconds;
 2. push with a six-second outer timeout;
 3. on success, remove it from the inbox and record `accepted` + driver;
-4. on failure, remove the claim and record `queued` + a bounded error. A retry
-   backoff lets a normal hook deliver it meanwhile.
+4. on failure, remove the claim and record `queued` + a bounded error. Exponential
+   retry backoff (`2s` → `4s` → … → `60s` cap) lets a normal hook deliver it
+   meanwhile without hammering an unreachable endpoint, and resets immediately
+   when state/delivery refreshes or sibling in-memory tokens hydrate.
 
 Other polls cannot see claimed messages. A daemon restart drops claims and
 turns persisted `pushing` receipts back to `queued`, so a crash can cause a
-repeat but not a silent acknowledgement. This is at-least-once, not exactly-
-once. Native tokens are wire-only: they are passed from a hook to the daemon,
-never written to `state.json` or returned by session APIs. After a restart a
-Claude hook must refresh the token before native push resumes; queued mail is
-safe in the meantime.
+repeat but not a silent acknowledgement. Unread copies evicted by the 6h
+message TTL or 200-message inbox cap transition to terminal `expired`; unread
+copies abandoned when a recipient leaves or is reaped transition to terminal
+`undelivered`. This is at-least-once, not exactly-once. Native tokens are
+wire-only: they are passed from a hook to the daemon, never written to
+`state.json` or returned by session APIs. After a restart, Claude hooks refresh
+their token on the next event while Antigravity sessions sharing a loopback
+Language Server can hydrate the in-memory CSRF token from a live sibling;
+queued mail is safe in the meantime.
 
 ## 7. Web dashboard and A2A
 
-The loopback dashboard groups sessions by repo → worktree and shows activity,
-native drivers, broadcast/direct traffic and pending replies. It also displays
-queued/pushing/accepted receipts. “Accepted, not replied” deliberately replaces
-the old misleading “read, not replied”. Unread pending messages may be deleted;
-accepted history is immutable.
+The loopback dashboard groups sessions by repo → worktree (with collapsible
+parent-child trees and unregistered `/swarm` delegate rows) and shows activity,
+native drivers, broadcast/direct traffic, pending replies, and per-recipient
+`queued`/`pushing`/`accepted`/`expired`/`undelivered` receipts. “Accepted, not
+replied” deliberately replaces the old misleading “read, not replied”. Unread
+pending messages may be deleted; accepted history is immutable. The UI supports
+light/dark themes, structured search (`sid:`, `repo:`, `title:`, `agent:`),
+session controls (`halt`/`pause`/`resume`), host-native New Session (`spawn`)
+and Settings (`Alt+,`) modals, and a responsive mobile portrait layout
+(overflow-safe compact topbar, swipeable session drawer with identity switcher,
+collapsible search and session details, bottom-sheet modals, and touch-friendly
+composer).
 
-- `GET /api/state`, `POST /api/send`, `POST /api/delete`;
+- `GET /api/state`, `POST /api/send`, `POST /api/delete`, `POST /api/control`,
+  `POST /api/spawn`, `GET/POST /api/config`;
 - A2A Agent Cards and JSON-RPC `message/send` at `/a2a/<name>`;
 - all endpoints use the same bus and optional bearer-token guard;
 - a bind failure only disables the web surface, never the local bus.
 
 ## 8. MCP facade
 
-`agentbus mcp` exposes who/announce/send/ask/inbox/receipt over stdio JSON-RPC.
+`agentbus mcp` exposes `who`, `peers`, `announce`, `send`, `ask`, `reply`,
+`inbox`, `receipt` and `state` over stdio JSON-RPC.
 It is for Harnesses without hooks; native push or lifecycle hooks are preferred
 when available because MCP tool schemas stay resident in context.
 

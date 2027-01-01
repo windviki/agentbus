@@ -3,7 +3,7 @@
 ## 1. 目标与非目标
 
 **目标**：让同一台机器上的 AI 编程 agent 会话（Claude Code / ZCode / Kimi /
-DSH / Codex / ...）互相发现，在工作进行中交换信息，并在撞车前调整当前计划。
+DSH / Codex / Antigravity / ...）互相发现，在工作进行中交换信息，并在撞车前调整当前计划。
 用户不应再充当终端之间的消息路由器，也不应仅为告诉 peer“还有另一个会话”
 而打断它。
 
@@ -51,12 +51,12 @@ loopback Server API、DSH 的 `agent.steer` 与 Codex 异步 hooks 降低延迟�
 ```
 
 - **daemon**：会话、命名、存活、收件箱、占用、回执、最近日志；
-- **CLI**：`who/send/ask/reply/receipt/inbox/log/doctor` 与生命周期入口；
-- **setup**：为 Claude、ZCode、Kimi、DSH、Codex 幂等接线，并安装共享 skill；
+- **CLI**：`who/peers/whoami/send/ask/reply/notify/receipt/inbox/halt/pause/resume/spawn/log/config/service/doctor` 与生命周期入口；
+- **setup**：为 Claude、ZCode、Kimi、DSH、Codex 与 Antigravity（`agy`）幂等接线，并安装共享 skill 与平台自启动服务；
 - **原生投递**：短占用让一批消息对其他消费者暂时不可见。成功记为 accepted；
-  失败释放占用，回到普通 hook 梯子；
+  失败释放占用，回到普通 hook 梯子并按指数退避（`2s..60s`）重试；
 - **web / A2A / MCP**：同一总线的不同视图，不另存消息；
-- **plugin 包**：为 Claude Code 与 ZCode 打包 hooks + skill。
+- **plugin 包**：为 Claude Code、ZCode 与 Antigravity（`agy`）打包 hooks + skill。
 
 ## 4. 会话身份与生命周期
 
@@ -74,12 +74,16 @@ antigravity 的所有会话都各跑在一个进程里）且同处一个目录�
 `kern.proc.pid`/`kern.procargs2`、Windows Toolhelp/Win32、其他 Unix 平台 `ps`）。
 
 名字规范化为 `[a-z0-9-]{1,32}`，冲突追加 `-2` 等。Linux、macOS 与 Windows 均用
-PID + 启动时间判断存活；无 PID 会话与其他平台回退为 6 小时 TTL。离开的名字保留
-1 小时墓碑。
+PID + 启动时间判断存活；空闲会话按 `bus.idle_ttl`（默认 `24h`，子会话按
+`bus.subagent_idle_ttl` 默认 `30m`）自动过期，且以 `state_at` 计时（daemon 内部
+claim 探测不会刷新 `LastSeen`）。离开的名字保留 1 小时墓碑（阻止裸名落入模糊标题
+匹配）；同一会话 ID 在 1 小时内重新注册会自动收回原名字。
 
-presence 与 activity 分离：`working` 表示在 turn 内，`idle` 表示仍在 prompt 等待。
-prompt/tool/turn-start 上报 working，Stop/Interrupt/StopFailure 上报 idle。超过
-2 小时的 working 视为已遗弃。`who`、`peers` 与开局名册默认只列 working；`--all`
+presence 与 activity 分离：`working` 表示在 turn 内，`idle` 表示仍在 prompt 等待
+（当 Antigravity 等宿主上报 `fullyIdle: false` 表示正在等待 `schedule` timer 或
+后台任务时额外带 `waiting` 标记）。prompt/tool/turn-start 上报 working，
+Stop/Interrupt/StopFailure 上报 idle。超过 `bus.busy_ttl`（默认 20 分钟 / `1200s`）
+的 working 视为已遗弃。`who`、`peers` 与开局名册默认只列 working；`--all`
 显示仍可寻址的空闲会话。
 
 ## 5. 消息模型与投递
@@ -127,28 +131,39 @@ Kimi 工具事件是 observation-only：只刷新 presence 与原生配置，不
 1. 原子占用当前可见批次，最长 30 秒；
 2. 以 6 秒外层超时执行推送；
 3. 成功后移出收件箱，记录 `accepted` 与 driver；
-4. 失败则释放占用，记录 `queued` 与截断错误。退避期间普通 hook 仍可投递。
+4. 失败则释放占用，记录 `queued` 与截断错误。按指数退避（`2s` → `4s` → … →
+   上限 `60s`）重试，期间普通 hook 仍可投递且不会空转打爆不可达端点；状态/投递
+   刷新或同 LS 兄弟会话补全内存 token 后立即清空退避。
 
 其他 poll 看不到已占用消息。daemon 重启不恢复占用，并把持久化的 `pushing` 回执
-改回 `queued`，所以崩溃可能重复投递，但不会静默确认。这是 at-least-once，不是
-exactly-once。原生 token 仅存在于 wire：hook 一次性传给 daemon，绝不写入
-`state.json` 或经 session API 返回。Claude 在 daemon 重启后需等下一次 hook 刷新
-token 才恢复原生推送；期间消息安全排队。
+改回 `queued`，所以崩溃可能重复投递，但不会静默确认。未读副本超过 6h TTL 或因
+200 条收件箱上限被淘汰时转为终态 `expired`；收件人离开或被回收时遗留的未读副本
+转为终态 `undelivered`。这是 at-least-once，不是 exactly-once。原生 token 仅存在
+于 wire：hook 一次性传给 daemon，绝不写入 `state.json` 或经 session API 返回。
+daemon 重启后，Claude 在下一次 hook 刷新 token，共享同一 loopback Language Server
+的 Antigravity 会话可由存活兄弟会话在内存中自动补全 CSRF token；期间消息安全排队。
 
 ## 7. Web 看板与 A2A
 
-loopback 看板按 repo → worktree 分组，展示活动状态、原生 driver、广播/单点与
-待回复，同时显示 queued/pushing/accepted 回执。“已接收未回”取代旧版容易误解的
-“已读未回”。未读 pending 可删除，已接收历史不可改写。
+loopback 看板按 repo → worktree 分组（含可折叠父子会话树与未注册 `/swarm`
+delegate 行），展示活动状态、原生 driver、广播/单点与待回复，同时显示逐收件人
+`queued`/`pushing`/`accepted`/`expired`/`undelivered` 回执。“已接收未回”取代旧版
+容易误解的“已读未回”。未读 pending 可撤回，已接收历史不可改写。界面支持浅色/深色
+主题、结构化搜索（`sid:` / `repo:` / `title:` / `agent:`）、会话控制
+（`halt`/`pause`/`resume`）、活宿主新建会话（`spawn`）与设置（`Alt+,`）弹窗，以及
+面向手机竖屏的响应式布局（无溢出精简顶栏、可手势收起并内置发送身份编辑的侧边抽屉、
+可折叠搜索与会话详情条、底抽屉式弹窗及触控友好的紧凑输入栏）。
 
-- `GET /api/state`、`POST /api/send`、`POST /api/delete`；
+- `GET /api/state`、`POST /api/send`、`POST /api/delete`、`POST /api/control`、
+  `POST /api/spawn`、`GET/POST /api/config`；
 - A2A Agent Card 与 `/a2a/<name>` 的 JSON-RPC `message/send`；
 - 所有入口共享总线与可选 bearer token；
 - 绑定失败只关闭 web，不影响本地总线。
 
 ## 8. MCP facade
 
-`agentbus mcp` 通过 stdio JSON-RPC 暴露 who/announce/send/ask/inbox/receipt，
+`agentbus mcp` 通过 stdio JSON-RPC 暴露 `who`、`peers`、`announce`、`send`、
+`ask`、`reply`、`inbox`、`receipt`、`state`，
 供无 hooks 的 Harness 使用。支持原生推送或生命周期 hooks 时优先使用后者，因为
 MCP 工具 schema 会常驻上下文。
 

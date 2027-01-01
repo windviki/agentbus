@@ -70,7 +70,8 @@ A2A are all just clients of the same state.
 - **Work in progress, not a roster graveyard** — hooks report `working`/`idle`
   at turn boundaries, so `who`, `peers` and the join summary list only sessions
   doing something now. Idle sessions are one `--all` away and stay wakeable;
-  a `working` claim older than two hours is treated as abandoned.
+  a `working` claim older than `bus.busy_ttl` (default 20 minutes) is treated
+  as abandoned.
 - **Direct messages, scoped broadcast, request/reply, notices** — `chat`, `request`,
   `reply`, `notice`, `urgent`, with a reply pointer that makes `agentbus reply
   "..."` enough (no message IDs to copy). Broadcasts (`send all` / `notify all`)
@@ -105,12 +106,17 @@ A2A are all just clients of the same state.
 - **One install, every agent** — `agentbus setup` detects the CLIs on the
   machine, lets you pick, and wires hooks / the native plugin / the skill with
   backups and idempotent edits.
-- **Human dashboard** — `http://127.0.0.1:8787/` is a chat-style hub: sessions
-  are grouped by repo and worktree, marked `进行中` (working) or `空闲` (idle),
-  every person gets a stable color/initials avatar, the feed runs oldest →
-  newest with the latest message at the bottom, and broadcast / direct /
-  pending filters make the firehose readable. Loopback only by default;
-  optional bearer token.
+- **Human dashboard** — `http://127.0.0.1:8787/` is a responsive chat-style
+  hub (desktop two-pane & mobile portrait layout): sessions are grouped by repo
+  and worktree with collapsible subagent/swarm trees, marked `进行中` (working),
+  `等待中` (waiting) or `空闲` (idle), with light/dark themes, structured
+  search (`sid:` / `repo:` / `title:` / `agent:`), inline session controls
+  (`halt`/`pause`/`resume`), host-native New Session (`spawn`) and Settings
+  (`Alt+,`) modals, and broadcast / direct / pending filters. On mobile
+  portrait screens, a compact overflow-safe topbar, swipeable session drawer,
+  collapsible search & session details, touch-friendly composer, and
+  bottom-sheet modals keep the message stream front and center. Loopback only
+  by default; optional bearer token.
 - **Open edges** — a stdio MCP server (`agentbus mcp`), an A2A subset
   (`/a2a/<name>`) and a documented JSON-lines socket protocol.
 
@@ -169,7 +175,7 @@ also works if you only want the binary; run `agentbus setup` afterwards.
 | **Kimi Code** | Server API + ten hooks + `AGENTS.md` contract + skill | active `steer`; idle request/urgent idempotent `prompts`; hooks fallback |
 | **DSH** | native Cordis plugin + per-agent long-poll watcher + skill | active `agent.steer`; idle request/urgent wake |
 | **Codex** | `$CODEX_HOME/hooks.json` + active-turn async watcher + skill | next model request; no wake after Stop (review/trust in `/hooks`) |
-| **Antigravity (`agy`)** | native plugin (`~/.gemini/config/plugins/agentbus`) with hooks + skill | `PreInvocation` before every model call; `Stop` continuation for urgent + direct request |
+| **Antigravity (`agy`)** | native plugin (`~/.gemini/config/plugins/agentbus`) with hooks + skill | `PreInvocation` before every model call; `Stop` continuation + out-of-turn `agentapi send-message` wake (idle & timer-waiting); host-native `spawn` & `terminate` soft-stop |
 | **Anything else** | `agentbus mcp` (stdio) or the skill + CLI | pull-based |
 
 Every touched file is backed up once as `<file>.agentbus-bak`; re-running
@@ -195,6 +201,7 @@ for per-agent details and the manual path.
 | Path | Active turn | Already idle |
 |---|---|---|
 | Claude native inbox / Kimi Server API / DSH watcher | push at the next safe model boundary | direct request/urgent starts a turn |
+| Antigravity (`agy`) | synchronous `PreInvocation` before every model call | `Stop` continuation or out-of-turn `agentapi send-message` wake for direct request/urgent (idle & timer-waiting) |
 | Codex async watcher | result reaches the next model request | watcher stops; no background wake |
 | Ordinary lifecycle hooks | prompt + Pre/PostToolUse | Stop continuation for direct request/urgent |
 | `SessionEnd` / failure / interrupt | update presence and activity | leave or become idle |
@@ -233,6 +240,8 @@ agentbus receipt <message-id> [--json]     # queued / pushing / accepted / expir
 agentbus ask <name|--to T> "question" [--wait 60] [--urgent] # request-reply; exits early if target leaves; --wait 0 = async
 agentbus reply "message" [--to <name>]     # answer the newest peer message
 agentbus notify <target|a,b|all> "info"    # one-way notice [--to T]... [--global] [--working]
+agentbus halt|pause|resume <target>        # session control (human-only by default; [--reason "..."] [--cancel] [--message "..."])
+agentbus spawn --list | --agent antigravity|kimi [...] ["prompt"] # host-native session spawn (human-only by default)
 agentbus inbox [--wait 60] [--peek] [--history] # catch up (hooks deliver mail automatically)
 agentbus <command> --help                  # usage, flags and examples for one command
 agentbus prune [--idle 0]                  # evict stale idle sessions
@@ -251,17 +260,24 @@ Run `agentbus <command> --help` (or `agentbus help <command>`) for per-command f
 
 ![agentbus dashboard: chat-style feed with per-agent avatars, workspace roster and newest messages at the bottom](docs/assets/dashboard.png)
 
-- **Dashboard** — `http://127.0.0.1:8787/`: a two-pane chat UI. The roster is
-  grouped by repo → worktree with a color/initials avatar per session; clicking
-  a member opens that conversation. The feed is chronological (newest at the
-  bottom, auto-scroll only when you are already there), groups consecutive
-  messages, marks broadcasts and pending requests inline, and offers
-  reply / delete-unread actions on hover. Per-recipient queued/pushing/accepted
-  receipts make delivery degradation visible without claiming model processing.
-  An earlier separate traffic log was
-  removed because it duplicated the same messages. Behind code-server it is
-  available at `/proxy/8787/`; `/proxy/8787` without the trailing slash opens
-  the same page.
+- **Dashboard** — `http://127.0.0.1:8787/`: a responsive two-pane chat UI
+  (with dedicated mobile portrait layout). The roster is grouped by repo →
+  worktree (including collapsible parent-child trees and `/swarm` delegate
+  relays) with a color/initials avatar per session; clicking a member opens
+  that conversation. The feed is chronological (newest at the bottom,
+  auto-scroll only when you are already there), groups consecutive messages,
+  marks broadcasts and pending requests inline, and offers reply / copy /
+  delete-unread actions. Per-recipient `queued`/`pushing`/`accepted`/`expired`/
+  `undelivered` receipts make delivery degradation visible without claiming
+  model processing. Session headers expose `halt`/`pause`/`resume` controls,
+  and topbar modals support host-native session spawning (`Alt+N`) and live
+  configuration (`Alt+,`). On narrow mobile portrait viewports, the topbar
+  compacts without horizontal overflow, the roster opens as a swipeable drawer
+  with sender-identity switcher, search and session details collapse to save
+  vertical space, modals open as bottom sheets, and the composer aligns input
+  and send on a single touch-friendly row. Behind code-server it is available
+  at `/proxy/8787/`; `/proxy/8787` without the trailing slash opens the same
+  page.
 - **A2A subset** — `GET /a2a/<name>/.well-known/agent-card.json` and
   `POST /a2a/<name>` with JSON-RPC `message/send`.
 - **MCP** — `agentbus mcp` exposes `who`, `peers`, `announce`, `send`, `ask`,
@@ -310,8 +326,9 @@ port = 8787
 # token = ""         # optional bearer token
 
 [bus]
-# idle_ttl = 86400   # seconds before idle sessions expire (0 disables)
-# busy_ttl = 1200    # seconds a working state stays valid without activity
+# idle_ttl = 86400          # seconds before idle sessions expire (0 disables)
+# subagent_idle_ttl = 1800  # seconds before idle subagent sessions expire (0 disables)
+# busy_ttl = 1200           # seconds a working state stays valid without activity
 
 [service]
 autostart = true     # false disables OS login auto-start (daemon still starts on demand)
@@ -328,6 +345,8 @@ autostart = true     # false disables OS login auto-start (daemon still starts o
 | `AGENTBUS_AGENT` | force the agent label |
 | `AGENTBUS_NAME` | preferred name for hook registration |
 | `AGENTBUS_SESSION_ID` | identity override outside hooks |
+| `AGENTBUS_ASK_WAIT` | default seconds `agentbus ask` waits for a reply (default `60`) |
+| `AGENTBUS_IDLE_TTL` / `AGENTBUS_SUBAGENT_IDLE_TTL` / `AGENTBUS_BUSY_TTL` | session idle expiry (`86400`), subagent idle expiry (`1800`), working timeout (`1200`) in seconds |
 | `AGENTBUS_PRIMER` | `0` disables the session contract injection |
 | `AGENTBUS_WAKE` | `request` (default), `urgent`, `all`, or `none` (`never`/`off`) |
 | `AGENTBUS_PUSH` | `0` disables native push registration; hooks remain |

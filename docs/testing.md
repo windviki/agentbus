@@ -4,7 +4,7 @@
 
 | Layer | Location | What it verifies | Dependencies |
 |---|---|---|---|
-| Unit | `internal/{bus,delivery,server,localconn,procinfo,pathutil}/*_test.go` | registration, claims/fallback, receipts, native frames/API, reply correlation, persistence, local transport, process identity and paths | Go |
+| Unit | `internal/{bus,client,config,delivery,localconn,mcp,pathutil,procinfo,server,service,sessionmeta,web}/*_test.go`, `*_test.go` | registration, claims/fallback, receipts, native frames/API, reply correlation, session control/spawn, config/service, web/mobile layout guards, persistence, local transport, process identity and paths | Go |
 | Windows installer | [test/install-windows.ps1](../test/install-windows.ps1) | isolated native build/setup/doctor/uninstall, `-NoPath` safety | Windows PowerShell 5.1+ |
 | End-to-end | [test/e2e.sh](../test/e2e.sh) | real daemon + hook JSON + native push + async watcher + Web/A2A/MCP + restart | Go, Node, curl |
 | Native transport | [test/native-push.mjs](../test/native-push.mjs) | real binary against mock Claude socket + Kimi Server API + Codex async hook | Go, Node |
@@ -59,7 +59,7 @@ covered:
 | reply | no need to remember the id; replies to the peer's most recent message (kind=reply + replyTo) |
 | notify | one-way notification, no reply semantics |
 | Errors | an unknown recipient reports an error and offers a suggestion |
-| Web | `/api/state` (including unread), `/api/send` (including wake on kind=request), `/api/delete` deleting unread messages, the embedded page and relative paths, broadcast/unicast, workspace roster and the chat feed UI markers |
+| Web | `/api/state` (including unread, receipts, hosts), `/api/send` (including wake on kind=request and swarm relay), `/api/delete` deleting unread messages, `/api/control`, `/api/spawn`, `/api/config`, embedded page and relative paths, broadcast/unicast, workspace roster, chat feed and mobile portrait responsive UI markers |
 | A2A | Agent Card, `message/send` delivery, unknown method `-32601` |
 | MCP | initialize / tools/list / tools/call over the real bus |
 | Operations | log, leave + tombstone, PID reclamation, restart persistence, a human sending as `user` |
@@ -78,11 +78,12 @@ Things to watch when writing tests:
 claude plugin validate integrations/claude-code
 claude plugin validate integrations/zcode
 claude --plugin-dir "$PWD/integrations/claude-code/plugin" plugin details agentbus
+agy plugin validate integrations/antigravity/plugin --strict   # when agy is installed
 ```
 
-Expect `plugin details` to show 1 skill, 8 hooks (SessionStart /
-UserPromptSubmit / PreToolUse / PostToolUse / PostToolUseFailure / Stop /
-StopFailure / SessionEnd), and `Status: ✔ loaded`.
+Expect `plugin details` to show 1 skill, 9 hooks (SessionStart /
+UserPromptSubmit / PreToolUse / PostToolUse / PostToolUseFailure / PreCompact /
+Stop / StopFailure / SessionEnd), and `Status: ✔ loaded`.
 
 ZCode has no scriptable CLI; its plugin manifest follows the
 `.zcode-plugin/plugin.json` spec; on this machine only JSON/structural

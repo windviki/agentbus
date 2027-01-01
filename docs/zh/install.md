@@ -72,8 +72,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Yes
 ```
 
 PowerShell 安装器在 `%LOCALAPPDATA%\Programs\agentbus\bin` 下构建 `agentbus.exe`，
-加入持久用户 `PATH`，并把 `-Agents`、`-Yes`、`-DryRun`、`-Uninstall`、`-NoSkill`
-和 `-Json` 传给 setup；`-NoPath` 不修改用户 `PATH`。安装后请新开终端并重启
+加入持久用户 `PATH`，并把 `-Agents`、`-Yes`、`-DryRun`、`-Uninstall`、`-NoSkill`、
+`-NoAutostart` 和 `-Json` 传给 setup；`-NoPath` 不修改用户 `PATH`。安装后请新开终端并重启
 agent，让它们继承更新后的环境。
 
 Bash 脚本接受同样的 setup 参数，另加几个便捷别名：
@@ -132,7 +132,7 @@ AGENTBUS_BIN_DIR="$HOME/bin" ./scripts/install.sh
 |---|---|---|
 | Claude Code | `$CLAUDE_CONFIG_DIR/settings.json`（默认 `~/.claude/settings.json`） | 原生 inbox + SessionStart、prompt、Pre/PostToolUse(+Failure)、PreCompact、Stop(Failure)、SessionEnd |
 | ZCode | `~/.zcode/cli/config.json` | 6 个生命周期事件；设置 `hooks.enabled: true`；无 SessionEnd |
-| Kimi Code | `$KIMI_CODE_HOME/config.toml`、`$KIMI_CODE_HOME/AGENTS.md`、skill（默认 `~/.kimi-code`） | Server API + 9 个生命周期事件；托管 TOML 与指令块 |
+| Kimi Code | `$KIMI_CODE_HOME/config.toml`、`$KIMI_CODE_HOME/AGENTS.md`、skill（默认 `~/.kimi-code`） | Server API + 10 个生命周期事件（含 `PreToolUse` 命令关联）；托管 TOML 与指令块 |
 | DSH | `~/.agentbus/integrations/dsh-plugin`、DSH web profile | 原生插件 + 长轮询 watcher；可用时用 `dsh plugin --profile web add` 注册 |
 | Codex | `$CODEX_HOME/hooks.json` | 生命周期 hooks + 活动 turn 异步 watcher；需在 `/hooks` 审核信任 |
 | Antigravity | `~/.gemini/config/plugins/agentbus/` | 原生插件（`plugin.json`、`hooks.json`、skill）；兼容 `agy plugin list` |

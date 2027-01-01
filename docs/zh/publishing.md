@@ -32,10 +32,13 @@
 ## 本地发布预演
 
 ```bash
+python3 scripts/check-docs.py
+go vet ./...
 go test -race ./...
 ./test/setup.sh
 ./test/e2e.sh
 ./scripts/test-npm.sh
+agy plugin validate integrations/antigravity/plugin --strict   # 已安装 agy 时
 
 VERSION=0.2.0 ./scripts/build-release.sh
 ls -lh dist/
@@ -118,6 +121,7 @@ npm deprecate @aixyzstudio/agentbus-cli@0.2.0 "broken binary; use 0.2.1"
 ## 检查清单
 
 - [ ] `CHANGELOG.md` 包含新版本
+- [ ] `python3 scripts/check-docs.py` 通过
 - [ ] npm token 具有 `@aixyzstudio` 发布权限
 - [ ] `go test -race ./...`、`./test/setup.sh`、`./test/e2e.sh` 通过
 - [ ] `./scripts/test-npm.sh` 通过

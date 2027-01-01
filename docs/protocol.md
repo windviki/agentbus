@@ -72,6 +72,7 @@ Input:
 |---|---|---|
 | `SessionStart` | idle | register + native endpoint; primer + roster where supported |
 | `UserPromptSubmit` | working | poll(ack); output messages as `additionalContext` (Kimi: plain text) |
+| `PreInvocation` | working | Antigravity pre-model-call hook: polls(ack) and emits `injectSteps`; returns `terminationBehavior: "terminate"` when `halt`/`hold` is armed |
 | `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PostToolBatch` | working | same + passive file-edit overlap warnings when another peer recently touched the same file; Kimi only peeks because tool output is observation-only |
 | `PreCompact` | unchanged | Claude Code compaction survival: re-injects concise bus identity and peer summary |
 | `TurnStarted` | working | Kimi/native API turn starts; peek + refresh endpoint, no output |
@@ -139,8 +140,10 @@ The token is allowed in this request only. Session objects, `/api/state` and
 `state.json` deliberately omit it. `wake` is `request` (default), `urgent`,
 `all`, or `none`.
 
-Activity derivation: explicit working is trusted for 2h, idle is idle, and an
-unreported session is working only when seen in the last 10 minutes.
+Activity derivation: explicit working is trusted for `bus.busy_ttl` (default
+20 minutes / `1200s`, configurable via `AGENTBUS_BUSY_TTL` or `config.toml`),
+idle is idle (with `waiting: true` when reported), and an unreported session is
+working only when seen in the last 10 minutes.
 
 Limits: body 8KB, inbox 200, re-read 5, recent 300, 20 msgs/min/sender,
 60s duplicate suppression, 30s native claim.
@@ -215,9 +218,9 @@ to all endpoints.
 
 | Endpoint | Description |
 |---|---|
-| `GET /` | embedded dashboard |
+| `GET /` | embedded responsive dashboard (desktop two-pane & mobile portrait layout) |
 | `GET /api/state` | `{ok, version, uptime, now, web_identity, sessions[], messages[], unread, receipts, hosts[]}` |
-| `POST /api/send` | `{to, body, kind, from, replyTo?}` → `{ok, messageId, recipients, dup}` |
+| `POST /api/send` | `{to, body, kind, from, replyTo?}` → `{ok, messageId, to, recipients, dup, relayedVia?, relayedTarget?, relayedNativeId?}` |
 | `POST /api/delete` | delete unread pending copies; accepted history returns 409 |
 | `POST /api/control` | `{target, action (stop\|hold\|resume), reason?, cancel?, message?}` → control session |
 | `POST /api/spawn` | `{agent, cwd?, project_id?, model?, title?, prompt?}` → host-native spawn |
@@ -250,7 +253,7 @@ tools/call.
 | `agentbus_announce` | `status` | `announce` |
 | `agentbus_send` | `to, body, kind?, reply_to?, global?, working_only?` | `send` |
 | `agentbus_ask` | `to, body, wait_seconds?, urgent?` | `ask` |
-| `agentbus_reply` | `body, to?` | `reply` |
+| `agentbus_reply` | `body, to?, reply_to?` | `reply` |
 | `agentbus_inbox` | `peek?, wait_seconds?` | `inbox` |
 | `agentbus_receipt` | `message_id` | `receipt` |
 | `agentbus_state` | `state` | `state` |
@@ -264,10 +267,14 @@ agent process share a mailbox.
 | Variable | Default | Effect |
 |---|---|---|
 | `AGENTBUS_HOME` | `~/.agentbus` | state directory |
+| `AGENTBUS_CONFIG` | `$AGENTBUS_HOME/config.toml` | override path to TOML config file |
 | `AGENTBUS_AGENT` | detected | force agent label — and the harness the inherited-variable check judges against |
 | `AGENTBUS_NAME` | automatic | preferred registration name |
 | `AGENTBUS_SESSION_ID` | detected | identity override |
 | `AGENTBUS_ASK_WAIT` | `60` | seconds `agentbus ask` blocks for a reply by default |
+| `AGENTBUS_IDLE_TTL` | `86400` | seconds before idle sessions expire (`0` disables) |
+| `AGENTBUS_SUBAGENT_IDLE_TTL` | `1800` | seconds before idle subagent sessions expire (`0` disables) |
+| `AGENTBUS_BUSY_TTL` | `1200` | seconds a `working` assertion stays valid without activity |
 | `AGENTBUS_PRIMER` | on | `0` omits session contract |
 | `AGENTBUS_WAKE` | `request` | `urgent` = urgent only; `all` = any message may wake; `none` (`never`/`off`) = mute idle/waiting wakeups |
 | `AGENTBUS_PUSH` | on | `0` disables native push registration; hooks remain |
@@ -280,7 +287,9 @@ agent process share a mailbox.
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | Claude settings and private skill root |
 | `CODEX_HOME` | `~/.codex` | Codex hooks and private skill root |
 | `DSH_HOME` | `~/.dsh` | DSH profile root used by setup |
-| `AGENTBUS_WEB` | on | `0` disables dashboard/A2A |
+| `AGENTBUS_WEB` | on | `0` disables dashboard/A2A HTTP listener |
+| `AGENTBUS_WEB_UI` | on | `0` disables HTML dashboard at `/` while keeping `/api/*` and `/a2a/*` |
+| `AGENTBUS_WEB_HOST` | `127.0.0.1` | HTTP bind host |
 | `AGENTBUS_WEB_PORT` | `8787` | web port |
 | `AGENTBUS_WEB_TOKEN` | empty | HTTP bearer token |
 | `AGENTBUS_AUTOSTART` | on | `0` disables platform login auto-start service |

@@ -4,7 +4,7 @@
 
 | 层 | 位置 | 验证什么 | 依赖 |
 |---|---|---|---|
-| 单元 | `internal/{bus,delivery,server,localconn,procinfo,pathutil}/*_test.go` | 注册、占用/降级、回执、原生 frame/API、答复关联、持久化、本地传输、进程身份与路径 | Go |
+| 单元 | `internal/{bus,client,config,delivery,localconn,mcp,pathutil,procinfo,server,service,sessionmeta,web}/*_test.go`、`*_test.go` | 注册、占用/降级、回执、原生 frame/API、答复关联、会话控制/新开、配置/自启动、看板与手机竖屏布局防回归、持久化、本地传输、进程身份与路径 | Go |
 | Windows 安装器 | [test/install-windows.ps1](../../test/install-windows.ps1) | 隔离的原生构建/setup/doctor/卸载与 `-NoPath` 安全性 | Windows PowerShell 5.1+ |
 | 端到端 | [test/e2e.sh](../../test/e2e.sh) | 真 daemon + hook JSON + 原生推送 + 异步 watcher + Web/A2A/MCP + 重启 | Go、Node、curl |
 | 原生传输 | [test/native-push.mjs](../../test/native-push.mjs) | 真实二进制对 mock Claude socket、Kimi Server API、Codex 异步 hook | Go、Node |
@@ -57,7 +57,7 @@ CI 在 `ubuntu-latest`、`macos-latest` 与 `windows-latest` 运行单元、安�
 | reply | 无需记 id，回复最近一条对端消息（kind=reply + replyTo） |
 | notify | 单向通知、无回复语义 |
 | 错误 | 未知收件人报错并给建议 |
-| Web | `/api/state`（含 unread）、`/api/send`（含 kind=request 唤醒）、`/api/delete` 删除未读、内嵌页面与相对路径、广播/单点、工作区分组与聊天式消息流 UI 标记 |
+| Web | `/api/state`（含 unread、receipts、hosts）、`/api/send`（含 kind=request 唤醒与 swarm 转达）、`/api/delete` 删除未读、`/api/control`、`/api/spawn`、`/api/config`、内嵌页面与相对路径、广播/单点、工作区分组、聊天式消息流与手机竖屏响应式 UI 标记 |
 | A2A | Agent Card、`message/send` 投递、未知方法 `-32601` |
 | MCP | initialize / tools/list / tools/call 走真实总线 |
 | 运维 | log、leave + 墓碑、PID 回收、重启持久化、人类以 `user` 发送 |
@@ -74,11 +74,12 @@ CI 在 `ubuntu-latest`、`macos-latest` 与 `windows-latest` 运行单元、安�
 claude plugin validate integrations/claude-code
 claude plugin validate integrations/zcode
 claude --plugin-dir "$PWD/integrations/claude-code/plugin" plugin details agentbus
+agy plugin validate integrations/antigravity/plugin --strict   # 已安装 agy 时
 ```
 
-期望 `plugin details` 显示 1 skill、8 hooks（SessionStart / UserPromptSubmit /
-PreToolUse / PostToolUse / PostToolUseFailure / Stop / StopFailure / SessionEnd），
-且 `Status: ✔ loaded`。
+期望 `plugin details` 显示 1 skill、9 hooks（SessionStart / UserPromptSubmit /
+PreToolUse / PostToolUse / PostToolUseFailure / PreCompact / Stop / StopFailure /
+SessionEnd），且 `Status: ✔ loaded`。
 
 ZCode 没有可脚本化的 CLI，插件清单按 `.zcode-plugin/plugin.json` 规范编写；
 本机只能做 JSON/结构校验与人工加载验证。

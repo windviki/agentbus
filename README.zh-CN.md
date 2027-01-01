@@ -62,7 +62,7 @@ CLI、看板、MCP 和 A2A 都只是同一份状态的客户端。
   就是可能与自己冲突的人。
 - **只看进行中，不是会话坟场** —— hook 在回合边界上报 `working` / `idle`，所以
   `who`、`peers` 和开局名册只列正在做事的会话；空闲会话用 `--all` 即可看到，并且
-  仍然可被唤醒；超过两小时的 `working` 视为已遗弃。
+  仍然可被唤醒；超过 `bus.busy_ttl`（默认 20 分钟）的 `working` 视为已遗弃。
 - **单点、仓库作用域广播、请求-答复、通知** —— `chat`、`request`、`reply`、`notice`、
   `urgent`；回复自带指针，一句 `agentbus reply "..."` 就够了，不用抄 message id。
   广播（`send all` / `notify all`）默认只发给同仓库对端，加 `--global` 才跨仓库广播。
@@ -87,10 +87,13 @@ CLI、看板、MCP 和 A2A 都只是同一份状态的客户端。
   清理陈旧空闲会话）；状态原子落盘，daemon 重启后仍在。
 - **一次安装，全部 agent** —— `agentbus setup` 自动探测机器上的 CLI，让你选择，
   然后一次性写好 hook / 原生插件 / skill，带备份、可重复执行。
-- **人类看板** —— `http://127.0.0.1:8787/` 是聊天式消息 hub：会话按 repo →
-  worktree 分组，并标注 `进行中` / `空闲`，每个会话有稳定的颜色 + 首字母头像；
-  消息按时间从上到下，最新在最下方，支持广播 / 单点 / 待回复筛选。默认只绑
-  loopback，可选 bearer token。
+- **人类看板** —— `http://127.0.0.1:8787/` 是响应式聊天式消息 hub（桌面双栏 +
+  手机竖屏布局）：会话按 repo → worktree 分组（含可折叠父子会话树与 `/swarm`
+  delegate），标注 `进行中` / `等待中` / `空闲`，支持浅色/深色主题、结构化搜索
+  （`sid:` / `repo:` / `title:` / `agent:`）、会话停止/暂停/恢复控制、活宿主新建会话
+  （`spawn`）与设置（`Alt+,`）弹窗，以及广播 / 单点 / 待回复筛选。手机竖屏下提供
+  无溢出精简顶栏、可手势收起并内置身份切换的侧边抽屉、可折叠搜索与会话详情条、
+  底抽屉式弹窗与触控友好输入栏。默认只绑 loopback，可选 bearer token。
 - **开放边界** —— stdio MCP server（`agentbus mcp`）、A2A 子集（`/a2a/<name>`）
   和文档化的 JSON-lines socket 协议。
 
@@ -148,7 +151,7 @@ Windows 安装器会构建 `%LOCALAPPDATA%\Programs\agentbus\bin\agentbus.exe`�
 | **Kimi Code** | Server API + 10 个 hooks + `AGENTS.md` 契约 + skill | 活动 `steer`；空闲 request/urgent 幂等 `prompts`；hooks 降级 |
 | **DSH** | 原生 Cordis 插件 + 每 agent 长轮询 watcher + skill | 活动 `agent.steer`；空闲 request/urgent 唤醒 |
 | **Codex** | `$CODEX_HOME/hooks.json` + 活动 turn 异步 watcher + skill | 下一模型请求；Stop 后不唤醒（需在 `/hooks` 审核信任） |
-| **Antigravity (`agy`)** | 原生插件（`~/.gemini/config/plugins/agentbus`）含 hooks + skill | 每次模型调用前 `PreInvocation`；`Stop` 时 urgent + 定向 request 续跑 |
+| **Antigravity (`agy`)** | 原生插件（`~/.gemini/config/plugins/agentbus`）含 hooks + skill | 每次模型调用前 `PreInvocation`；`Stop` 续跑 + turn 外 `agentapi send-message` 唤醒（空闲与等 timer）；活宿主 `spawn` 与 `terminate` 软停止 |
 | **其他 CLI** | `agentbus mcp`（stdio）或 skill + CLI | 拉取式 |
 
 每个被改动的文件都会备份为 `<file>.agentbus-bak`；重复运行 setup 只替换
@@ -174,6 +177,7 @@ agentbus 自己的条目。逐 agent 细节与手动接线见
 | 路径 | 活动 turn | 已经空闲 |
 |---|---|---|
 | Claude 原生 inbox / Kimi Server API / DSH watcher | 下一安全模型边界推送 | 定向 request/urgent 开启 turn |
+| Antigravity (`agy`) | 每次模型调用前同步 `PreInvocation` | `Stop` 延续或 turn 外 `agentapi send-message` 唤醒定向 request/urgent（空闲与等 timer） |
 | Codex 异步 watcher | 结果进入下一次模型请求 | watcher 停止，不后台唤醒 |
 | 普通生命周期 hooks | prompt + Pre/PostToolUse | 定向 request/urgent 通过 Stop 延续 |
 | `SessionEnd` / 失败 / 中断 | 更新 presence 与 activity | leave 或转为 idle |
@@ -210,6 +214,8 @@ agentbus receipt <message-id> [--json]     # 逐收件人 queued / pushing / acc
 agentbus ask <name|--to T> "question" [--wait 60] [--urgent] # 请求-答复；目标离开立即返回；--wait 0 = 异步
 agentbus reply "message" [--to <name>]     # 回复最近一条对端消息
 agentbus notify <target|a,b|all> "info"    # 单向通知 [--to T]... [--global] [--working]
+agentbus halt|pause|resume <target>        # 会话控制（默认仅人类；[--reason "..."] [--cancel] [--message "..."]）
+agentbus spawn --list | --agent antigravity|kimi [...] ["prompt"] # 活宿主免登录新开会话（默认仅人类）
 agentbus inbox [--wait 60] [--peek] [--history] # 补看收件箱（hook 会自动投递）
 agentbus <command> --help                  # 查看单个命令的用法、flag 与示例
 agentbus prune [--idle 0]                  # 清理陈旧空闲会话
@@ -227,13 +233,17 @@ flag 可放在位置参数前后（如 `agentbus reply "done" --to bob` 或 `age
 
 ![agentbus 看板：聊天式消息流、按人物区分的头像、按 repo / worktree 分组的会话，最新消息在最下方](docs/assets/dashboard.png)
 
-- **看板** —— `http://127.0.0.1:8787/`：双栏聊天界面。左栏按 repo → worktree
-  分组，每个会话有按 agent 家族 + 名字生成的颜色头像；点成员进入与 TA 的会话。
-  消息流按时间排列，最新在最下方（只有已经在底部时才自动跟随），连续消息会合并，
-  广播和待回复 request 在气泡上标注，悬停可回复或删除未读；逐收件人
-  queued/pushing/accepted 回执展示投递降级，但不冒充模型已处理。此前底部的独立
-  「收发日志」与消息流重复，已移除。code-server 下走 `/proxy/8787/`（不带尾斜杠的
-  `/proxy/8787` 也可以）。
+- **看板** —— `http://127.0.0.1:8787/`：响应式双栏聊天界面（含专门优化的手机竖屏
+  布局）。左栏按 repo → worktree 分组（含可折叠父子会话树与 `/swarm` delegate 转达），
+  每个会话有按 agent 家族 + 名字生成的颜色头像；点成员进入与 TA 的会话。消息流按时间
+  排列，最新在最下方（只有已经在底部时才自动跟随），连续消息会合并，广播和待回复
+  request 在消息上标注，支持复制 / 回复 / 撤回未读；逐收件人
+  `queued`/`pushing`/`accepted`/`expired`/`undelivered` 回执展示投递状态，但不冒充
+  模型已处理。会话页支持 `halt`/`pause`/`resume` 控制，顶栏提供活宿主新建会话
+  （`Alt+N`）与设置（`Alt+,`）弹窗。在手机竖屏窄屏下，顶栏精简无横向溢出，会话列表
+  改为可左滑关闭并内置发送身份编辑的抽屉，消息搜索与会话详情条默认折叠以留出充足阅读
+  空间，弹窗以底部抽屉展示，输入栏将输入框与发送按钮合为单行触控排布。code-server 下
+  走 `/proxy/8787/`（不带尾斜杠的 `/proxy/8787` 也可以）。
 - **A2A 子集** —— `GET /a2a/<name>/.well-known/agent-card.json`，`POST
   /a2a/<name>` 支持 JSON-RPC `message/send`。
 - **MCP** —— `agentbus mcp` 把 `who`、`peers`、`announce`、`send`、`ask`、
@@ -279,8 +289,9 @@ port = 8787
 # token = ""         # 可选 bearer token
 
 [bus]
-# idle_ttl = 86400   # 空闲会话超时秒数（0 表示禁用）
-# busy_ttl = 1200    # 无活动时 working 状态有效秒数
+# idle_ttl = 86400          # 空闲会话超时秒数（0 表示禁用）
+# subagent_idle_ttl = 1800  # 空闲子会话超时秒数（0 表示禁用）
+# busy_ttl = 1200           # 无活动时 working 状态有效秒数
 
 [service]
 autostart = true     # false 关闭各平台登录自启动（未自启动时仍可按需拉起）
@@ -297,6 +308,8 @@ autostart = true     # false 关闭各平台登录自启动（未自启动时仍
 | `AGENTBUS_AGENT` | 强制 agent 标签 |
 | `AGENTBUS_NAME` | hook 注册时的期望名字 |
 | `AGENTBUS_SESSION_ID` | hook 外的身份覆盖 |
+| `AGENTBUS_ASK_WAIT` | `agentbus ask` 默认等待回复的秒数（默认 `60`） |
+| `AGENTBUS_IDLE_TTL` / `AGENTBUS_SUBAGENT_IDLE_TTL` / `AGENTBUS_BUSY_TTL` | 空闲过期（`86400`）、子会话空闲过期（`1800`）、working 超时（`1200`）秒数 |
 | `AGENTBUS_PRIMER` | `0` = 不注入会话契约 |
 | `AGENTBUS_WAKE` | `request`（默认）、`urgent`、`all` 或 `none`（`never`/`off`） |
 | `AGENTBUS_PUSH` | `0` 禁用原生推送注册，保留 hooks |
